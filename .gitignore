@@ -1,0 +1,33 @@
+# ROM del usuario y assets extraidos (ver CLAUDE.md, principio 5)
+rom/*
+!rom/.gitkeep
+
+# Codigo generado por el lifter (ver CLAUDE.md, principio 5)
+generated/*
+!generated/.gitkeep
+
+# Directorios de build
+build/
+out/
+
+# CMake
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+compile_commands.json
+
+# Editores / IDEs
+.vs/
+.vscode/
+*.user
+.idea/
+
+# Python
+__pycache__/
+*.pyc
+
+# Misc OS
+.DS_Store
+Thumbs.db
