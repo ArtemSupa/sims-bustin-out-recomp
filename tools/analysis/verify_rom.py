@@ -64,7 +64,7 @@ def load_expected_sha1() -> str | None:
     if not HARDWARE_MD.exists():
         return None
     text = HARDWARE_MD.read_text(encoding="utf-8")
-    m = re.search(r"SHA1 esperado:\s*`([0-9a-fA-F]{40})`", text)
+    m = re.search(r"SHA1 esperado:\**\s*`([0-9a-fA-F]{40})`", text)
     return m.group(1).lower() if m else None
 
 

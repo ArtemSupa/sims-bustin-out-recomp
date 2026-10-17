@@ -20,7 +20,17 @@ No se debe volver a correr con `--update` salvo que el usuario autorice
 explícitamente un cambio de versión de ROM (ver CLAUDE.md, principios 2 y 5).
 
 <!-- ROM-INFO:START -->
-*(pendiente — correr `python tools/analysis/verify_rom.py --update` con la ROM en `rom/baserom.gba`)*
+### Header de la ROM (generado por `tools/analysis/verify_rom.py`)
+
+- **Archivo:** `rom/baserom.gba`
+- **SHA1 esperado:** `fb5662172fadebf4577f6f6f163741fc041c11e6`
+- **Tamaño:** 16777216 bytes (16.00 MiB)
+- **Título:** `THE SIMS ADV`
+- **Código de juego:** `ASIE`
+- **Código de fabricante:** `69`
+- **Byte fijo (0x96) OK:** True
+- **Versión de software:** 0
+- **Checksum de header OK:** True
 <!-- ROM-INFO:END -->
 
 ## Mapa de memoria del GBA
