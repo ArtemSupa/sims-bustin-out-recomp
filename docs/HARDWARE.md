@@ -517,12 +517,17 @@ para seguir leyendo p-code de este tipo:** un literal chico (`0x11`,
 `INT_AND` después, casi siempre es este patrón — no asumir bitwise NOT
 sin verificar el orden de los operandos de la resta.
 
-**No investigado todavía:** qué representa el valor de retorno de
-`FUN_08027e20` (la condición). De los 7+1 subsistemas que llama
-`FUN_08027cac` sin nombrar, **6 de 8 ya tienen test funcional real**:
-`FUN_080117d4`, `FUN_080489c4`, `FUN_08001168` (wrappers chicos sobre
-dependencias más grandes, todavía sin investigar) y, más importante:
+**TODOS los 7+1 subsistemas que llama `FUN_08027cac` sin nombrar ya
+tienen test funcional real.** `FUN_080117d4`, `FUN_080489c4`,
+`FUN_08001168` son wrappers chicos sobre dependencias más grandes
+(todavía sin investigar esas dependencias) y, más importante:
 
+- **`FUN_08027e20` (la condición de la rama "pesada"): resuelta.**
+  Compara `*(0x03004350)` contra `*(0x03004390)` — las MISMAS dos
+  direcciones del rotador de 24 bytes. Retorna `1` si son DISTINTAS,
+  `0` si son IGUALES: un clásico "dirty flag por comparación" — si el
+  word0 "modo/índice actual" cambió respecto a la última copia
+  procesada, hay trabajo nuevo que hacer. Sin dependencias.
 - **`FUN_08027e7c`: dispatcher de tabla de punteros a función,
   confirmado con datos REALES de la ROM.** Lee un índice de
   `*(0x03004350)` (el MISMO word0 del buffer rotado por
@@ -534,6 +539,29 @@ dependencias más grandes, todavía sin investigar) y, más importante:
   `FUN_0804ccf0` (el mismo trampolín genérico `bx r0` de VCount/HBlank)
   con ese puntero. Probado con índice `0`, usando el valor REAL de la
   ROM (`0x08027EE1`) — no se inventó el dato, se leyó con Python.
+- **`FUN_08027e44` y `FUN_08027ea4`: dos dispatchers MÁS hacia la
+  MISMA tabla `0x08057980`, mismo índice `*(0x03004350)`.** Junto con
+  `FUN_08027e7c` forman un cluster de (al menos) tres sitios de
+  despacho sobre el mismo registro por-estado de 12 bytes, cada uno
+  mirando un word distinto y con su propia condición de guarda:
+  - `FUN_08027e44` lee el **word0** de la entrada (igual que
+    `FUN_08027e7c`) pero agrega una guarda extra sobre un contador en
+    `0x03004370` ("dest_b" del rotador): si el word0 es distinto de
+    cero Y (el contador `!= 2` O el índice `!= 1`), llama a
+    `FUN_0804ccf4` — OTRO trampolín genérico real (`bx r1`, pero esta
+    vez SÍ pasa por `dispatch_call`, limpiando el bit de Thumb antes).
+  - `FUN_08027ea4` lee el **word2** (`+8` del stride de 12 bytes) y
+    usa como guarda el flag de `0x03004390` ("src_c", la misma
+    dirección que compara `FUN_08027e20`) enmascarado con
+    `AND (0-0x81)` (limpia *solo* el bit `0x80` — mismo gotcha de
+    negación aritmética documentado arriba): si el word2 es distinto
+    de cero Y el flag enmascarado es distinto de `2`, llama a
+    `FUN_0804ccf8` — un TERCER trampolín genérico real (`bx r2`, vía
+    `dispatch_call`).
+  Ambos probados con el valor REAL de la ROM para la entrada de
+  índice `0` (word0 y word2 = `0x08027EE1`) y con `RECORD_DISPATCH`
+  (no hace falta liftear el destino real para confirmar que el salto
+  apunta donde corresponde, con el bit de Thumb ya limpio).
 - **`FUN_0802d054`: sin ninguna dependencia (100% auto-contenida).**
   Toca el mismo struct global (`0x03004280`, escribe su campo `+0x38`
   a `1`) y el mismo slot de puntero `0x03004D20` que instala
@@ -546,6 +574,35 @@ dependencias más grandes, todavía sin investigar) y, más importante:
 `FUN_0800d17c` (558 bytes, la más grande de toda la Fase 3) y
 `FUN_0801f168` (lectura de pad) quedaron CONFIRMADAS con test funcional
 en una sesión posterior — ver sus secciones dedicadas más abajo.
+
+### `FUN_0803d6c0` — secuencia de "reset" del link de GameCube
+
+Llamada SIN condición al principio de cada vuelta "pesada" de
+`FUN_08027cac` (ver tabla de I/O más abajo). Si el bit5 (`0x20`) del
+flag compartido `0x03004310` NO está puesto, no hace nada. Si está
+puesto, llama a `FUN_0803d850` (328 bytes, sin investigar) y usa SOLO
+el byte bajo de su retorno (patrón `<<24` luego `>>24` sin signo, el
+mismo idioma de truncamiento ya documentado para `FUN_08001168`):
+
+- Si byte bajo `!= 1`: rama "link no activo" — llama a `FUN_0803a41c`
+  (82 bytes) con un argumento leído de un slot de stack (`sp+4`) que
+  el caller **nunca inicializa** en este camino. Demasiado ambiguo
+  para testear sin investigar esa inicialización — **queda sin
+  probar**, no se inventó un valor.
+- Si byte bajo `== 1` (probado): ejecuta la secuencia de reset real,
+  con escrituras REALES a registros de I/O:
+  - `0x03004310 &= ~0x20` (limpia el bit que disparó todo esto).
+  - `0x03007334 &= ~0x4` (otro word de estado, "addrB" del rotador).
+  - `0x03002CB0 = 0xFFFFFFFF`, `0x03002CB0+4 = 0x00`,
+    `0x03002CB0+5 = 0xFF` ("addrC", un struct de ~6 bytes).
+  - `REG_IE` (`0x04000200`) bit6 (`0x40`): se limpia SOLO si el bit2
+    (`0x4`) de `REG_SIOCNT` (`0x04000128`) está **limpio** — polaridad
+    confirmada con test, el primer intento asumió la condición
+    invertida (bit2 puesto → limpiar) y falló.
+  - `REG_IE` bit7 (`0x80`): se limpia **siempre**, sin condición,
+    después del paso anterior.
+  - `REG_SIODATA8` (`0x0400012A`) `= 0xFFFF`.
+  No llama a `FUN_0803a41c` en este camino.
 
 **`FUN_08027d54` (una de las 29 funciones de `main`, confirmada con
 test funcional): siembra los tres buffers de 24 bytes antes de que
@@ -590,7 +647,7 @@ un test — son candidatos fuertes, no hechos verificados):**
 | `FUN_08039e78` | (instala punteros, no toca I/O directo) | **CONFIRMADO con test funcional:** mismo patrón de "instalar dos punteros" que `FUN_0802ce7c`/`FUN_08016a48`, no es en sí una función de blend — el hit de I/O venía de un cómputo muerto (mismo no-op `FUN_0804c8c4` de por medio) |
 | `FUN_08039588` (sin probar todavía, mismo patrón que `FUN_080393d4`) | `BLDCNT`, `BLDY` | Candidato fuerte a ser otro `SetFade`, sin confirmar |
 | `FUN_0800109c`, `FUN_08016a48` (llamadas por `main`), `FUN_08049718` | `FIFO_A`/`FIFO_B`, `SOUNDCNT_*`, `DMA1SAD`, `DMA2CNT_H`, `TM1CNT_L`, `DMA3SAD` | Driver de Direct Sound / DMA Sound (mismo mecanismo Timer1+DMA1/DMA2 ya confirmado en Fase 1 — esto parece ser el código de **inicialización**, no el retrigger en IRQ que ya conocíamos en `0x03000004`) |
-| `FUN_0803d45c`, `FUN_0803d6c0` (llamada SIN condición al principio de `FUN_08027cac`, cada vuelta "pesada"), `FUN_0803d850`, `FUN_0803e3a8` | `SIOCNT`, `SIODATA8`, `RCNT`, `IE`, `TM3CNT_H` | Comunicación serie / link cable — coincide con la opción **"GCN Link"** del menú principal (ver traza de Fase 2, `tools/trace/inputs/to_main_menu.csv`) |
+| `FUN_0803d45c`, `FUN_0803d850`, `FUN_0803e3a8` | `SIOCNT`, `SIODATA8`, `RCNT`, `IE`, `TM3CNT_H` | Comunicación serie / link cable — coincide con la opción **"GCN Link"** del menú principal (ver traza de Fase 2, `tools/trace/inputs/to_main_menu.csv`). `FUN_0803d6c0` (llamada SIN condición al principio de `FUN_08027cac`, cada vuelta "pesada") **ya CONFIRMADA con test funcional** — ver sección dedicada más arriba. |
 | `FUN_08049870` | `IE`, `TM0CNT_H` | Configuración de Timer0 (posible tick del secuenciador de música, separado del Timer1 de DMA Sound) |
 | `FUN_0800d3b0` (llamada por `main`) | `BG0CNT`, `BG0HOFS`, `BG0VOFS`, `BG2PA`, `BG3PA` | Inicialización de fondos (scroll + parámetros afines de BG2/BG3) |
 | `FUN_080486b8` | `WIN0H`, `WIN0V` | Configuración de ventanas de recorte (windowing) |

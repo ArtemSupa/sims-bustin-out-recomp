@@ -538,6 +538,50 @@ reutilizable, no es exclusivo de una fase).
     (sub-ramas de `FUN_0800d17c`, camino multi-pad de `FUN_0801f168`,
     los 7+1 subsistemas restantes de menor prioridad) está
     explícitamente documentado como tal.
+- **Los 4 subsistemas chicos de `FUN_08027cac` que quedaban sin
+  nombre, con test funcional real (50ª a 53ª función): `FUN_08027e20`,
+  `FUN_08027e44`, `FUN_08027ea4`, `FUN_0803d6c0`.** Esto cierra
+  TODOS los 7+1 subsistemas que llama `FUN_08027cac` directo.
+  - **`FUN_08027e20` (la condición de la rama "pesada", pendiente
+    desde que se documentó `FUN_08027cac`): resuelta.** Compara
+    `*(0x03004350)` contra `*(0x03004390)` (las mismas dos
+    direcciones del rotador de 24 bytes) — retorna `1` si son
+    distintas, `0` si son iguales. Un "dirty flag por comparación".
+    Sin dependencias, pasó en el primer intento.
+  - **`FUN_08027e44` y `FUN_08027ea4`: dos dispatchers MÁS hacia la
+    MISMA tabla de punteros en ROM que ya usaba `FUN_08027e7c`
+    (`0x08057980`), mismo índice (`0x03004350`), pero cada uno lee un
+    word distinto de la entrada de 12 bytes (word0 y word2
+    respectivamente) con su propia condición de guarda (un contador
+    en `0x03004370` para el primero, un flag en `0x03004390`
+    enmascarado con `AND (0-0x81)` para el segundo — mismo gotcha de
+    negación aritmética que ya se documentó para `FUN_08027cac`).
+    Ambos despachan a través de trampolines genéricos reales
+    (`FUN_0804ccf4`/`FUN_0804ccf8`) que SÍ usan `dispatch_call` de
+    verdad (a diferencia de `FUN_0804ccf0`) — se probaron con
+    `RECORD_DISPATCH` y el valor REAL de la ROM para la entrada de
+    índice 0. Pasaron en el primer intento.
+  - **`FUN_0803d6c0`: secuencia de "reset" del link de GameCube,
+    llamada sin condición al principio de cada vuelta "pesada" de
+    `FUN_08027cac`.** Gateada por el bit5 de `0x03004310`; si está
+    puesto, llama a `FUN_0803d850` (sin investigar) y usa el byte bajo
+    de su retorno para decidir entre la rama de reset real (probada:
+    escrituras reales a `REG_IE`, `REG_SIODATA8`, y varios words de
+    estado en IWRAM) y una rama "link no activo" que depende de un
+    slot de stack no inicializado por el caller en este camino —
+    demasiado ambigua para testear sin más investigación, queda sin
+    probar documentada como tal. **Bug real de TEST encontrado y
+    corregido:** la polaridad de la condición sobre `REG_SIOCNT` que
+    decide si se limpia el bit6 de `REG_IE` se asumió invertida en el
+    primer intento (se probó primero con el bit2 de `SIOCNT` puesto
+    esperando que limpiara el bit6; el p-code hace lo contrario —
+    limpia el bit6 solo si el bit2 de `SIOCNT` está LIMPIO); se
+    corrigió releyendo el p-code con cuidado antes de tocar el
+    código generado.
+  - **53/53 tests pasan en total. Con esto, los 7+1 subsistemas que
+    llama `FUN_08027cac` sin nombrar tienen TODOS test funcional
+    real** (los que llaman a dependencias propias sin investigar las
+    dejan documentadas y stubeadas, no bloqueantes).
 
 ### Siguiente paso (al retomar)
 
@@ -565,9 +609,14 @@ reutilizable, no es exclusivo de una fase).
    `docs/HARDWARE.md`, "Código copiado a IWRAM en runtime". Sigue sin
    rastrear cómo se arman los buffers de 24 bytes en `+0xD0/+0xF0/+0x110`
    del mismo struct.
-6. Identificar qué representa el valor de retorno de `FUN_08027e20` (la
-   condición que decide si `FUN_08027cac` hace su trabajo "pesado" cada
-   vuelta) y los 7+1 subsistemas que llama sin nombrar.
+6. ~~Identificar qué representa el valor de retorno de `FUN_08027e20`~~
+   **RESUELTO** (dirty flag por comparación, ver más arriba) ~~y los
+   7+1 subsistemas que llama sin nombrar~~ **RESUELTO: los 7+1 ya
+   tienen test funcional real.** Próximo tramo natural: las
+   dependencias todavía sin investigar que quedaron stubeadas (ej.
+   `FUN_0803d850`, `FUN_0803a41c`, `FUN_0800d4f0`, las 3 sub-ramas de
+   `FUN_0800d17c`), el camino multi-pad de `FUN_0801f168`, o las
+   funciones del menú principal.
 
 ### Hecho
 
