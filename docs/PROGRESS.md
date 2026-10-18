@@ -434,6 +434,21 @@ reutilizable, no es exclusivo de una fase).
     (reusa el stub existente) y a `FUN_08037b90`.
   - 41/41 tests pasan en total. Con esto, solo queda `FUN_08030338`
     (112 bytes, la más grande de las 29) y `FUN_0801f168` deferidas.
+- **`FUN_08030338` (42ª función): la función más grande de las 29 (112
+  bytes), retomada de la lista de deferidas con 2 dependencias
+  stubeadas (`FUN_080278e4` — ya vista en `FUN_08037c0c` — y
+  `FUN_08024d18`, 56 bytes).** Estructura confirmada: dos llamadas a
+  `FUN_080278e4` con argumentos fijos (`0x1500`, `0x438`) cuyos
+  resultados se guardan y se vuelven a leer como entrada de dos
+  llamadas a `FUN_08024d18` (con más argumentos fijos: `0x40/0x54` y
+  `0xF/0x48`); un loop de **4 vueltas** (mismo gotcha "LS" de ARM) que
+  llena un array de 4 words llamando a `FUN_080278e4(0x100)` cada vez;
+  y siete escrituras fijas de cero (dos de 32 bits, cuatro de 16, una
+  de 8) sobre direcciones distintas. Pasó en el primer intento.
+  - **42/42 tests pasan en total. Con esto, 28 de las 29 funciones que
+    llama `main` directamente tienen test real — solo queda
+    `FUN_0801f168` (el candidato a lectura de pad, 342 bytes, loop de 3
+    fuentes) sin probar.**
 
 ### Siguiente paso (al retomar)
 
@@ -444,13 +459,12 @@ reutilizable, no es exclusivo de una fase).
    IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
    cada test que lo necesita lo hace a mano.
 3. Seguir escribiendo tests funcionales reales para más de las 384
-   funciones que ya compilan (40 hechas al cierre de esta sesión) — con
-   27 de las 29 funciones de `main` ya cubiertas, el tramo natural
-   siguiente es: (a) las tres funciones grandes/complejas deferidas
-   (`FUN_08037c0c`, `FUN_08030338`, `FUN_0801f168` — cada una necesita
-   su propia sesión por tamaño/cantidad de dependencias sin investigar),
-   (b) los 7+1 subsistemas sin nombrar que llama `FUN_08027cac`, o
-   (c) las funciones del menú principal.
+   funciones que ya compilan (42 hechas al cierre de esta sesión) — con
+   28 de las 29 funciones de `main` ya cubiertas, el tramo natural
+   siguiente es: (a) `FUN_0801f168` (el candidato a lectura de pad, 342
+   bytes, loop de 3 fuentes — la última de las 29 sin probar), (b) los
+   7+1 subsistemas sin nombrar que llama `FUN_08027cac`, o (c) las
+   funciones del menú principal.
 4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
