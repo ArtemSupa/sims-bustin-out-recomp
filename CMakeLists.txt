@@ -299,3 +299,6 @@ add_lifted_function_test(test_func_0803a41c tests/runtime/test_func_0803a41c.c
     FUNCS 0803a41c
     RECORD_DISPATCH
     EXTRA_SOURCES tests/runtime/stub_func_0803a41c_deps.c)
+
+add_lifted_function_test(test_func_08027ab4 tests/runtime/test_func_08027ab4.c
+    FUNCS 08027ab4)

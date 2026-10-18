@@ -654,6 +654,29 @@ La tabla de 13 punteros y los 3 literales de la rama de fallback se
 leyeron con Python directo de `rom/baserom.gba` — ningún valor
 inventado. Probadas ambas ramas con test funcional real.
 
+### `FUN_08027ab4` — CONFIRMADO: es un `memcpy` real, optimizado
+
+Hasta ahora varios tests de esta sesión (`FUN_08046eb0`,
+`FUN_0803a41c`) habían *asumido* que esta función de 104 bytes es un
+`memcpy(dest, src, cantidad)` por el patrón de sus argumentos, sin
+leer nunca su cuerpo. Investigada ahora de punta a punta con test
+real: **confirma la hipótesis exactamente, y es 100% auto-contenida
+(sin llamadas a otras funciones).** Implementación clásica optimizada:
+
+- Si `dest` (`r0`) Y `src` (`r1`) están AMBOS alineados a 4 bytes:
+  copia `cantidad/4` words completas con acceso de 32 bits, y después
+  los `cantidad%4` bytes sueltos uno por uno.
+- Si CUALQUIERA de los dos no está alineado a 4 (no alcanza con que
+  uno solo lo esté): copia los `cantidad` bytes uno por uno, sin usar
+  nunca un acceso de 32 bits (evita un acceso desalineado real del
+  hardware ARM).
+- `cantidad == 0`: no copia nada.
+
+Probados los tres casos (alineado con cola de bytes, desalineado
+completo, cantidad cero) con guardas de memoria antes/después del
+destino para confirmar que copia EXACTO la cantidad pedida, ni un
+byte más. Pasó en el primer intento.
+
 **`FUN_08027d54` (una de las 29 funciones de `main`, confirmada con
 test funcional): siembra los tres buffers de 24 bytes antes de que
 `FUN_08027cac` los empiece a rotar.** Toca las MISMAS tres direcciones

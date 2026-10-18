@@ -596,6 +596,16 @@ reutilizable, no es exclusivo de una fase).
   reconoció bien esta vez y es un `return;` C directo — se corrigió la
   aserción tras releer el `.c` generado.
   - **54/54 tests pasan en total.**
+- **`FUN_08027ab4` (55ª función): CONFIRMADO que es un `memcpy` real,
+  optimizado y 100% auto-contenido.** Varios tests anteriores de esta
+  sesión (`FUN_08046eb0`, `FUN_0803a41c`) habían asumido esta firma
+  sin leer el cuerpo — ahora confirmada: copia por words de 32 bits
+  si `dest` Y `src` están ambos alineados a 4, o byte a byte si
+  cualquiera de los dos no lo está (evita accesos desalineados).
+  Probados ambos caminos más el caso `cantidad=0`, con guardas de
+  memoria para confirmar que no copia de más ni de menos. Pasó en el
+  primer intento.
+  - **55/55 tests pasan en total.**
 
 ### Siguiente paso (al retomar)
 
