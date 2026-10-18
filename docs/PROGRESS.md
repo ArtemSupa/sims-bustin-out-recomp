@@ -283,6 +283,18 @@ reutilizable, no es exclusivo de una fase).
     prende (sentido inverso al que uno asumiría a primera vista,
     fidelidad al p-code real). Probada con ambas ramas.
   - 22/22 tests pasan en total.
+- **Tres funciones más de las 29 de `main` (23ª a 25ª): `FUN_0800ad04`,
+  `FUN_08039184`, `FUN_0800d564`.**
+  - `FUN_0800ad04` y `FUN_08039184`: exactamente el mismo patrón que
+    `FUN_0803530c` (pasan `0x2000` a `FUN_08027864`, sin investigar, y
+    guardan el retorno en una dirección fija distinta cada una —
+    `0x03002EE8` y `0x03005E5C`). Se reusó el mismo stub
+    (`stub_func_08027864.c`) para las tres.
+  - `FUN_0800d564`: apaga la pantalla escribiendo `0` en `REG_DISPCNT`
+    (dirección calculada por aritmética de shift en el propio código,
+    `0x80<<19`, no leída del literal pool) y llama a `FUN_0800d600`
+    (36 bytes, sin investigar — se stubea) con `r0=0`.
+  - 25/25 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 
