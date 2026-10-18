@@ -306,6 +306,22 @@ reutilizable, no es exclusivo de una fase).
     "menor que", así que el límite `3` se incluye. Se verificó leyendo
     el p-code exacto en vez de asumir la cuenta más obvia.
   - 27/27 tests pasan en total.
+- **Dos funciones más de las 29 de `main` (28ª y 29ª): `FUN_0802ce7c`,
+  `FUN_08044fa0`.**
+  - `FUN_0802ce7c`: instala dos PUNTEROS (no copia valores) en dos
+    "slots" fijos de IWRAM (`0x03004D20`, `0x03004510`), con dos
+    llamadas en el medio a funciones sin investigar (`FUN_0802d0b8`,
+    98 bytes, toca `REG_DMA3SAD`; `FUN_0802d130`, 28 bytes) — se
+    stubearon ambas. **Bug real de TEST encontrado y corregido:** la
+    primera versión asumía que los literales eran valores a copiar
+    DESDE las direcciones que apuntan, pero el p-code no dereferencia
+    nada — el literal YA ES el dato que se escribe (se instala el
+    puntero mismo, no lo que apunta). Se confirmó leyendo el `.c`
+    generado línea por línea antes de corregir la aserción.
+  - `FUN_08044fa0`: llama a `FUN_08044fc0` (sin investigar, se stubea)
+    con `r0=0`, después pasa `0x400` (`0x80<<3`) a `FUN_08027864`
+    (reusa el stub ya existente) y guarda el retorno en `0x030021F4`.
+  - 29/29 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 
