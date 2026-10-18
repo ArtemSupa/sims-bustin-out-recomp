@@ -417,6 +417,28 @@ llamados en la inicialización (ninguno se nombró ni se probó
 individualmente — el test de `main` los stubea a todos, ver
 `tests/runtime/main_subsystem_stubs.c`).
 
+## `FUN_08027830` — conecta la copia ROM→EWRAM con el heap dinámico
+
+**Confirmado con test funcional** (`tests/runtime/
+test_func_08027830.c`), una de las 29 funciones de inicialización de
+`main`. Lee dos punteros del literal pool (`0x0807FA80`, `0x0807FA7C`)
+que en la ROM real valen `0x020027F8` y `0x02000000` — **exactamente el
+final y el inicio de la copia ROM→EWRAM que ya se había confirmado en
+`FUN_080000ec`** (10232 bytes, ver "Código copiado a IWRAM en runtime"
+arriba). Calcula `delta = 0x27F8` (el tamaño de esa copia), lo redondea
+hacia arriba a múltiplo de 16 (`0x2800`), y llama a `FUN_08027b20` (64
+bytes, sin investigar todavía) con `(flag=0, inicio=0x02002800,
+fin=0x02040000)` — `0x02040000` es exactamente `EWRAM_BASE + 0x40000`,
+el final real de los 256KB de EWRAM.
+
+Tiene toda la forma de un `InitHeap` clásico del AGB SDK: el heap
+dinámico del juego arranca justo después (redondeado a 16 bytes) de la
+sección de datos inicializados que copia el arranque, y termina al
+final de EWRAM. **Esta es la primera evidencia concreta de que el juego
+usa un heap dinámico administrado en EWRAM**, relevante para la Fase 4
+(si hace falta modelar allocaciones dinámicas del juego, este es el
+punto de partida).
+
 ## `FUN_08027cac` — confirma un bloque único de estado global en IWRAM
 
 **Confirmado con test funcional (`tests/runtime/test_func_08027cac.c`).**

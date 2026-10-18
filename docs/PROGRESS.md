@@ -322,6 +322,20 @@ reutilizable, no es exclusivo de una fase).
     con `r0=0`, después pasa `0x400` (`0x80<<3`) a `FUN_08027864`
     (reusa el stub ya existente) y guarda el retorno en `0x030021F4`.
   - 29/29 tests pasan en total.
+- **Dos funciones más de las 29 de `main` (30ª y 31ª): `FUN_0801f8ec`,
+  `FUN_08027830`.**
+  - `FUN_0801f8ec`: confirmado el "SetCallback" sobre `struct+0x00` del
+    bloque de estado global (instala el puntero si es no-nulo, lo
+    resetea al handler default `FUN_0801fab0` si es 0) — probado con
+    ambas ramas.
+  - **`FUN_08027830`: hallazgo real importante.** Calcula el inicio del
+    heap dinámico del juego en EWRAM a partir del tamaño EXACTO de la
+    copia ROM→EWRAM ya confirmada en `FUN_080000ec` (10232 bytes),
+    redondeado a 16 bytes, y llama a `FUN_08027b20` (sin investigar,
+    se stubea) con `(0, inicio_heap, fin_EWRAM)` — primera evidencia
+    concreta de un heap dinámico tipo `InitHeap` del AGB SDK. Detalle
+    completo en `docs/HARDWARE.md`.
+  - 31/31 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 

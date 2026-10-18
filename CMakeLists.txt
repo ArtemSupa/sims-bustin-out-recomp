@@ -205,3 +205,10 @@ add_lifted_function_test(test_func_0802ce7c tests/runtime/test_func_0802ce7c.c
 add_lifted_function_test(test_func_08044fa0 tests/runtime/test_func_08044fa0.c
     FUNCS 08044fa0
     EXTRA_SOURCES tests/runtime/stub_func_08044fc0.c tests/runtime/stub_func_08027864.c)
+
+add_lifted_function_test(test_func_0801f8ec tests/runtime/test_func_0801f8ec.c
+    FUNCS 0801f8ec)
+
+add_lifted_function_test(test_func_08027830 tests/runtime/test_func_08027830.c
+    FUNCS 08027830
+    EXTRA_SOURCES tests/runtime/stub_func_08027b20.c)
