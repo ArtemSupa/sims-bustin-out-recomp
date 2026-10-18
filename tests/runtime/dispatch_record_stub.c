@@ -1,16 +1,30 @@
-/* Doble de prueba de dispatch_call() que REGISTRA el destino en vez de
- * llamarlo o abortar -- para tests que quieren verificar "intento saltar
+/* Doble de prueba de dispatch_call() que REGISTRA los destinos en vez de
+ * llamarlos o abortar -- para tests que quieren verificar "intento saltar
  * a la direccion correcta" sin necesitar que esa direccion ya este
  * lifteada (util para arranque/boot, donde el destino puede no tener
  * limites de funcion propios todavia).
+ *
+ * Guarda hasta DISPATCH_HISTORY_MAX llamadas (no solo la ultima), porque
+ * una sola funcion lifteada puede terminar disparando mas de un salto
+ * indirecto si encadena con otra funcion que tambien lo hace (ej. el
+ * arranque de la ROM: func_080000ec llama a "main" via dispatch_call, y
+ * si ese destino no hace nada real -- como en un test -- la ejecucion
+ * sigue y func_080000c0 dispara OTRO dispatch_call al volver a saltar a
+ * 0x080000ec).
  */
 #include "dispatch.h"
 
+#define DISPATCH_HISTORY_MAX 8
+
 uint32_t g_last_dispatch_target = 0;
 int g_dispatch_call_count = 0;
+uint32_t g_dispatch_history[DISPATCH_HISTORY_MAX];
 
 void dispatch_call(CpuState *cpu, uint32_t target) {
     (void)cpu;
     g_last_dispatch_target = target;
+    if (g_dispatch_call_count < DISPATCH_HISTORY_MAX) {
+        g_dispatch_history[g_dispatch_call_count] = target;
+    }
     g_dispatch_call_count++;
 }

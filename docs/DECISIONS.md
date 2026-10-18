@@ -2,6 +2,43 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-18 — Sembrar manualmente una función alcanzada solo por salto indirecto resuelto
+
+**Decisión:** `tools/analysis/ghidra_scripts/SeedFunctionAt.java` (script
+genérico y reutilizable, no específico de una dirección) crea una función
+en Ghidra en una dirección dada. Útil cuando Ghidra **ya desensambló**
+esa dirección (porque algún analizador, típicamente `ARM Constant
+Reference Analyzer`, siguió una referencia resuelta hasta ahí) pero
+**nunca la promovió a función propia** — pasa con destinos de `BRANCHIND`
+cuyo valor resulta estático (ej. `adr r0,X; bx r0`, donde Ghidra sabe el
+valor de `X` en tiempo de análisis pero `Create Function` solo actúa
+sobre destinos de `CALL`/`BL`, no de `BX`).
+
+**Caso real que lo motivó:** `0x080000ec`, adonde salta `FUN_080000c0`
+(el arranque, ya investigado) vía exactamente ese patrón. Sembrarla
+reveló que es el tramo que copia las dos secciones de datos
+inicializados de la ROM a IWRAM/EWRAM (vía `FUN_08000288`, ya lifteada) y
+después salta a `main` — la razón concreta detrás de "código copiado a
+IWRAM en runtime" que investigó la Fase 1. Ver el test funcional
+`tests/runtime/test_func_080000ec.c`, que compara byte a byte contra la
+ROM real las dos regiones copiadas (5552 bytes a IWRAM, 10232 bytes a
+EWRAM) y confirma la dirección real de `main` (`0x08025C0C`).
+
+**Cuidado técnico encontrado:** si la dirección ya tiene una instrucción
+desensamblada, intentar volver a fijar el registro de contexto
+(ARM/Thumb) ahí choca con `ContextChangeException: Context register
+change conflicts with one or more instructions` — el contexto ya quedó
+resuelto por el análisis anterior, no hay que tocarlo de nuevo. El script
+solo toca el contexto cuando **no** hay ninguna instrucción ya presente.
+
+**Dato de verificación, no de diseño:** `dispatch_call` recibe la
+dirección de instrucción real, con el bit de Thumb ya limpiado por el
+propio `bx` (ese bit solo selecciona el modo de decodificación, nunca
+forma parte del valor de PC) — no el puntero crudo del literal pool con
+el bit puesto. El primer intento de `test_func_080000ec.c` falló
+exactamente por esto (esperaba `0x08025C0D` en vez de `0x08025C0C`): el
+error estaba en la aserción del test, no en el código generado.
+
 ## 2026-10-18 — Doble de prueba de dispatch_call() que registra en vez de llamar/abortar
 
 **Decisión:** `tests/runtime/dispatch_record_stub.c` implementa

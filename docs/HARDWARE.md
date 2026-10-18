@@ -276,6 +276,27 @@ dentro del código del handler) es un literal pool que contiene el
 confundir los dos — fue la causa de un intento fallido anterior (ver
 `docs/DECISIONS.md`).
 
+**Mecanismo de copia confirmado (Fase 3, lifter/tests sobre `FUN_080000ec`).**
+El propio arranque de la ROM (cadena `FUN_08000000` → `FUN_080000c0` →
+`FUN_080000ec`, antes de saltar a `main` en `0x08025C0C`) hace dos copias
+tipo memcpy (vía `FUN_08000288`) usando los parámetros leídos del literal
+pool en `0x08000114..0x8000128`:
+
+1. ROM `0x08FDA478` → IWRAM `0x03000000`, 5552 bytes (`0x15B0`) — esta
+   región cubre `_user_irq_handler` (`0x03001BA0`) y la tabla de
+   sub-handlers (`0x03004290`... espera, ver nota abajo).
+2. ROM `0x08FDBA28` → EWRAM `0x02000000`, 10232 bytes (`0x27F8`).
+
+Nota: `0x03004290` cae *fuera* del rango `0x03000000-0x030015B0` cubierto
+por la copia de 5552 bytes, así que esa tabla en particular se llena por
+otro camino (probablemente otra copia o inicialización en runtime más
+adelante en el arranque, aún no rastreada) — no asumir que esta única
+copia explica el 100% del código/datos residentes en IWRAM. Lo que sí
+confirma es el mecanismo general: "código copiado a IWRAM en runtime" no
+es una inferencia desde trazas, es exactamente este memcpy del arranque,
+verificado con un test funcional que compara contra los bytes reales de
+la ROM (`tests/runtime/test_func_080000ec.c`).
+
 ## Pendiente para Fase 1
 
 - Motor de sonido: pipeline de hardware completo confirmado (VBlank →

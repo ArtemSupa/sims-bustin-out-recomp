@@ -139,6 +139,30 @@ reutilizable, no es exclusivo de una fase).
   prueba reutilizable: `tests/runtime/dispatch_record_stub.c` (registra el
   destino del salto en vez de llamarlo o abortar — útil quando el destino
   todavía no es una función catalogada, como acá con `0x080000ec`).
+- **Octava función sembrada, lifteada y probada: `FUN_080000ec`** — el
+  último tramo del arranque antes de `main`. Estaba desensamblada por
+  Ghidra pero sin límites de función propios (alcanzada solo por un salto
+  indirecto resuelto estáticamente desde `FUN_080000c0`); se sembró con un
+  script nuevo y reutilizable, `tools/analysis/ghidra_scripts/
+  SeedFunctionAt.java` (dado un address + modo ARM/Thumb, crea la función
+  sin romper el contexto ya resuelto por Ghidra — ver el fix de
+  `ContextChangeException` en `docs/DECISIONS.md`). `symbols/functions.csv`
+  pasó de 389 a 390. Hace dos copias ROM→RAM reales vía `FUN_08000288`
+  (ROM `0x08FDA478` → IWRAM `0x03000000`, 5552 bytes; ROM `0x08FDBA28` →
+  EWRAM `0x02000000`, 10232 bytes — el mecanismo real detrás de "código
+  copiado a IWRAM en runtime", ver `docs/HARDWARE.md`) y después salta a
+  la dirección real de `main` (`0x08025C0C`) vía `CALLIND` genuino
+  (`mov lr,pc; bx r1`). El test funcional (`tests/runtime/
+  test_func_080000ec.c`) compara las dos copias byte a byte contra la ROM
+  real y verifica ambos destinos de `dispatch_call` con
+  `dispatch_record_stub.c` (ampliado para registrar hasta 8 llamadas, no
+  solo la última, porque el loop-back de `FUN_080000c0` dispara un segundo
+  despacho si `main` "vuelve"). De paso confirmó que el lifter ya limpia
+  correctamente el bit de Thumb del puntero crudo del literal pool antes
+  de pasarlo a `dispatch_call` (bug inicial estaba en el test, no en el
+  código generado — se verificó la causa raíz antes de "corregir" nada).
+  Mass-lift re-verificado tras el cambio: 384/390 (98%), mismo clúster de
+  6 fallas conocidas.
 
 ### Siguiente paso (al retomar)
 
@@ -148,13 +172,18 @@ reutilizable, no es exclusivo de una fase).
 2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
    cada test que lo necesita lo hace a mano.
-3. Seguir escribiendo tests funcionales reales para más de las 383
-   funciones que ya compilan — con el arranque completo ya verificado,
-   el siguiente tramo natural es lo que corre justo después (`0x080000ec`
-   en adelante) o las funciones del menú principal.
+3. Seguir escribiendo tests funcionales reales para más de las 384
+   funciones que ya compilan — con el arranque completo ya verificado
+   hasta `main` (`0x08025C0C`), el siguiente tramo natural es `main`
+   mismo o las funciones del menú principal.
 4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
+5. Investigar cómo se termina de poblar la tabla de sub-handlers de
+   interrupción en `0x03004290` — queda fuera del rango cubierto por la
+   copia ROM→IWRAM de `FUN_080000ec` (ver nota en `docs/HARDWARE.md`), así
+   que hay al menos un mecanismo más de inicialización de IWRAM sin
+   rastrear todavía.
 
 ### Hecho
 

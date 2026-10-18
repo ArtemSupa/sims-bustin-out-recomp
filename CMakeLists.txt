@@ -119,3 +119,7 @@ add_lifted_function_test(test_func_080000c0 tests/runtime/test_func_080000c0.c
 add_lifted_function_test(test_func_08000000 tests/runtime/test_func_08000000.c
     FUNCS 08000000 080000c0
     RECORD_DISPATCH)
+
+add_lifted_function_test(test_func_080000ec tests/runtime/test_func_080000ec.c
+    FUNCS 080000ec 08000288 080000c0
+    RECORD_DISPATCH)

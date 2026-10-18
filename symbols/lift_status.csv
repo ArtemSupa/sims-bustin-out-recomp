@@ -17,6 +17,7 @@ address,status,detail
 03003464,ok,
 08000000,ok,
 080000c0,ok,
+080000ec,ok,
 08000288,ok,
 08000334,limites_mal_puestos,"CBRANCH en 08000348 salta a 0x080003f4, fuera de los limites de esta funcion (0x08000334)"
 080003a0,ok,
