@@ -677,6 +677,36 @@ completo, cantidad cero) con guardas de memoria antes/después del
 destino para confirmar que copia EXACTO la cantidad pedida, ni un
 byte más. Pasó en el primer intento.
 
+### `FUN_08027a48` — CONFIRMADO: es un `memset` real, optimizado (con una restricción real)
+
+Misma situación que `FUN_08027ab4`: varios tests de esta sesión
+(`FUN_0801adf8`, `FUN_0803a41c`) habían asumido que esta función de
+106 bytes es un `memset(dest, valor, cantidad)`, sin leer su cuerpo.
+Confirmado con test real, 100% auto-contenida:
+
+- Si `dest` no está alineado a 4: escribe primero un "prefijo" de
+  `min(4-(dest&3), cantidad)` bytes uno por uno hasta alinear (o hasta
+  agotar `cantidad`, lo que pase primero).
+- Con el resto ya alineado: escribe `resto/4` words completas de 32
+  bits de una, y los `resto%4` bytes finales sueltos.
+- Devuelve `dest` original en `r0` (convención real de `memset`).
+
+**Restricción real importante, encontrada como bug de TEST (no de
+código) al escribir el test:** el truco de ARM para armar la palabra
+de relleno de 32 bits a partir del byte (`r6<<8|r6`, después
+`<<16|r1`) **solo da el byte repetido correctamente si los bytes
+ALTOS de `valor` (`r1`) ya vienen en cero** — a diferencia del
+`memset` de C, que por estándar ignora los bytes altos de su
+argumento `int`. El primer intento de este test pasó `valor=0x1234AB`
+(con bytes altos "basura") y el resultado dio `0xBFBFBFAB` en vez de
+`0xABABABAB` en las words. **Los dos callers reales conocidos
+(`FUN_0801adf8`, `FUN_0803a41c`) siempre pasan `r1=0`** — con ese
+valor la restricción nunca se manifiesta, así que esta función SÍ
+funciona como un memset normal en todo uso real de la ROM; solo deja
+de comportarse como tal si alguien la llamara con un byte distinto de
+cero sin zero-extender el registro completo (no pasa en este juego).
+Se corrigió el test (valores zero-extendidos), no el código generado.
+
 **`FUN_08027d54` (una de las 29 funciones de `main`, confirmada con
 test funcional): siembra los tres buffers de 24 bytes antes de que
 `FUN_08027cac` los empiece a rotar.** Toca las MISMAS tres direcciones

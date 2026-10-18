@@ -606,6 +606,20 @@ reutilizable, no es exclusivo de una fase).
   memoria para confirmar que no copia de más ni de menos. Pasó en el
   primer intento.
   - **55/55 tests pasan en total.**
+- **`FUN_08027a48` (56ª función): CONFIRMADO que es un `memset` real,
+  optimizado y 100% auto-contenido (con una restricción real).**
+  Misma situación que `FUN_08027ab4`: dos tests anteriores
+  (`FUN_0801adf8`, `FUN_0803a41c`) habían asumido esta firma sin leer
+  el cuerpo. Confirmada: prefijo de alineación byte a byte, words de
+  32 bits para el resto, cola de bytes sueltos. **Bug real de TEST
+  encontrado y corregido:** el truco de ARM para armar la palabra de
+  relleno solo funciona si los bytes altos del valor ya vienen en
+  cero (no es un memset de C genérico que ignora bytes altos) — el
+  primer intento pasó un valor con basura en los bytes altos y el
+  resultado no fue el esperado; los dos callers reales conocidos
+  siempre pasan `r1=0`, así que esta restricción nunca se manifiesta
+  en uso real. Se corrigió el test, no el código generado.
+  - **56/56 tests pasan en total.**
 
 ### Siguiente paso (al retomar)
 
