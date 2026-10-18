@@ -338,20 +338,48 @@ El propio arranque de la ROM (cadena `FUN_08000000` → `FUN_080000c0` →
 tipo memcpy (vía `FUN_08000288`) usando los parámetros leídos del literal
 pool en `0x08000114..0x8000128`:
 
-1. ROM `0x08FDA478` → IWRAM `0x03000000`, 5552 bytes (`0x15B0`) — esta
-   región cubre `_user_irq_handler` (`0x03001BA0`) y la tabla de
-   sub-handlers (`0x03004290`... espera, ver nota abajo).
+1. ROM `0x08FDA478` → IWRAM `0x03000000`, 5552 bytes (`0x15B0`, hasta
+   `0x030015B0`).
 2. ROM `0x08FDBA28` → EWRAM `0x02000000`, 10232 bytes (`0x27F8`).
 
-Nota: `0x03004290` cae *fuera* del rango `0x03000000-0x030015B0` cubierto
-por la copia de 5552 bytes, así que esa tabla en particular se llena por
-otro camino (probablemente otra copia o inicialización en runtime más
-adelante en el arranque, aún no rastreada) — no asumir que esta única
-copia explica el 100% del código/datos residentes en IWRAM. Lo que sí
-confirma es el mecanismo general: "código copiado a IWRAM en runtime" no
-es una inferencia desde trazas, es exactamente este memcpy del arranque,
-verificado con un test funcional que compara contra los bytes reales de
-la ROM (`tests/runtime/test_func_080000ec.c`).
+`0x03001BA0` (`_user_irq_handler`) y `0x03004290` (la tabla de
+sub-handlers) caen **fuera** del rango `0x03000000-0x030015B0` de la
+copia 1 — **CORREGIDO un hallazgo impreciso de una sesión anterior**
+que asumía incorrectamente que esa copia los cubría. El mecanismo real
+que los puebla es otro, completamente distinto, y se encontró y
+confirmó después (ver más abajo): dos transferencias DMA3 reales
+disparadas por `FUN_0801f854`, una de las funciones de inicialización
+de `main`.
+
+**Mecanismo real confirmado (Fase 3, test funcional sobre
+`FUN_0801f854`, sin dependencias, 100% auto-contenida):** dispara DOS
+transferencias DMA3 reales (ver `tests/runtime/test_func_0801f854.c`):
+
+1. `DMA3SAD=0x08000160` (el vector de interrupción temporal que
+   `FUN_080000c0` instala en `0x03007FFC` durante el arranque — ver
+   test de esa función), `DMA3DAD=0x03001BA0` (`_user_irq_handler`),
+   `DMA3CNT=0x84000080` (128 words = 512 bytes, 32-bit, enable) — **esta
+   es la copia real que puebla `_user_irq_handler` en IWRAM.**
+   Inmediatamente después, `FUN_0801f854` re-instala el vector de
+   interrupción (`*(0x03007FFC) = 0x03001BA0`) para que apunte directo
+   al handler ya copiado, en vez del trampolín temporal de ROM.
+2. `DMA3SAD=0x08053558`, `DMA3DAD=0x03004290` (la tabla de 13
+   sub-handlers), `DMA3CNT=0x8400000D` (13 words = 52 bytes —
+   exactamente el tamaño de la tabla de 13 slots) — **esta es la copia
+   real que puebla la tabla de sub-handlers de IRQ.**
+
+De paso, la misma función también instala el puntero del bloque de
+estado global compartido (`*(0x03004280) = 0x030042D0`, ver "`main`
+real" y "`FUN_08027cac`" más abajo) — **responde de una sola vez los
+dos pendientes históricos de Fase 1/3** sobre cómo se inicializan
+`0x03004280` y `0x03004290`.
+
+Confirma el mecanismo general: "código copiado a IWRAM en runtime" no
+es una inferencia desde trazas, es exactamente este memcpy (para la
+sección grande, Fase 3) + estas dos transferencias DMA3 (para
+`_user_irq_handler` y la tabla de sub-handlers), verificado con tests
+funcionales reales (`tests/runtime/test_func_080000ec.c`,
+`tests/runtime/test_func_0801f854.c`).
 
 ## `main` real (0x08025C0C) — arranque de subsistemas y bucle principal
 

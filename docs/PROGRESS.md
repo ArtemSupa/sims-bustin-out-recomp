@@ -351,6 +351,20 @@ reutilizable, no es exclusivo de una fase).
     `(0x03001A20, 0, 0x3C)`, y por último reusa el patrón de
     `FUN_08027864` con argumento `0x800`.
   - 33/33 tests pasan en total.
+- **`FUN_0801f854` (34ª función): hallazgo real muy importante, cierra
+  dos pendientes históricos de Fase 1/3 de una sola vez.** Sin
+  dependencias (100% auto-contenida, solo escrituras de memoria).
+  Instala el puntero del bloque de estado global (`*(0x03004280) =
+  0x030042D0`) y dispara DOS transferencias DMA3 reales: una que copia
+  `_user_irq_handler` a `0x03001BA0` (512 bytes desde el vector
+  temporal `0x08000160`, y después re-instala el vector de IRQ para
+  apuntar directo ahí) y otra que copia la tabla de 13 sub-handlers de
+  IRQ a `0x03004290` (52 bytes desde ROM `0x08053558`). **Corrige
+  además un hallazgo impreciso de una sesión anterior** que asumía que
+  la copia grande de `FUN_080000ec` (5552 bytes) cubría esas dos
+  direcciones — no las cubre, caen justo después de ese rango. Detalle
+  completo en `docs/HARDWARE.md`.
+  - 34/34 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 
@@ -372,12 +386,14 @@ reutilizable, no es exclusivo de una fase).
 4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
-5. Investigar qué inicializa el PUNTERO que vive en `0x03004280` (el
-   struct de estado global en IWRAM que empieza ahí — ver la tabla de
-   offsets confirmados en `docs/HARDWARE.md` — ya sabemos QUÉ hay en el
-   bloque, pero no cuál de los 29 subsistemas de `main` escribe ese
-   puntero por primera vez, ni cómo se arma el contenido inicial de la
-   tabla de IRQ en `+0x10` ni de los buffers de 24 bytes en `+0xD0/+0xF0/+0x110`).
+5. ~~Investigar qué inicializa el PUNTERO que vive en `0x03004280`~~
+   **RESUELTO.** `FUN_0801f854` lo instala (`*(0x03004280)=0x030042D0`)
+   y de paso dispara las dos transferencias DMA3 reales que pueblan
+   `_user_irq_handler` y la tabla de sub-handlers de IRQ en `0x03004290`
+   — cierra también ese pendiente histórico de Fase 1. Ver
+   `docs/HARDWARE.md`, "Código copiado a IWRAM en runtime". Sigue sin
+   rastrear cómo se arman los buffers de 24 bytes en `+0xD0/+0xF0/+0x110`
+   del mismo struct.
 6. Identificar qué representa el valor de retorno de `FUN_08027e20` (la
    condición que decide si `FUN_08027cac` hace su trabajo "pesado" cada
    vuelta) y los 7+1 subsistemas que llama sin nombrar.
