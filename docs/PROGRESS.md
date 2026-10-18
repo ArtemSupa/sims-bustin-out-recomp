@@ -202,6 +202,21 @@ reutilizable, no es exclusivo de una fase).
   commitea, se revirtieron después) antes de corregir la aserción.
   Detalle completo, incluida la regla práctica para no repetir el error
   leyendo p-code futuro, en `docs/HARDWARE.md`.
+- **Herramienta nueva de triage: `tools/analysis/scan_io_register_hits.py`.**
+  Lee, para cualquier función ya lifteada, los valores reales que sus
+  literal pools apuntan en ROM y los cruza contra una tabla de registros
+  de I/O de GBATEK — detecta a qué subsistema pertenece una función sin
+  decompilarla a mano. Corrido sobre las 384 funciones que compilan:
+  confirma lo ya conocido (`FUN_0801f680`=VBlank, `FUN_0801fa28`=VCount)
+  y da **hipótesis con evidencia concreta** (sin confirmar con test
+  todavía) para varios de los subsistemas sin nombrar que llaman
+  `main`/`FUN_08027cac` — habilitar IRQ de VBlank, lectura de pad,
+  blend/fade, driver de Direct Sound, un cluster de comunicación serie
+  que coincide con "GCN Link" del menú, init de fondos, windowing, y 4
+  candidatos para los sub-handlers de IRQ de Timer0/HBlank/Timer3|Serial
+  que quedaban pendientes desde Fase 1. Ningún nombre se escribió en
+  `symbols/functions.csv` todavía (son candidatos, no verificación).
+  Tabla completa en `docs/HARDWARE.md`.
 
 ### Siguiente paso (al retomar)
 
@@ -213,10 +228,12 @@ reutilizable, no es exclusivo de una fase).
    cada test que lo necesita lo hace a mano.
 3. Seguir escribiendo tests funcionales reales para más de las 384
    funciones que ya compilan — con el arranque completo, `main` y
-   `FUN_08027cac` ya verificados, el siguiente tramo natural es
-   cualquiera de los subsistemas que todavía llaman sin nombrar (los 29
-   de `main` + los 7+1 de `FUN_08027cac` — ver `docs/HARDWARE.md`) o las
-   funciones del menú principal.
+   `FUN_08027cac` ya verificados, el siguiente tramo natural es confirmar
+   con un test alguna de las hipótesis de
+   `tools/analysis/scan_io_register_hits.py` (ver tabla en
+   `docs/HARDWARE.md` — candidatos fuertes: habilitar IRQ de VBlank
+   `FUN_0801f8a8`, lectura de pad `FUN_0801f168`, o los sub-handlers de
+   IRQ pendientes de Fase 1) o las funciones del menú principal.
 4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
