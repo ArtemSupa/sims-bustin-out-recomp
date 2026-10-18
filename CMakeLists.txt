@@ -163,3 +163,17 @@ add_lifted_function_test(test_func_08041244 tests/runtime/test_func_08041244.c
 add_lifted_function_test(test_func_0803530c tests/runtime/test_func_0803530c.c
     FUNCS 0803530c
     EXTRA_SOURCES tests/runtime/stub_func_08027864.c)
+
+add_lifted_function_test(test_func_0801f304 tests/runtime/test_func_0801f304.c
+    FUNCS 0801f304
+    EXTRA_SOURCES tests/runtime/stub_func_0801f304_deps.c)
+
+add_lifted_function_test(test_func_080350a4 tests/runtime/test_func_080350a4.c
+    FUNCS 080350a4
+    EXTRA_SOURCES tests/runtime/stub_func_080350a4_deps.c)
+
+add_lifted_function_test(test_func_0803e448 tests/runtime/test_func_0803e448.c
+    FUNCS 0803e448)
+
+add_lifted_function_test(test_func_0803e460 tests/runtime/test_func_0803e460.c
+    FUNCS 0803e460)

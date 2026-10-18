@@ -269,6 +269,20 @@ reutilizable, no es exclusivo de una fase).
     pad — demasiado grande para este lote, necesita su propia sesión
     enfocada.
   - 18/18 tests pasan en total.
+- **Cuatro funciones más de las 29 de `main` (19ª a 22ª): `FUN_0801f304`,
+  `FUN_080350a4`, `FUN_0803e448`, `FUN_0803e460`.**
+  - `FUN_0801f304` y `FUN_080350a4`: trampolines puros de 14 bytes (push
+    `lr`, llamar a dos dependencias sin argumentos, pop, volver) —
+    mismo patrón, se stubearon las 4 dependencias (`FUN_0801f314`+
+    `FUN_0801f0e4`, `FUN_080350b4`+`FUN_08035128`) solo para confirmar
+    el orden de llamada.
+  - `FUN_0803e448` (llamada por `main` con `r0=5`): trivial, escribe el
+    argumento directo en `0x0300217C`.
+  - `FUN_0803e460` (llamada por `main` con `r0=1`): función "set/clear
+    bit" sobre `0x03002180` — `r0!=0` limpia el bit 0, `r0==0` lo
+    prende (sentido inverso al que uno asumiría a primera vista,
+    fidelidad al p-code real). Probada con ambas ramas.
+  - 22/22 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 
