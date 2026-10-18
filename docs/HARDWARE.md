@@ -58,20 +58,55 @@ descartaron SRAM y Flash: no aparece ninguna string `SRAM`/`FLASH` en la ROM.
 
 ## Motor de sonido
 
-**Pendiente, no confirmado.** No se encontraron strings "SAPPY"/"M4A"/"MP2K"
-en la ROM (los hits iniciales de "M4A" eran ruido de bytes al azar, no texto
-real). La ausencia de la string no descarta Sappy/M4A — ese motor no suele
-dejar un literal de texto reconocible. Falta identificarlo por patrón de
-código (firma de la función de inicialización del driver de sonido) una vez
-que haya más funciones analizadas.
+**Pendiente, no confirmado — con evidencia de por qué.** No se encontraron
+strings "SAPPY"/"M4A"/"MP2K" en la ROM (los hits iniciales de "M4A" eran
+ruido de bytes al azar, no texto real; esa ausencia no descarta Sappy/M4A,
+ese motor no suele dejar un literal reconocible).
+
+Revisando el pseudocódigo decompilado de las 247 funciones de
+`symbols/functions.csv` (vía `ExportDecompiledCode.java`, uso local, no se
+commitea: contiene código derivado de la ROM): de **todas** las funciones
+encontradas hay **una sola referencia a un registro de I/O** en total
+(`0x04000000` = `REG_DISPCNT`, en una función que apaga la pantalla) y
+**cero referencias** a los registros de sonido/timers/DMA relevantes
+(`0x4000060`-`0x4000089` canales PSG/`SOUNDCNT`, `0x40000A0`/`0x40000A4`
+FIFO A/B de DirectSound, `0x4000100`+ timers).
+
+Esto significa que el driver de sonido (sea cual sea) **todavía no está
+entre las funciones alcanzables por descenso recursivo estático** desde el
+entry point — casi seguro se invoca solo vía la tabla de vectores de
+interrupción o un puntero a función en RAM/EWRAM, que el análisis estático
+actual no sigue. No es un callejón sin salida: confirma que identificar el
+motor de sonido requiere ampliar la cobertura de funciones (más análisis
+estático de tablas de punteros, o la Fase 2 con trazas de ejecución reales)
+antes de poder buscar la firma de inicialización del driver.
 
 ## Compilador original
 
-**Pendiente, no confirmado.** No se encontraron strings de banner de
-compilador (`CodeWarrior`, `GCC`, `Metrowerks`, `arm-none-eabi`) — los hits
-de "GCC" eran coincidencias de bytes al azar en datos binarios, no texto
-real. Falta inferirlo por patrones de prólogo/epílogo una vez que haya más
-funciones analizadas en Ghidra.
+**Pendiente, no confirmado — con evidencia parcial.** No se encontraron
+strings de banner de compilador (`CodeWarrior`, `GCC`, `Metrowerks`,
+`arm-none-eabi`) — los hits de "GCC" eran coincidencias de bytes al azar en
+datos binarios, no texto real.
+
+Revisando el pseudocódigo decompilado:
+
+- El arranque (`0x080000c0`, 44 bytes ARM) es el patrón estándar de
+  *AgbMain* provisto por el SDK oficial de Nintendo: copia secciones de la
+  ROM a RAM con una rutina tipo memcpy (`FUN_08000288`, redondea a múltiplos
+  de 4 bytes) y salta a `main` vía un puntero a función en una tabla fija.
+  Este código es **agnóstico al compilador** — viene del SDK, no del
+  compilador C usado para el resto del juego — así que no sirve para
+  identificarlo.
+- Varias funciones chicas entre `0x080003a0` y `0x08000420` (12-32 bytes)
+  tienen forma de rutinas de soporte de runtime para aritmética de
+  precisión extendida (shift con propagación de carry, patrón
+  `CARRY4(...)`/duplicar y acarrear bit a bit). Usan una convención de
+  pasaje de parámetros **no estándar**: registros `r8`/`r9` como entrada
+  implícita en vez de `r0`-`r3` (AAPCS). Esto es consistente con helpers de
+  runtime optimizados a mano que algunos compiladores generan para
+  operaciones de 64 bits, pero **no alcanza para distinguir** GCC vs
+  CodeWarrior vs ARM RVCT sin comparar contra binarios de referencia
+  conocidos, que no se tienen a mano. Queda pendiente.
 
 ## Análisis estático con Ghidra (Fase 1)
 
@@ -114,6 +149,15 @@ post-script de exportación (todos en `tools/analysis/ghidra_scripts/`):
 `0x08000000` y el final del código alcanzable estáticamente. El tamaño de
 cuerpo de cada función Thumb es par en el 100% de los casos — consistente
 con código real.
+
+**Revisión manual (no solo estadística):** se decompiló el pseudocódigo de
+las 247 funciones con `ExportDecompiledCode.java` (post-script adicional,
+uso local — el .c de salida nunca se commitea, contiene código derivado de
+la ROM) y se leyó una muestra, incluyendo el arranque completo. El código
+es coherente (arranque = AgbMain estándar de Nintendo, helpers de runtime,
+recorridos de listas enlazadas, control de video) — no se encontró ninguna
+señal de basura/desensamblado erróneo. Esta revisión también sirvió para
+los hallazgos de motor de sonido y compilador de arriba.
 
 **Esto es un primer pase, no la lista completa.** El descenso recursivo
 desde un solo entry point solo encuentra código alcanzable por saltos y

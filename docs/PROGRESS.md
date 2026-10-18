@@ -64,28 +64,39 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
   descenso recursivo desde el entry point real — no la lista completa;
   faltan funciones alcanzadas solo por punteros/tablas en RAM, a completar
   en Fase 2 con trazas de ejecución.
+- **Revisión manual del CSV (no solo estadística).** Se decompiló el
+  pseudocódigo de las 247 funciones (`ExportDecompiledCode.java`, uso
+  local — nunca se commitea) y se leyó una muestra. Todo coherente: el
+  arranque es el *AgbMain* estándar de Nintendo (copia secciones de la ROM
+  y salta a `main` vía puntero a función), hay helpers de runtime,
+  recorridos de listas enlazadas, control de video. Sin señales de
+  desensamblado erróneo.
+- **Motor de sonido: sigue sin confirmar, ahora con motivo claro.** De las
+  247 funciones, solo UNA referencia a un registro de I/O en total
+  (`REG_DISPCNT`, apagar pantalla) y CERO referencias a registros de
+  sonido/timers/DMA. El driver de sonido no está entre el código alcanzado
+  por descenso recursivo estático — se invoca vía vectores de interrupción
+  o punteros en RAM, fuera del alcance actual.
+- **Compilador original: sigue sin confirmar.** El arranque es código del
+  SDK de Nintendo (agnóstico al compilador). Un puñado de funciones chicas
+  (~0x080003a0-0x08000420) parecen helpers de runtime para aritmética de
+  64 bits con convención de registros no estándar (r8/r9), pero no alcanza
+  para distinguir GCC/CodeWarrior/RVCT sin binarios de referencia.
 
 ### Siguiente paso (al retomar)
 
-1. Revisar manualmente una muestra de `symbols/functions.csv` contra el
-   desensamblado real en Ghidra (abrir el proyecto en
-   `build/ghidra/sims_bustin_out.gpr` con la GUI) para confirmar que tienen
-   sentido antes de darlas por buenas — el CSV actual no fue revisado
-   función por función todavía, solo validado estadísticamente (tamaños
-   pares en Thumb).
-2. Intentar identificar el motor de sonido (M4A/Sappy) y el compilador
-   original por patrón de código (prólogo/epílogo), no por string — no hay
-   evidencia de string para ninguno de los dos.
-3. Identificar código copiado a IWRAM en runtime, tablas de punteros a
-   función, datos mezclados con código — requiere ampliar la cobertura de
-   `symbols/functions.csv` más allá del descenso recursivo estático.
-4. Decidir si se integra la verificación de ROM como paso previo al build
+1. Ampliar la cobertura de `symbols/functions.csv` más allá del descenso
+   recursivo estático (identificar tablas de punteros a función, código
+   copiado a IWRAM en runtime) — es el camino para encontrar el driver de
+   sonido y tener más señal para identificar el compilador.
+2. Decidir si se integra la verificación de ROM como paso previo al build
    (ej. target de CMake que invoque el script) o se deja como paso manual
    documentado — pendiente de discusión con el usuario.
-5. Cuando la lista de funciones esté razonablemente estable: arrancar Fase
+3. Cuando la lista de funciones esté razonablemente estable: arrancar Fase
    2 (harness de verificación con mGBA headless y trazas golden), que
    también sirve para descubrir funciones que el análisis estático no
-   encontró.
+   encontró — probablemente la vía más directa para destrabar el motor de
+   sonido.
 
 ## Decisiones relevantes
 
