@@ -232,3 +232,7 @@ add_lifted_function_test(test_func_08039e78 tests/runtime/test_func_08039e78.c
 add_lifted_function_test(test_func_08046eb0 tests/runtime/test_func_08046eb0.c
     FUNCS 08046eb0
     EXTRA_SOURCES tests/runtime/stub_func_08046eb0_deps.c)
+
+add_lifted_function_test(test_func_0802b11c tests/runtime/test_func_0802b11c.c
+    FUNCS 0802b11c
+    EXTRA_SOURCES tests/runtime/stub_func_08027864_multi.c)

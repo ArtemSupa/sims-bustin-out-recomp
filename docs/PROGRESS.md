@@ -386,6 +386,16 @@ reutilizable, no es exclusivo de una fase).
   `FUN_0802b11c`, `FUN_08030338`, `FUN_08037c0c` y el deferido
   `FUN_0801f168`.
   - 37/37 tests pasan en total.
+- **`FUN_0802b11c` (38ª función), una de las 29 de `main`.** Llama tres
+  veces a `FUN_08027864` (120 bytes, sin investigar) con argumentos
+  `0x2000`/`0x2800`/`0x4000`, guardando cada retorno en una dirección
+  fija distinta, y después lee de vuelta el resultado de la SEGUNDA
+  llamada, le suma 4, y lo guarda en otra dirección — hizo falta un
+  nuevo doble de `FUN_08027864` con retorno distinto por llamada
+  (`stub_func_08027864_multi.c`, el doble existente solo soporta un
+  valor fijo) ya que este test depende de que las tres respuestas sean
+  distinguibles.
+  - 38/38 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 
