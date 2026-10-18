@@ -40,25 +40,52 @@ add_test(NAME pcode_ops COMMAND test_pcode_ops)
 # Tests de funciones lifteadas: generated/ nunca se commitea (contiene
 # codigo derivado de la ROM, ver CLAUDE.md principio 5), asi que cada uno
 # tiene que regenerarse localmente con tools/lifter/lift.py antes de que
-# el target exista. Si el .c generado no esta, se omite con un aviso en
-# vez de fallar la configuracion entera.
-set(LIFTED_FUNC_08000288 "${CMAKE_SOURCE_DIR}/generated/func_08000288.c")
-if(EXISTS "${LIFTED_FUNC_08000288}")
-    add_executable(test_func_08000288
-        tests/runtime/test_func_08000288.c
+# el target exista. Si falta algun .c generado, se omite ese test con un
+# aviso en vez de fallar la configuracion entera.
+#
+# add_lifted_function_test(<nombre_test> <archivo_test.c>
+#                           FUNCS <direccion_hex>...)
+# <direccion_hex>...: funciones de generated/func_<direccion>.c que hace
+# falta linkear (la funcion bajo prueba, mas cualquier otra que llame
+# directo y tambien necesite estar resuelta en tiempo de link).
+function(add_lifted_function_test TEST_NAME TEST_SRC)
+    cmake_parse_arguments(ALFT "" "" "FUNCS" ${ARGN})
+    set(GENERATED_SOURCES "")
+    set(ALL_EXIST TRUE)
+    foreach(FUNC_ADDR ${ALFT_FUNCS})
+        set(GEN_FILE "${CMAKE_SOURCE_DIR}/generated/func_${FUNC_ADDR}.c")
+        if(NOT EXISTS "${GEN_FILE}")
+            set(ALL_EXIST FALSE)
+            message(STATUS "generated/func_${FUNC_ADDR}.c no existe -- correr "
+                "'python tools/lifter/lift.py --function ${FUNC_ADDR}' para "
+                "generarlo y habilitar el test ${TEST_NAME}")
+        endif()
+        list(APPEND GENERATED_SOURCES "${GEN_FILE}")
+    endforeach()
+
+    if(NOT ALL_EXIST)
+        return()
+    endif()
+
+    add_executable(${TEST_NAME}
+        ${TEST_SRC}
         tests/runtime/mem_test_double.c
         tests/runtime/dispatch_stub.c
-        "${LIFTED_FUNC_08000288}"
+        ${GENERATED_SOURCES}
     )
-    target_include_directories(test_func_08000288 PRIVATE src/runtime)
+    target_include_directories(${TEST_NAME} PRIVATE src/runtime)
+    target_compile_definitions(${TEST_NAME} PRIVATE
+        ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
     if(MSVC)
-        target_compile_options(test_func_08000288 PRIVATE /W4)
+        target_compile_options(${TEST_NAME} PRIVATE /W4)
     else()
-        target_compile_options(test_func_08000288 PRIVATE -Wall -Wextra)
+        target_compile_options(${TEST_NAME} PRIVATE -Wall -Wextra)
     endif()
-    add_test(NAME func_08000288 COMMAND test_func_08000288)
-else()
-    message(STATUS "generated/func_08000288.c no existe -- correr "
-        "'python tools/lifter/lift.py --function 08000288' para generarlo "
-        "y habilitar el test func_08000288")
-endif()
+    add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
+endfunction()
+
+add_lifted_function_test(test_func_08000288 tests/runtime/test_func_08000288.c
+    FUNCS 08000288)
+
+add_lifted_function_test(test_func_0801fa28 tests/runtime/test_func_0801fa28.c
+    FUNCS 0801fa28 0804ccf0)

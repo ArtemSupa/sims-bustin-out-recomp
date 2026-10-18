@@ -48,6 +48,31 @@ reutilizable, no es exclusivo de una fase).
   `tests/runtime/test_func_08000288.c` confirma que reproduce el
   comportamiento real del hardware, incluyendo el redondeo hacia arriba a
   múltiplo de 4 (fidelidad, no "corrección" — ver CLAUDE.md principio 2).
+- **Segunda y tercera función lifteadas y probadas: `FUN_0801fa28`
+  (el handler de interrupción VCount, Thumb) + su dependencia
+  `FUN_0804ccf0`** (trampolín `bx r0` de una instrucción). Confirma que el
+  P-code es realmente uniforme entre ARM y Thumb (misma lista de opcodes),
+  ejercita push/pop multi-paso (`mult_addr`) y la lectura de constantes
+  reales del literal pool en ROM. `tests/runtime/mem_test_double.c` se
+  amplió para servir EWRAM/IWRAM/I/O de escritura + ROM real de solo
+  lectura (cargada de `rom/baserom.gba` en tiempo de test, vía
+  `ROM_PATH` inyectado desde CMake — la ROM no se commitea).
+- **Bug real encontrado y corregido con el heurístico de `BRANCHIND`:**
+  la primera versión trataba cualquier `BRANCHIND` al final de una función
+  como `return;` (asumiendo el idiom de retorno `pop {rN}; bx rN` de
+  Thumb-1/ARMv4T). Rompía con `FUN_0804ccf0`, que es un trampolín genuino
+  de una sola instrucción (`bx r0`) — nunca guardó `lr`, así que no puede
+  ser un "retorno". Corregido exigiendo también que la función haya
+  guardado `lr` en memoria en algún punto (`push {..., lr}`). Detalle y
+  limitación conocida del heurístico en `docs/DECISIONS.md`.
+- Se agregó soporte para dereferencia implícita de literal pool: un
+  varnode `RAM` usado como operando (no como destino de salto) se traduce
+  como `mem_read` — necesario para `ldr rX,[dirección_fija_en_ROM]`.
+  También se agregaron declaraciones forward automáticas para cualquier
+  función llamada directo (cada `.c` generado es su propia unidad de
+  compilación).
+- `CMakeLists.txt`: función `add_lifted_function_test()` reutilizable para
+  no repetir boilerplate por cada función nueva que se prueba.
 - Cobertura de opcodes de P-code soportados hasta ahora: `COPY`,
   `INT_ADD`, `INT_SUB`, `INT_AND`, `INT_OR`, `INT_XOR`, `INT_NEGATE`,
   `INT_2COMP`, `INT_LEFT`, `INT_RIGHT`, `INT_SRIGHT`, `INT_ZEXT`,
@@ -55,24 +80,25 @@ reutilizable, no es exclusivo de una fase).
   `INT_SLESS`, `INT_LESSEQUAL`, `INT_SLESSEQUAL`, `INT_CARRY`,
   `INT_SCARRY`, `INT_SBORROW`, `BOOL_NEGATE`, `BOOL_AND`, `BOOL_OR`,
   `BOOL_XOR`, `LOAD`, `STORE`, `CBRANCH`, `BRANCH`, `CALL`, `CALLIND`,
-  `CALLOTHER` (no-op), `RETURN`. Cubre funciones con loops, condicionales
-  y aritmética de 32 bits; **no probado todavía**: `BRANCHIND` (tablas de
-  salto), `LDM`/`STM` con múltiples registros simultáneos (el p-code real
-  los descompone en varias ops con el pseudo-registro `mult_addr`, que ya
-  anda, pero no se probó un caso con más de un registro a la vez), modo
-  Thumb (solo se lifteó una función ARM hasta ahora), tamaños de 8/16 bits
-  en `INT_CARRY`/`INT_SCARRY`/`INT_SBORROW` (el código explícitamente
-  rechaza esos casos por ahora en vez de asumir que la fórmula de 32 bits
-  aplica igual).
+  `BRANCHIND`, `CALLOTHER` (no-op), `RETURN`. Cubre funciones ARM y Thumb
+  con loops, condicionales, push/pop y aritmética de 32 bits; **no
+  probado todavía**: tablas de salto reales (un `BRANCHIND` que
+  genuinamente va al dispatcher, solo se probó el caso trampolín de una
+  instrucción), `LDM`/`STM` con **más de un registro simultáneo** en una
+  sola instrucción (el p-code lo descompone en varias ops con
+  `mult_addr`, que ya anda para push/pop de a un registro, pero no se
+  probó `ldmia`/`stmia` con una lista de 2+ registros), tamaños de 8/16
+  bits en `INT_CARRY`/`INT_SCARRY`/`INT_SBORROW` (rechazados
+  explícitamente por ahora).
 
 ### Siguiente paso (al retomar)
 
-1. Liftear una función en modo Thumb para confirmar que el P-code es
-   realmente uniforme entre ISAs como se espera (ninguna función Thumb
-   probada todavía).
-2. Liftear una función con `LDM`/`STM` multi-registro real (ej. el
-   arranque `FUN_080000c0`) para asegurar que `mult_addr` se maneja bien
-   en ese caso.
+1. Liftear una función con `LDM`/`STM` de **múltiples registros en una
+   sola instrucción** (ej. el arranque `FUN_080000c0`, o buscar una que
+   haga `ldmia`/`stmia` real con una lista de varios registros) — el caso
+   de push/pop de a uno ya está cubierto, falta el caso con lista larga.
+2. Liftear una función con un `BRANCHIND` que sea una tabla de salto real
+   (no el caso trampolín/retorno) para probar el dispatcher de verdad.
 3. Implementar el dispatcher real (`dispatch_call`, `src/runtime/
    dispatch.c`) — hoy es solo un contrato (`.h`) con un doble de prueba
    que aborta si se llega a usar.

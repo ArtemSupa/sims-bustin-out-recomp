@@ -2,6 +2,62 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-18 — Heurística para BRANCHIND al final de función: `return` vs. dispatcher
+
+**Decisión:** un `BRANCHIND` (salto indirecto: el destino es un registro, no
+una dirección fija) se traduce a `return;` **solo si** es la última
+operación de la última instrucción de la función **y** en algún punto
+anterior de esa misma función se guardó `lr` en memoria (típicamente
+`push {..., lr}` en el prólogo). Si cualquiera de las dos condiciones
+falla, se traduce a `dispatch_call(cpu, <dirección>); return;` (el
+dispatcher de saltos indirectos).
+
+**Motivo:** en Thumb-1/ARMv4T no se puede hacer `pop {pc}` directo (eso
+recién se puede desde ARMv5T), así que el compilador emite el idiom
+`pop {rN}; bx rN` para retornar restaurando la dirección de retorno que se
+había guardado al entrar. Ghidra representa esto como `BRANCHIND`, no como
+`RETURN` — a diferencia del `bx lr` directo de una función ARM, que sí se
+reconoce como `RETURN`. La primera versión de este heurístico solo
+chequeaba "es la última operación de la función", y funcionó para
+`FUN_0801fa28` (el handler de VCount: `push {r4,lr}` ... `pop {r4}; pop
+{r0}; bx r0`) — pero falló al lifteear `FUN_0804ccf0`, una función de una
+sola instrucción (`bx r0`, un trampolín genuino que salta a donde apunte
+`r0`): como también es "la última operación", el heurístico original la
+traducía como `return;`, que es **incorrecto** — nunca guardó `lr` en
+ningún lado, así que no hay nada que "restaurar". Se encontró al construir
+el test funcional de `FUN_0801fa28`, antes de que llegara a usarse mal en
+una función real.
+
+**Limitación conocida:** esto es un heurístico sintáctico, no un análisis
+de flujo de datos real (no se prueba que el registro usado en el
+`BRANCHIND` sea *específicamente* el que se cargó del slot de pila donde
+se guardó `lr` — solo que la función guardó `lr` en algún lado). Cubre el
+caso overwhelmingly común (el epílogo estándar del compilador), pero una
+función rara que guarde `lr` por otro motivo y *también* tenga un
+`BRANCHIND` final no relacionado podría generar un `return` cuando debería
+ir al dispatcher. Si eso pasa, el test funcional de esa función debería
+detectarlo (un `return` temprano/incorrecto cambia el resultado
+observable) — no hay forma de que pase desapercibido silenciosamente.
+
+## 2026-10-18 — Dereferencia implícita de literal pool (varnode RAM como operando)
+
+**Decisión:** cuando un varnode de espacio `RAM` aparece como operando de
+una operación de p-code que **no** es `CBRANCH`/`BRANCH`/`CALL` (o sea, no
+es un destino de salto), se traduce como una lectura de memoria
+(`mem_read{8,16,32}`), igual que `LOAD`.
+
+**Motivo:** instrucciones como `ldr r4,[0x0801fa54]` (carga desde un
+literal pool embebido en la ROM, dirección PC-relativa ya resuelta por
+Ghidra) se representan en p-code como `COPY <reg> = RAM:<dirección>:
+<tamaño>` directo, sin un `LOAD` explícito — a diferencia de un acceso a
+una dirección *calculada* en tiempo de ejecución, que sí pasa por `LOAD`.
+El desensamblado real confirma que es una dereferencia (los corchetes:
+`[0x0801fa54]`, no `=0x0801fa54`). Como la dirección vive en ROM
+(de solo lectura, nunca cambia en runtime), es seguro y correcto tratarlo
+como una lectura de memoria normal a través del bus — consistente con el
+principio de que el código generado siempre accede a memoria vía
+`mem_read`/`mem_write` (`src/runtime/bus.h`), nunca con punteros crudos.
+
 ## 2026-10-17 — Arquitectura del lifter (Fase 3): P-code de Ghidra, no texto de ensamblador
 
 **Decisión:** `tools/lifter/lift.py` traduce cada función a C a partir del

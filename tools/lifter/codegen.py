@@ -30,7 +30,25 @@ class FunctionLifter:
         self.insn_addrs = {insn.address for insn in instructions}
         self.declared_uniques: set[str] = set()
         self.branch_targets: set[int] = set()
+        self.called_funcs: set[int] = set()
         self.lines: list[str] = []
+        self.saves_lr = self._computes_saves_lr()
+
+    def _computes_saves_lr(self) -> bool:
+        """True si en algun punto de la funcion se guarda lr en memoria
+        (tipicamente "push {..., lr}" en el prologo). Es la señal que usa
+        el heuristico de BRANCHIND: sin esto, un BRANCHIND final no puede
+        ser un "restaurar el retorno y saltar", porque lr nunca se guardo
+        en ningun lado para poder restaurarlo despues."""
+        for insn in self.instructions:
+            for op in insn.ops:
+                if op.opcode == "STORE" and op.inputs[2].space == "REG" and op.inputs[2].key == "lr":
+                    return True
+        return False
+
+    def _is_last_op(self, insn_addr: int, op: PcodeOp) -> bool:
+        last_insn = self.instructions[-1]
+        return insn_addr == last_insn.address and op is last_insn.ops[-1]
 
     # ---- helpers de expresion -------------------------------------------------
 
@@ -50,6 +68,15 @@ class FunctionLifter:
             expr = self._unique_name(insn_addr, vn)
         elif vn.space == "CONST":
             expr = f"UINT32_C({vn.key})"
+        elif vn.space == "RAM":
+            # Varnode RAM usado como operando (no como destino de
+            # CBRANCH/BRANCH/CALL, que se manejan aparte): es una
+            # dereferencia implicita, tipicamente "ldr rX,[direccion]"
+            # cargando una constante de un literal pool en ROM. El
+            # desensamblado real confirma la dereferencia (corchetes).
+            if vn.size not in SIZE_TO_READFN:
+                raise UnsupportedOpcodeError(f"lectura RAM implicita de tamano no soportado: {vn.size}")
+            expr = f"{SIZE_TO_READFN[vn.size]}(UINT32_C({vn.key}))"
         else:
             raise UnsupportedOpcodeError(f"varnode de espacio no soportado como operando: {vn.space}")
         if signed:
@@ -177,12 +204,31 @@ class FunctionLifter:
                 raise UnsupportedOpcodeError("CALL con destino que no es una direccion RAM")
             target_addr = int(target.key, 16)
             if target_addr in self.known_funcs:
+                self.called_funcs.add(target_addr)
                 self.lines.append(f"    func_{target_addr:08x}(cpu);")
             else:
                 self.lines.append(f"    dispatch_call(cpu, UINT32_C(0x{target_addr:08x}));")
         elif op.opcode == "CALLIND":
             addr_expr = e(0)
             self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
+        elif op.opcode == "BRANCHIND":
+            # Heuristica: un BRANCHIND que es la ULTIMA operacion de la
+            # ULTIMA instruccion de la funcion, Y la funcion en algun
+            # momento guardo lr en memoria (push {..., lr} en el
+            # prologo), es el idiom de retorno de Thumb-1/ARMv4T
+            # "pop {rN}; bx rN" (no se puede hacer "pop {pc}" directo en
+            # ese ISA) -- no un salto indirecto real. Las dos condiciones
+            # son necesarias: una funcion de una sola instruccion como
+            # "bx r0" (trampolin) tambien tiene su unico BRANCHIND al
+            # final, pero NUNCA guardo lr, asi que no puede ser un
+            # retorno -- es un salto indirecto genuino. Documentado en
+            # docs/DECISIONS.md.
+            if self.saves_lr and self._is_last_op(insn_addr, op):
+                self.lines.append("    return;")
+            else:
+                addr_expr = e(0)
+                self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
+                self.lines.append("    return;")
         elif op.opcode == "CALLOTHER":
             self.lines.append(f"    /* CALLOTHER ignorado (userop {ins[0].key}) */")
         elif op.opcode == "RETURN":
@@ -224,6 +270,11 @@ class FunctionLifter:
         out.append('#include "dispatch.h"')
         out.append("")
         out.append(f"void func_{self.func_addr:08x}(CpuState *cpu);")
+        # Prototipos de las funciones que esta funcion llama directo: cada
+        # .c generado es su propia unidad de traduccion, asi que sin esto
+        # el compilador no tiene forma de saber la firma de antemano.
+        for addr in sorted(self.called_funcs):
+            out.append(f"void func_{addr:08x}(CpuState *cpu);")
         out.append("")
         out.append(f"void func_{self.func_addr:08x}(CpuState *cpu) {{")
 
