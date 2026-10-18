@@ -375,6 +375,17 @@ reutilizable, no es exclusivo de una fase).
     `FUN_0802ce7c`/`FUN_08016a48`, llamando dos veces al no-op ya
     confirmado `FUN_0804c8c4` (se linkea real).
   - 36/36 tests pasan en total.
+- **`FUN_08046eb0` (37ª función), una de las 29 de `main`.** Llama a 5
+  funciones en secuencia, todas sin investigar todavía (se stubearon
+  las 5): escribe `0` en `0x03007388` y llama a `FUN_08047084`;
+  `FUN_08046ef0(0x0807FC1C, 1)`; `FUN_08027ab4(0x03002254,
+  0x03002254+0xB0, 0xB0)`; `FUN_0801f944(0x08046E51)` — otro puntero a
+  función Thumb, probablemente un "RegisterCallback" más; y
+  `FUN_08046fb0`. Con esta, quedan 23 de las 29 funciones de `main`
+  con test real; faltan `FUN_080116b4`, `FUN_08027d54`,
+  `FUN_0802b11c`, `FUN_08030338`, `FUN_08037c0c` y el deferido
+  `FUN_0801f168`.
+  - 37/37 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 
