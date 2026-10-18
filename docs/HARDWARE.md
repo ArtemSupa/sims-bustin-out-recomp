@@ -85,19 +85,60 @@ control maestro de sonido)** — primera referencia real a hardware de audio
 encontrada en todo el análisis. El handler también indexa una tabla de
 punteros a sub-handlers en IWRAM `0x03001CE4` (uno por tipo de
 interrupción: VBlank, timers, DMA, etc. — ahí debería estar el mixer de
-sonido si usa Timer+DMA como la mayoría de los juegos de GBA), pero
-decodificar esa tabla correctamente requiere leer el desensamblado real
-(el pseudocódigo decompilado no alcanza: un intento de sembrar un slot
-candidato dio una función espuria de 12 bytes con "Bad instruction data" y
-se descartó en vez de dejarlo como si fuera válido). Queda pendiente para
-una sesión futura.
+sonido si usa Timer+DMA como la mayoría de los juegos de GBA).
 
-Con esta técnica, `symbols/functions.csv` pasó de 247 a **389 funciones**
-(16 nuevas en IWRAM, incluyendo el handler de IRQ; el resto en ROM,
-alcanzadas transitivamente desde las nuevas referencias). Reproducible con
-`python tools/analysis/run_ghidra_analysis.py --overwrite --iwram-dump
-<ruta a un frameN_iwram.bin>` (el dump de IWRAM es derivado de la ROM y
-nunca se commitea; hay que regenerarlo con `tools/trace/run_trace.py
+**Mecanismo de sonido confirmado de forma concluyente** (sesión del mismo
+día): decodificar la tabla de sub-handlers con pseudocódigo solo no
+alcanzaba (un intento de sembrar un slot candidato dio una función espuria
+de 12 bytes, "Bad instruction data" — se descartó en vez de dejarlo como
+válido). El problema real era otro: `0x03001CE4` **no es la tabla en sí**,
+es un slot de literal pool (constante embebida en el código) que contiene
+el *puntero* a la tabla real, en `0x03004290`. Eso solo se ve leyendo el
+**desensamblado real** (`tools/analysis/ghidra_scripts/
+ExportDisassembly.java`, script nuevo — vuelca instrucción por instrucción
+de una función, para los casos donde el pseudocódigo del decompilador
+simplifica demasiado el control de flujo).
+
+Con el desensamblado real de `_user_irq_handler` se reconstruyó el orden
+de prioridad exacto de los 13 tipos de interrupción (no es secuencial por
+número de bit: primero `Timer3|Serial` combinado, después `VBlank`,
+`VCount`, `Timer1`, `HBlank`, `Timer0`, `Timer2`, `DMA0-3`, `Keypad`), y se
+volcó la tabla real en `0x03004290` (`tools/analysis/ghidra_scripts/
+DumpDwords.java`, script de uso puntual). El slot de **Timer1** (offset
+`+0x0C`) apunta a `0x03000004` — **ya una de las 16 funciones encontradas
+en IWRAM**. Su desensamblado:
+
+```
+ldr r0,[0x300007c]   ; r0 = &contador_ticks (EWRAM 0x020008B0)
+ldr r1,[r0]; add r1,r1,#1; str r1,[r0]   ; contador++
+ldr r0,[0x3000080]   ; r0 = DMA1CNT_H (0x040000C6)
+ldrh r1,[r0]; bic r1,r1,#0x8000; strh r1,[r0]   ; apaga DMA1 (bit15=0)
+orr r1,r1,#0x8000; strh r1,[r0]                 ; prende DMA1 (bit15=1)
+ldr r0,[0x3000084]   ; r0 = DMA2CNT_H (0x040000D2)
+ldrh r1,[r0]; tst r1,#0x8000
+beq 0x300004c         ; si DMA2 no estaba activo, listo
+bic r1,...; strh ...; orr r1,...; strh ...       ; mismo apagar/prender para DMA2
+bx lr
+```
+
+Esto es el patrón textbook de **DMA Sound / Direct Sound** del GBA:
+Timer1 desborda, y el handler "re-dispara" las transmisiones DMA1→`FIFO_A`
+(`0x040000A0`) y DMA2→`FIFO_B`(`0x040000A4`) apagando y prendiendo el bit
+de enable (bit 15) de `DMA1CNT_H`/`DMA2CNT_H` — el único mecanismo que
+tiene el GBA para reproducir audio digital, y el que usa prácticamente
+cualquier motor de sonido de GBA (Sappy/M4A incluido). **Confirma que el
+juego reproduce audio digital vía Timer1+DMA1/DMA2**; identificar si es
+específicamente la marca Sappy/M4A (vs. un driver custom) sigue pendiente,
+pero ya no es necesario para seguir avanzando con el runtime de audio en
+Fase 4 — el mecanismo de hardware es lo que hay que emular.
+
+Con esta técnica (IWRAM real + desensamblado real), `symbols/functions.csv`
+pasó de 247 a **389 funciones** (16 nuevas en IWRAM, incluyendo el handler
+de IRQ y el retrigger de DMA Sound; el resto en ROM, alcanzadas
+transitivamente). Reproducible con `python tools/analysis/
+run_ghidra_analysis.py --overwrite --iwram-dump <ruta a un
+frameN_iwram.bin>` (el dump de IWRAM es derivado de la ROM y nunca se
+commitea; hay que regenerarlo con `tools/trace/run_trace.py
 --keep-scratch`).
 
 ## Compilador original
@@ -191,25 +232,29 @@ funciones": eso reintroduce los falsos positivos masivos.
 
 ## Código copiado a IWRAM en runtime
 
-**Confirmado, al menos el manejador de interrupciones.** Ver "Motor de
-sonido" arriba para el detalle: `_user_irq_handler` en `0x03001BA0` no
-existe en la ROM estática, se copia a IWRAM en el arranque. Esto es
-esperable y estándar en juegos de GBA (código sensible a latencia
-corriendo desde IWRAM, que es más rápida que la ROM en wait states).
+**Confirmado.** `_user_irq_handler` (`0x03001BA0`) y el retrigger de DMA
+Sound (`0x03000004`, ver "Motor de sonido") no existen en la ROM estática
+— se copian a IWRAM en el arranque. Esperable y estándar en juegos de GBA
+(código sensible a latencia corriendo desde IWRAM, más rápida que la ROM
+en wait states; especialmente crítico para el handler de Timer1 que debe
+responder rápido para no cortar el audio).
 
-La tabla de punteros a sub-handlers en `0x03001CE4` (un slot por tipo de
-interrupción) es el siguiente candidato obvio a decodificar — probablemente
-ahí está el mixer de sonido (timer-driven) si el motor usa DMA sound como
-la mayoría de los juegos de GBA. Pendiente: requiere desensamblado real,
-no alcanza con el pseudocódigo decompilado.
+La tabla de sub-handlers vive en dos niveles: `0x03001CE4` (en IWRAM,
+dentro del código del handler) es un literal pool que contiene el
+*puntero* a la tabla real, que está en `0x03004290` (también IWRAM). No
+confundir los dos — fue la causa de un intento fallido anterior (ver
+`docs/DECISIONS.md`).
 
 ## Pendiente para Fase 1
 
-- Motor de sonido: confirmar la marca (M4A/Sappy vs. custom) — ya hay
-  evidencia de acceso a `SOUNDCNT_X`, falta identificar el mixer real.
+- Motor de sonido: mecanismo de hardware confirmado (DMA Sound vía
+  Timer1+DMA1/DMA2, ver "Motor de sonido" arriba). Falta identificar si es
+  específicamente Sappy/M4A o un driver custom — no es bloqueante.
 - Compilador original: por patrón de código, no por string (sin evidencia
   todavía).
-- Decodificar la tabla de sub-handlers de interrupción en IWRAM
-  `0x03001CE4` con desensamblado real (no solo pseudocódigo).
+- Identificar los handlers de `Timer0`, `Timer3|Serial`, `VBlank`, `VCount`
+  y `HBlank` de la tabla de interrupciones (slots en `0x03004290`, offsets
+  `0x14`, `0x00`, `0x04`, `0x08`, `0x10` respectivamente) — están en ROM,
+  todavía no revisados en detalle.
 - Seguir ampliando `symbols/functions.csv` con más capturas de memoria en
   otros puntos del juego (Create-a-Sim, Load-a-Sim).

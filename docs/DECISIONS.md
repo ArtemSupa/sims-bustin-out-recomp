@@ -2,6 +2,45 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-17 — Desensamblado real en vez de pseudocódigo para decodificar tablas de punteros
+
+**Decisión:** se agregaron dos scripts puntuales a
+`tools/analysis/ghidra_scripts/`: `ExportDisassembly.java` (vuelca
+instrucción por instrucción de una función, con direcciones) y
+`DumpDwords.java` (vuelca N palabras de 4 bytes desde una dirección, para
+inspeccionar tablas directo de la memoria ya importada al proyecto). Se
+usan de forma puntual/manual (no están en el pipeline principal de
+`run_ghidra_analysis.py`), para los casos donde el pseudocódigo del
+decompilador no alcanza.
+
+**Motivo:** al intentar decodificar la tabla de sub-handlers de
+interrupción del juego, el pseudocódigo decompilado de `_user_irq_handler`
+sugería que `0x03001CE4` era la base de un array de 13 punteros a función
+indexado por offset. Sembrar el primer slot (que resolvía a `0x03004290`)
+como función dio basura ("Bad instruction data", 12 bytes). La causa real,
+visible solo en el desensamblado real: `0x03001CE4` es un **literal pool**
+(constante embebida en el código — `ldr r1,[0x3001ce4]` carga el VALOR
+guardado ahí, no es la tabla en sí) que contiene el *puntero* a la tabla
+real, en `0x03004290`. El pseudocódigo del decompilador no distingue esto
+con claridad (lo muestra como un acceso a memoria más, sin la semántica de
+"esto es un literal pool de una instrucción `LDR` con direccionamiento
+PC-relativo"). Con el desensamblado real también se corrigió el orden de
+prioridad de los 13 tipos de interrupción, que el pseudocódigo había hecho
+parecer secuencial por número de bit cuando en realidad no lo es.
+
+**Resultado:** se identificó correctamente el slot de Timer1
+(offset `+0x0C` de la tabla real en `0x03004290`), que resultó ser
+`0x03000004` — ya una función conocida en IWRAM — y su desensamblado
+confirma el mecanismo de DMA Sound (retrigger de `DMA1CNT_H`/`DMA2CNT_H`).
+Ver `docs/HARDWARE.md`.
+
+**Lección para el futuro:** cuando el pseudocódigo decompilado de Ghidra
+muestra algo ambiguo sobre punteros/tablas (sobre todo accesos vía
+literal pool de instrucciones `LDR`/`ADR` con direccionamiento
+PC-relativo), no asumir la interpretación más obvia — ir directo al
+desensamblado real con `ExportDisassembly.java` antes de sembrar
+direcciones nuevas en Ghidra.
+
 ## 2026-10-17 — Importar capturas reales de IWRAM a Ghidra para ampliar el análisis estático
 
 **Decisión:** `tools/analysis/ghidra_scripts/ImportIwramSnapshot.java`

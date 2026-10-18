@@ -158,26 +158,30 @@ de ejecución son la vía más directa para destrabar ambos.
   el puntero fijo de la BIOS en IWRAM `0x03007FFC`. `run_ghidra_analysis.py`
   ahora acepta `--iwram-dump <ruta>` (opcional). Detalle completo y las
   alternativas descartadas en `docs/DECISIONS.md`.
-- **Motor de sonido: primera evidencia directa.** El manejador de
+- **Motor de sonido: mecanismo de hardware confirmado.** El manejador de
   interrupciones (`0x03001BA0`, confirmado copiado a IWRAM en runtime)
-  escribe `SOUNDCNT_X` (`0x04000084`) — primera referencia real a hardware
-  de sonido en todo el análisis. Indexa una tabla de sub-handlers en
-  `0x03001CE4` (candidato obvio para el mixer de sonido si usa
-  timer+DMA), pero decodificarla bien requiere desensamblado real, no
-  alcanza con el pseudocódigo — se intentó sembrar un slot inferido del
-  pseudocódigo y dio una función espuria (12 bytes, "Bad instruction
-  data"); se descartó en vez de dejarla como válida. Ver `docs/HARDWARE.md`.
-- **Código copiado a IWRAM: confirmado** (el handler de interrupciones es
-  el primer caso concreto encontrado).
+  escribe `SOUNDCNT_X` (`0x04000084`) y despacha, entre otros, al handler
+  de Timer1. Un primer intento de decodificar la tabla de sub-handlers
+  solo con pseudocódigo dio una función espuria (se descartó). Con dos
+  scripts nuevos de uso puntual (`ExportDisassembly.java`,
+  `DumpDwords.java`) se leyó el desensamblado real y se encontró la causa:
+  `0x03001CE4` no es la tabla, es un literal pool con el *puntero* a la
+  tabla real (`0x03004290`). El slot de Timer1 ahí apunta a `0x03000004`
+  (ya conocida), cuyo desensamblado hace el clásico retrigger de
+  `DMA1CNT_H`/`DMA2CNT_H` (bit15 off/on) — **confirma DMA Sound vía
+  Timer1+DMA1/DMA2**, el mecanismo estándar de audio digital del GBA.
+  Detalle completo en `docs/HARDWARE.md` y `docs/DECISIONS.md`.
+- **Código copiado a IWRAM: confirmado**, dos casos concretos (el handler
+  de interrupciones y el retrigger de DMA Sound).
 
 ### Siguiente paso (al retomar)
 
-1. Decodificar la tabla de sub-handlers de interrupción (IWRAM
-   `0x03001CE4`) con desensamblado real (abrir el proyecto de Ghidra en
-   `build/ghidra/sims_bustin_out.gpr` con la GUI) para encontrar el mixer
-   de sonido.
-2. Identificar la marca del motor de sonido (M4A/Sappy vs. custom) una vez
-   encontrado el mixer.
+1. Identificar si el motor de sonido es específicamente Sappy/M4A o un
+   driver custom (no bloqueante — el mecanismo de hardware ya está
+   confirmado y es suficiente para diseñar el runtime de audio en Fase 4).
+2. Revisar los handlers de Timer0, VBlank, VCount, HBlank y Timer3|Serial
+   de la misma tabla (`0x03004290`, offsets `0x14`, `0x04`, `0x08`, `0x10`,
+   `0x00`) — están en ROM, todavía sin revisar en detalle.
 3. Seguir grabando secuencias más profundas (Create-a-Sim, Load-a-Sim) y
    re-importando capturas de IWRAM/EWRAM a Ghidra para seguir ampliando
    `symbols/functions.csv`.
