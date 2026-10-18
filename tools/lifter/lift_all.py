@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Intenta liftear TODAS las funciones de symbols/functions.csv de una, y
+reporta cuantas compilan limpio a C vs. cuantas chocan con un opcode de
+p-code sin soporte todavia (agrupado por tipo de error, para priorizar
+que agregar despues).
+
+No reemplaza la verificacion funcion por funcion con tests reales (eso
+sigue siendo necesario antes de confiar en una funcion particular) -- es
+un termometro de cobertura del traductor, para saber donde estamos antes
+de invertir en mas opcodes.
+
+Uso:
+    python tools/lifter/lift_all.py [--ghidra-dir RUTA] [--report RUTA.csv]
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import os
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from codegen import FunctionLifter, MalformedFunctionBoundaryError, UnsupportedOpcodeError  # noqa: E402
+from pcode_parser import parse_pcode_file_multi  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT_DIR = Path(__file__).resolve().parent / "ghidra_scripts"
+PROJECT_DIR = ROOT / "build" / "ghidra"
+PROJECT_NAME = "sims_bustin_out"
+FUNCTIONS_CSV = ROOT / "symbols" / "functions.csv"
+GENERATED_DIR = ROOT / "generated"
+
+
+def default_ghidra_dir() -> Path:
+    env = os.environ.get("GHIDRA_INSTALL_DIR")
+    if env:
+        return Path(env)
+    if sys.platform.startswith("win"):
+        return Path("C:/ghidra")
+    return Path("/opt/ghidra")
+
+
+def export_all_pcode(ghidra_dir: Path, out_path: Path) -> None:
+    analyzer = ghidra_dir / "support" / ("analyzeHeadless.bat" if sys.platform.startswith("win") else "analyzeHeadless")
+    if not analyzer.exists():
+        raise FileNotFoundError(f"No se encontró {analyzer}")
+
+    cmd = [
+        str(analyzer), str(PROJECT_DIR), PROJECT_NAME,
+        "-process", "baserom.gba", "-noanalysis",
+        "-postScript", "ExportAllPcode.java", str(out_path),
+        "-scriptPath", str(SCRIPT_DIR),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0 or not out_path.exists():
+        print(result.stdout, file=sys.stderr)
+        print(result.stderr, file=sys.stderr)
+        raise RuntimeError("Ghidra no pudo exportar el p-code de todas las funciones")
+
+
+def load_known_functions() -> set[int]:
+    with open(FUNCTIONS_CSV, newline="") as f:
+        return {int(row["address"], 16) for row in csv.DictReader(f)}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--ghidra-dir", default=None)
+    parser.add_argument("--report", default=None, help="Ruta para un CSV con el resultado de cada función")
+    args = parser.parse_args()
+
+    ghidra_dir = Path(args.ghidra_dir) if args.ghidra_dir else default_ghidra_dir()
+    known_funcs = load_known_functions()
+
+    with tempfile.TemporaryDirectory(prefix="liftall_") as tmpdir:
+        pcode_path = Path(tmpdir) / "all_pcode.txt"
+        print("Exportando p-code de todas las funciones (una sola corrida de Ghidra)...")
+        export_all_pcode(ghidra_dir, pcode_path)
+        print("Parseando...")
+        all_instructions = parse_pcode_file_multi(str(pcode_path))
+
+    GENERATED_DIR.mkdir(parents=True, exist_ok=True)
+
+    results: list[tuple[int, str, str]] = []  # (addr, status, detail)
+    error_counter: Counter[str] = Counter()
+
+    for addr in sorted(known_funcs):
+        instructions = all_instructions.get(addr)
+        if not instructions:
+            results.append((addr, "sin_pcode", "no se encontraron instrucciones"))
+            continue
+        try:
+            lifter = FunctionLifter(addr, instructions, known_funcs)
+            c_source = lifter.generate()
+        except UnsupportedOpcodeError as e:
+            results.append((addr, "no_soportado", str(e)))
+            # Agrupar por el opcode, no por el mensaje completo (que
+            # incluye la dirección y varía por instancia).
+            first_word = str(e).split(":")[0].split(" en ")[0]
+            error_counter[first_word] += 1
+            continue
+        except MalformedFunctionBoundaryError as e:
+            results.append((addr, "limites_mal_puestos", str(e)))
+            error_counter["límites de función mal puestos (ver CLAUDE.md)"] += 1
+            continue
+        except Exception as e:  # noqa: BLE001
+            results.append((addr, "error_inesperado", f"{type(e).__name__}: {e}"))
+            error_counter[f"inesperado:{type(e).__name__}"] += 1
+            continue
+
+        out_path = GENERATED_DIR / f"func_{addr:08x}.c"
+        out_path.write_text(c_source, encoding="utf-8")
+        results.append((addr, "ok", ""))
+
+    total = len(results)
+    ok = sum(1 for _, status, _ in results if status == "ok")
+    print(f"\n{ok}/{total} funciones lifteadas a C sin errores de traducción "
+          f"({ok * 100 // total if total else 0}%).")
+    print("(Esto NO significa que compilen ni que sean correctas -- solo que")
+    print(" el traductor reconoció todos los opcodes de p-code que usan.)\n")
+
+    if error_counter:
+        print("Razones de falla más comunes:")
+        for reason, count in error_counter.most_common(15):
+            print(f"  {count:4d}  {reason}")
+
+    if args.report:
+        report_path = Path(args.report)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(report_path, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["address", "status", "detail"])
+            for addr, status, detail in results:
+                writer.writerow([f"{addr:08x}", status, detail])
+        print(f"\nReporte detallado: {report_path}")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

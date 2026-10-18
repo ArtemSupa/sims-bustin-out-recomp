@@ -98,25 +98,49 @@ reutilizable, no es exclusivo de una fase).
   `INT_SLESS`, `INT_LESSEQUAL`, `INT_SLESSEQUAL`, `INT_CARRY`,
   `INT_SCARRY`, `INT_SBORROW`, `BOOL_NEGATE`, `BOOL_AND`, `BOOL_OR`,
   `BOOL_XOR`, `LOAD`, `STORE`, `CBRANCH`, `BRANCH`, `CALL`, `CALLIND`,
-  `BRANCHIND`, `CALLOTHER` (no-op), `RETURN`. Cubre funciones ARM y Thumb
-  con loops, condicionales, push/pop/LDM/STM multi-registro, aritmética de
-  32 bits y despacho indirecto real; **no probado todavía**: tamaños de
-  8/16 bits en `INT_CARRY`/`INT_SCARRY`/`INT_SBORROW` (rechazados
-  explícitamente por ahora), `MRS`/`MSR` sobre campos de CPSR fuera de
-  `_cf` (aparecieron en `FUN_03001ba0` y ya funcionaron sin cambios, pero
-  no se probó una variante distinta a mano).
+  `BRANCHIND`, `CALLOTHER` (no-op), `RETURN`, `INT_MULT`. Cubre funciones
+  ARM y Thumb con loops, condicionales, push/pop/LDM/STM multi-registro,
+  aritmética de 32 bits (incluida multiplicación) y despacho indirecto
+  real; **no probado todavía**: tamaños de 8/16 bits en
+  `INT_CARRY`/`INT_SCARRY`/`INT_SBORROW` (rechazados explícitamente por
+  ahora), `MRS`/`MSR` sobre campos de CPSR fuera de `_cf` (aparecieron en
+  `FUN_03001ba0` y ya funcionaron sin cambios, pero no se probó una
+  variante distinta a mano).
+- **Lift masivo: 383/389 funciones (98%) traducen, compilan y linkean
+  limpio, todas juntas, en un solo intento.** `tools/lifter/lift_all.py` +
+  `tools/lifter/ghidra_scripts/ExportAllPcode.java` (una sola corrida de
+  Ghidra para las 389, en vez de 389 invocaciones separadas). Solo hizo
+  falta agregar un opcode (`INT_MULT`, trivial). Reporte completo en
+  `symbols/lift_status.csv` (commiteado: es metadata de cobertura de la
+  herramienta, no contenido de la ROM). **Las otras 6 (1.5%) se detectan y
+  rechazan explícitamente** (`MalformedFunctionBoundaryError`, nueva) en
+  vez de forzar una traducción cuestionable: son el clúster de "helpers de
+  shift con entrada implícita" ya identificado en Fase 1, con límites de
+  función mal puestos por Ghidra (una rama condicional salta de una
+  "función" a otra — el CLAUDE.md pide parar y corregir `symbols/` en este
+  caso, no adivinar). De paso se encontró y resolvió un caso relacionado
+  pero distinto: un `BRANCH` incondicional fuera de la función (un thunk
+  de 4 bytes, `thunk_FUN_080000c0`) sí es representable limpio como
+  tail-call.
+- **Importante: "compila" no es "correcto".** El 98% es un termómetro de
+  cobertura del traductor (reconoce la sintaxis), no una garantía de
+  comportamiento — las únicas funciones verificadas de punta a punta
+  siguen siendo las 5 con test funcional real. Detalle completo en
+  `docs/DECISIONS.md`.
 
 ### Siguiente paso (al retomar)
 
-1. Decidir cómo inicializar los literal pools de funciones copiadas a
+1. Corregir a mano los límites de las 6 funciones mal delimitadas en
+   `symbols/` (probablemente fusionarlas en una función con varios puntos
+   de entrada) cuando haga falta liftearlas de verdad.
+2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
    cada test que lo necesita lo hace a mano.
-2. Automatizar el lift de TODAS las funciones de `symbols/functions.csv`
-   de una (hoy `lift.py` liftea una función a la vez, a propósito, para ir
-   agregando cobertura de opcodes de forma controlada) — con 5 funciones
-   ya probadas y los casos principales de p-code cubiertos, es un buen
-   momento para empezar a escalar.
-3. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
+3. Escribir tests funcionales reales para más de las 383 funciones que ya
+   compilan (compilar limpio no alcanza, ver arriba) — probablemente
+   priorizando las que están en el camino de ejecución real del juego
+   (boot, menú) antes que las de borde.
+4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
 

@@ -2,6 +2,58 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-18 — Lift masivo de las 389 funciones: 98% sin tocar nada más
+
+**Decisión:** `tools/lifter/lift_all.py` corre Ghidra headless **una sola
+vez** (`ExportAllPcode.java`, exporta el p-code de todas las funciones
+conocidas a un solo archivo con marcadores `FUNCTION <dirección>`) y
+después intenta traducir cada una en Python, sin volver a invocar Ghidra
+por función — evita pagar el arranque de la JVM 389 veces.
+
+**Resultado:** 383/389 funciones (98%) traducen a C sin tocar ningún
+opcode de p-code nuevo, compilan limpio con GCC (`-fsyntax-only`, cero
+errores) y **linkean juntas en un solo binario sin conflictos de símbolos
+ni warnings**. Solo hizo falta agregar un opcode nuevo (`INT_MULT`,
+multiplicación entera — ninguna de las 5 funciones anteriores la usaba;
+se traduce directo a `*`, el truncamiento de C ya coincide con `MUL` de
+ARM). El reporte completo, por función, queda en `symbols/lift_status.csv`
+(se commitea: es metadata sobre la cobertura de la herramienta, no
+contenido de la ROM — mismo criterio que `symbols/functions.csv`).
+
+**Importante — esto NO reemplaza la verificación funcional.** "Compila sin
+errores" solo confirma que el traductor reconoció la sintaxis; no prueba
+que el comportamiento sea correcto. Las 5 funciones con test funcional
+real (ver sesiones anteriores) siguen siendo las únicas verificadas de
+punta a punta. El 98% es un termómetro de cobertura del traductor, no una
+garantía de corrección — eso sigue necesitando tests por función a medida
+que se van usando de verdad (Fase 4+).
+
+**Las 6 funciones que fallan (`symbols/lift_status.csv`, status
+`limites_mal_puestos`) NO se fuerzan con una traducción cuestionable.**
+Son el clúster de "helpers de shift con entrada implícita" que ya se
+había identificado en Fase 1 (`FUN_080003a0` y vecinas, más una copia
+duplicada en IWRAM en `0x03003xxx`): varias "funciones" separadas por
+Ghidra que en realidad son fragmentos de una sola rutina con múltiples
+puntos de entrada por *fall-through*, donde una rama condicional
+(`CBRANCH`) salta a una dirección que pertenece a OTRA "función". Esto no
+es representable como `if (cond) return/llamar` en C, porque si la
+condición es falsa la ejecución seguiría en la instrucción siguiente, que
+tampoco es parte de la función actual. El CLAUDE.md es explícito sobre
+este caso ("si una función parece mal delimitada... detenerse y corregir
+`symbols/` antes de seguir") — así que `codegen.py` lanza
+`MalformedFunctionBoundaryError` con un mensaje claro en vez de adivinar.
+Corregir estos 6 límites a mano en `symbols/` (probablemente fusionándolos
+en una sola función con múltiples puntos de entrada, o documentando el
+entry point real) queda pendiente para cuando haga falta liftearlos de
+verdad.
+
+**Hallazgo adicional, manejado sin necesitar la excepción anterior:** un
+`BRANCH` **incondicional** fuera de los límites de la función (ej.
+`thunk_FUN_080000c0`, 4 bytes, literalmente `b 0x080000c0`) SÍ es
+representable limpio: es un *tail-call* legítimo a otra función conocida,
+se traduce igual que una llamada directa (`func_X(cpu); return;`) en vez
+de un `goto` a un label que no existe.
+
 ## 2026-10-18 — Dispatcher real implementado y probado con un caso genuino
 
 **Decisión:** `src/runtime/dispatch.c` reemplaza (para los tests que lo

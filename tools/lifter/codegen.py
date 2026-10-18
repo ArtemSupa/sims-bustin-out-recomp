@@ -22,6 +22,24 @@ class UnsupportedOpcodeError(Exception):
     pass
 
 
+class MalformedFunctionBoundaryError(Exception):
+    """Una rama CONDICIONAL (CBRANCH) salta a una direccion fuera de los
+    limites de la funcion. A diferencia de un BRANCH incondicional (que
+    puede ser un tail-call legitimo a otra funcion), un salto condicional
+    a otra funcion significa que, cuando la condicion es falsa, la
+    ejecucion seguiria en la direccion SIGUIENTE -- que tampoco es parte
+    de esta funcion. Esto es la señal de que Ghidra separo mal los limites
+    de la funcion (varias "funciones" que en realidad son fragmentos de
+    una sola rutina con multiples puntos de entrada por fall-through,
+    tipico de helpers de runtime de shift/aritmetica de precision
+    extendida -- ver docs/HARDWARE.md, "Compilador original").
+
+    Por el CLAUDE.md ("Si una funcion parece mal delimitada... detenerse
+    y corregir symbols/ antes de seguir"): no se intenta adivinar una
+    traduccion, se reporta el problema para corregir symbols/ a mano."""
+    pass
+
+
 class FunctionLifter:
     def __init__(self, func_addr: int, instructions: list[Instruction], known_funcs: set[int]):
         self.func_addr = func_addr
@@ -114,6 +132,8 @@ class FunctionLifter:
             assign(f"{e(0)} + {e(1)}")
         elif op.opcode == "INT_SUB":
             assign(f"{e(0)} - {e(1)}")
+        elif op.opcode == "INT_MULT":
+            assign(f"{e(0)} * {e(1)}")
         elif op.opcode == "INT_AND":
             assign(f"{e(0)} & {e(1)}")
         elif op.opcode == "INT_OR":
@@ -188,6 +208,17 @@ class FunctionLifter:
             if target.space != "RAM":
                 raise UnsupportedOpcodeError("CBRANCH con destino que no es una direccion RAM")
             target_addr = int(target.key, 16)
+            if target_addr not in self.insn_addrs:
+                # Rama condicional que sale de los limites de la funcion:
+                # no es representable como "if (cond) return/llamar", porque
+                # si la condicion es falsa la ejecucion seguiria en la
+                # instruccion siguiente, que tampoco pertenece a esta
+                # funcion. Senal de limites de funcion mal puestos por
+                # Ghidra (ver MalformedFunctionBoundaryError).
+                raise MalformedFunctionBoundaryError(
+                    f"CBRANCH en {insn_addr:08x} salta a 0x{target_addr:08x}, "
+                    f"fuera de los limites de esta funcion (0x{self.func_addr:08x})"
+                )
             self.branch_targets.add(target_addr)
             cond_expr = e(1)
             self.lines.append(f"    if ({cond_expr}) goto L_{target_addr:08x};")
@@ -196,8 +227,22 @@ class FunctionLifter:
             if target.space != "RAM":
                 raise UnsupportedOpcodeError("BRANCH con destino que no es una direccion RAM")
             target_addr = int(target.key, 16)
-            self.branch_targets.add(target_addr)
-            self.lines.append(f"    goto L_{target_addr:08x};")
+            if target_addr not in self.insn_addrs:
+                # Salto incondicional fuera de los limites de la funcion:
+                # es un tail-call legitimo (ej. un thunk de 4 bytes que
+                # solo hace "b otra_funcion"). Se traduce igual que CALL a
+                # una direccion conocida, pero con return inmediato
+                # despues (no hay "despues" al que volver dentro de esta
+                # funcion).
+                if target_addr in self.known_funcs:
+                    self.called_funcs.add(target_addr)
+                    self.lines.append(f"    func_{target_addr:08x}(cpu);")
+                else:
+                    self.lines.append(f"    dispatch_call(cpu, UINT32_C(0x{target_addr:08x}));")
+                self.lines.append("    return;")
+            else:
+                self.branch_targets.add(target_addr)
+                self.lines.append(f"    goto L_{target_addr:08x};")
         elif op.opcode == "CALL":
             target = ins[0]
             if target.space != "RAM":

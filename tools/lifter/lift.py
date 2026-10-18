@@ -21,7 +21,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from codegen import FunctionLifter, UnsupportedOpcodeError  # noqa: E402
+from codegen import FunctionLifter, MalformedFunctionBoundaryError, UnsupportedOpcodeError  # noqa: E402
 from pcode_parser import parse_pcode_file  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -96,6 +96,9 @@ def main() -> int:
         out_path = lift_function(args.function, ghidra_dir)
     except UnsupportedOpcodeError as e:
         print(f"ERROR: opcode de p-code sin soporte: {e}", file=sys.stderr)
+        return 1
+    except MalformedFunctionBoundaryError as e:
+        print(f"ERROR: límites de función mal puestos (corregir symbols/, no forzar): {e}", file=sys.stderr)
         return 1
     except Exception as e:  # noqa: BLE001
         print(f"ERROR: {e}", file=sys.stderr)
