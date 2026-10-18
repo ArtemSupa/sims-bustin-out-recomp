@@ -163,6 +163,28 @@ reutilizable, no es exclusivo de una fase).
   código generado — se verificó la causa raíz antes de "corregir" nada).
   Mass-lift re-verificado tras el cambio: 384/390 (98%), mismo clúster de
   6 fallas conocidas.
+- **Novena función con test funcional real: `FUN_08025c0c`, que es
+  `main`** (la dirección real a la que salta `FUN_080000ec`). Es mucho
+  más grande que las anteriores: llama a 31 funciones por `CALL` directo
+  (29 en una fase de inicialización + 2 dentro de un bucle infinito que
+  nunca retorna — correcto, así es el `main` real de un juego de GBA).
+  Dos técnicas de test nuevas para no bloquear esta tarea detrás de 31
+  tareas no planeadas (entender cada subsistema) ni renunciar a probarla
+  por "nunca retorna": `tests/runtime/main_subsystem_stubs.c` (dobles que
+  solo registran orden/argumentos de las 31 llamadas directas; nueva
+  opción `EXTRA_SOURCES` en `add_lifted_function_test()` de
+  `CMakeLists.txt` para poder linkearlos) y una salida de arnés de prueba
+  con `setjmp`/`longjmp` en el stub de la función llamada en cada vuelta
+  del bucle. El test verifica: la configuración de `REG_WAITCNT`
+  (wait-states + prefetch, estándar del AGB SDK), el orden exacto de las
+  29 llamadas de inicialización con sus argumentos reales donde aplica, y
+  la aritmética completa del bucle de "catch-up" (un escenario inicial
+  elegido para que el camino sea 100% determinista, derivado del p-code
+  real, no ajustado para que el test pasara). Hallazgo real de paso:
+  `FUN_0804c8ec` (llamada sin condición en cada vuelta) es un no-op
+  genuino en este build (no toca memoria ni I/O). Detalle completo,
+  incluidas las alternativas descartadas, en `docs/DECISIONS.md` y
+  `docs/HARDWARE.md`.
 
 ### Siguiente paso (al retomar)
 
@@ -173,9 +195,10 @@ reutilizable, no es exclusivo de una fase).
    IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
    cada test que lo necesita lo hace a mano.
 3. Seguir escribiendo tests funcionales reales para más de las 384
-   funciones que ya compilan — con el arranque completo ya verificado
-   hasta `main` (`0x08025C0C`), el siguiente tramo natural es `main`
-   mismo o las funciones del menú principal.
+   funciones que ya compilan — con el arranque completo y `main` ya
+   verificados, el siguiente tramo natural es cualquiera de los 31
+   subsistemas que `main` llama (sin nombrar ni probar todavía, ver
+   `docs/HARDWARE.md`) o las funciones del menú principal.
 4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
@@ -183,7 +206,12 @@ reutilizable, no es exclusivo de una fase).
    interrupción en `0x03004290` — queda fuera del rango cubierto por la
    copia ROM→IWRAM de `FUN_080000ec` (ver nota en `docs/HARDWARE.md`), así
    que hay al menos un mecanismo más de inicialización de IWRAM sin
-   rastrear todavía.
+   rastrear todavía. Relacionado: `0x03004280` (el puntero de estado que
+   usa el bucle de `main`, a 16 bytes de distancia) tampoco tiene
+   mecanismo de inicialización rastreado aún.
+6. Identificar qué hacen realmente los 31 subsistemas que llama `main`
+   (sin nombrar todavía, solo direcciones) y, en particular, el contenido
+   de `FUN_08027cac` (probable espera de VBlank/sincronización).
 
 ### Hecho
 

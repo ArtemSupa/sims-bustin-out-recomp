@@ -2,6 +2,65 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-18 — Probar una función que nunca retorna: stubs de llamadas directas + salida de arnés con setjmp/longjmp
+
+**Decisión:** para probar `FUN_08025c0c` (la dirección real de `main`,
+alcanzada al final del arranque — ver `docs/HARDWARE.md`), se usaron dos
+técnicas nuevas:
+
+1. **Dobles de prueba para las funciones que una función grande llama
+   DIRECTO** (`tests/runtime/main_subsystem_stubs.c`): `main` llama a 31
+   funciones por `CALL` directo (no `dispatch_call`, Ghidra resolvió
+   todas las direcciones estáticamente). Entenderlas o probarlas una por
+   una antes de poder probar `main` violaría el principio de tareas
+   chicas al revés (bloquear una tarea chica con 31 tareas no planeadas).
+   En vez de eso, cada una se reemplaza por un stub que solo registra que
+   lo llamaron (y, para las 3 que reciben un argumento relevante, lo
+   captura) — esto aísla la lógica PROPIA de `main` (orden de
+   inicialización, los valores que lee/escribe de su propio literal pool,
+   la aritmética de su bucle) sin necesitar significado real de los 31
+   subsistemas. Se agregó la opción `EXTRA_SOURCES` a
+   `add_lifted_function_test()` en `CMakeLists.txt` para poder linkear
+   estos stubs (no vienen de `generated/`) junto al resto.
+2. **Salida de arnés de prueba con `setjmp`/`longjmp` para bucles
+   infinitos genuinos:** `main` nunca retorna (correcto: así es el
+   hardware real, el loop principal de un juego de GBA jamás vuelve a la
+   BIOS). El test no puede simplemente llamarlo y esperar que vuelva. El
+   stub de `FUN_0804c8ec` (llamado sin condición en cada vuelta del
+   bucle) hace `longjmp` de vuelta al test después de un número fijo de
+   vueltas. Esto NO es "hacer trampa para que el test pase" (CLAUDE.md
+   principio 2): no cambia nada del código generado ni de la lógica bajo
+   prueba, solo le da al arnés de prueba una forma de recuperar el
+   control después de verificar un número de vueltas elegido a propósito
+   para que el camino sea 100% determinista (ver el escenario
+   `target=10, current=0, tope=2` en `docs/HARDWARE.md`, derivado
+   leyendo el p-code generado, no ajustado a posteriori para que
+   calzara).
+
+**Motivo:** permite escribir un test funcional real de una función con
+bucle infinito genuino sin (a) tener que entender/probar primero todo lo
+que llama, ni (b) renunciar a probarla porque "nunca retorna".
+
+**Alternativas descartadas:**
+- *Esperar a entender y probar los 31 subsistemas antes de tocar
+  `main`*: invierte el orden natural (CLAUDE.md pide partir por las
+  funciones más simples y subir en complejidad, pero `main` ya estaba
+  lifteada por el mass-lift y bloquearla detrás de 31 tareas no
+  planeadas no es "una tarea chica a la vez").
+- *Linkear las implementaciones reales de los 31 subsistemas*: todas
+  compilan (`symbols/lift_status.csv` las marca `ok`), pero no hay forma
+  de saber de antemano que ninguna haga algo que cuelgue el test (ej. un
+  acceso a una región de memoria no soportada por `mem_test_double.c`, o
+  su propio bucle/salto indirecto sin resolver) — habría introducido 31
+  variables no controladas en un test que solo quiere verificar la lógica
+  de `main`.
+- *No probar `main` todavía*: descartado porque ya estaba lifteada y es
+  el siguiente paso natural tras cerrar el arranque completo; el test
+  deja documentado, con evidencia, exactamente qué tan lejos llega la
+  verificación (orden de inicialización + aritmética del bucle) y qué
+  queda genuinamente sin investigar (el propósito de los 31 subsistemas,
+  el contenido real de `FUN_08027cac`).
+
 ## 2026-10-18 — Sembrar manualmente una función alcanzada solo por salto indirecto resuelto
 
 **Decisión:** `tools/analysis/ghidra_scripts/SeedFunctionAt.java` (script

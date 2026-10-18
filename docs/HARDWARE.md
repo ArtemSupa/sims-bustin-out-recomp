@@ -297,6 +297,71 @@ es una inferencia desde trazas, es exactamente este memcpy del arranque,
 verificado con un test funcional que compara contra los bytes reales de
 la ROM (`tests/runtime/test_func_080000ec.c`).
 
+## `main` real (0x08025C0C) — arranque de subsistemas y bucle principal
+
+**Confirmado con test funcional (Fase 3, `tests/runtime/test_func_08025c0c.c`).**
+Esta es la dirección real a la que salta `FUN_080000ec` al terminar el
+arranque (ver arriba). Hace tres cosas, en este orden:
+
+1. **Configura `REG_WAITCNT` (`0x04000204`):** `WAITCNT = (WAITCNT & 0xFFE3) | 0x4014`.
+   Es la configuración clásica de wait-states del AGB SDK: limpia por
+   completo el campo de WS0 (bits 2-4) y lo fija a 3 ciclos de primer
+   acceso + 1 ciclo de acceso secuencial, con el prefetch buffer
+   habilitado (bit 14, `0x4000`). Estándar en el *crt0*/`AgbMain` de
+   Nintendo, agnóstico al juego.
+2. **Llama a 29 funciones de inicialización de subsistema**, en orden
+   fijo (ver `symbols/functions.csv` para las direcciones — nombres
+   reales todavía no identificados, quedan como `FUN_<dirección>`). Tres
+   reciben un argumento relevante en `r0`:
+   - `FUN_0803e448(5)`: escribe el valor directo a `*(0x0300217c)` (la
+     dirección sale de un segundo nivel de indirección en el literal
+     pool de `FUN_0803e448`, no es inmediata).
+   - `FUN_0803e460(1)`: función de activar/desactivar un bit en una de
+     dos direcciones fijas (el parámetro decide cuál) — tiene la forma
+     clásica de un `EnableInterrupt`/`SetBit` del SDK.
+   - `FUN_0801f8ec(0x0801F9E5)`: el argumento es un puntero a función
+     Thumb (bit 0 puesto). Como es un **dato** que se pasa por registro
+     (no un destino de salto), el lifter no le limpia el bit de Thumb —
+     correcto, solo se limpia antes de un `dispatch_call`/asignación a
+     `pc`. Probable registro de un callback o handler (sin confirmar
+     cuál).
+3. **Entra a un bucle infinito que nunca retorna** (correcto: el
+   `main` real de un juego de GBA jamás vuelve a la BIOS). Usa un
+   puntero fijo en IWRAM, `0x03004280` — **a solo 16 bytes de la tabla de
+   sub-handlers de IRQ en `0x03004290`** (ver "Código copiado a IWRAM" más
+   arriba; ambos caen en el mismo bloque de estado global de IWRAM, type
+   de dato todavía sin nombrar) — que apunta a un struct con (al menos)
+   dos campos de 32 bits relevantes: `+0x1C` ("target", un contador
+   objetivo) y `+0x20` ("current", el contador real). En cada vuelta:
+   - Calcula `delta = |target - current|`.
+   - Si `delta` es mayor o igual al tope leído de `0x0300430c`
+     (escrito a `2` durante la inicialización, justo antes de esta
+     lectura — ver más abajo), llama a `FUN_08027cac` (138 bytes;
+     probablemente una espera de VBlank / sincronización de timer, sin
+     confirmar) y hace `current = target`.
+   - Siempre, en cada vuelta, llama a `FUN_0804c8ec` — **y esta función
+     es un no-op real en este build** (`mov r2,#0; bx lr`, sin ningún
+     acceso a memoria ni I/O). Da la impresión de ser un slot de
+     callback que el juego no usa (o un hook de depuración/profiling
+     vacío en la build final) — no se puede confirmar sin más contexto.
+
+**Técnica de test nueva: salida de arnés para bucles infinitos.** Como
+`main` nunca retorna, el test usa `setjmp`/`longjmp`: el doble de prueba
+de `FUN_0804c8ec` (llamado sin condición en cada vuelta) hace `longjmp`
+de vuelta al test después de un número fijo de vueltas. El escenario
+inicial (`target=10, current=0, tope=2`) se eligió para que la secuencia
+de llamadas dentro del bucle sea 100% determinista y verificable exacta
+(2 llamadas a `FUN_08027cac`, 3 a `FUN_0804c8ec`, el `current` queda en
+`10` tras el catch-up) — ningún valor se "ajustó" para que el test
+pasara; se derivó leyendo el p-code generado. Detalle completo en
+`docs/DECISIONS.md`.
+
+**No investigado todavía:** el propósito real de los 29 subsistemas
+llamados en la inicialización (ninguno se nombró ni se probó
+individualmente — el test de `main` los stubea a todos, ver
+`tests/runtime/main_subsystem_stubs.c`), ni el contenido real de
+`FUN_08027cac`.
+
 ## Pendiente para Fase 1
 
 - Motor de sonido: pipeline de hardware completo confirmado (VBlank →

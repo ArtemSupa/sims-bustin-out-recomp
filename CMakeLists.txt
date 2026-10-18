@@ -55,8 +55,13 @@ add_test(NAME pcode_ops COMMAND test_pcode_ops)
 # registra el destino en g_last_dispatch_target en vez de llamarlo o
 # abortar -- para verificar "intento saltar a la direccion correcta" sin
 # necesitar que ese destino ya este lifteado (util para arranque/boot).
+# EXTRA_SOURCES <archivo.c>...: fuentes adicionales que no vienen de
+# generated/ (ej. dobles de prueba a medida para las funciones que una
+# funcion grande llama DIRECTO -- no via dispatch_call -- cuando no tiene
+# sentido liftear/entender esas 31 funciones todavia solo para probar la
+# que las llama).
 function(add_lifted_function_test TEST_NAME TEST_SRC)
-    cmake_parse_arguments(ALFT "REAL_DISPATCH;RECORD_DISPATCH" "" "FUNCS" ${ARGN})
+    cmake_parse_arguments(ALFT "REAL_DISPATCH;RECORD_DISPATCH" "" "FUNCS;EXTRA_SOURCES" ${ARGN})
     set(GENERATED_SOURCES "")
     set(ALL_EXIST TRUE)
     foreach(FUNC_ADDR ${ALFT_FUNCS})
@@ -87,6 +92,7 @@ function(add_lifted_function_test TEST_NAME TEST_SRC)
         tests/runtime/mem_test_double.c
         ${DISPATCH_SOURCE}
         ${GENERATED_SOURCES}
+        ${ALFT_EXTRA_SOURCES}
     )
     target_include_directories(${TEST_NAME} PRIVATE src/runtime)
     target_compile_definitions(${TEST_NAME} PRIVATE
@@ -123,3 +129,7 @@ add_lifted_function_test(test_func_08000000 tests/runtime/test_func_08000000.c
 add_lifted_function_test(test_func_080000ec tests/runtime/test_func_080000ec.c
     FUNCS 080000ec 08000288 080000c0
     RECORD_DISPATCH)
+
+add_lifted_function_test(test_func_08025c0c tests/runtime/test_func_08025c0c.c
+    FUNCS 08025c0c
+    EXTRA_SOURCES tests/runtime/main_subsystem_stubs.c)
