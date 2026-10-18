@@ -124,9 +124,21 @@ reutilizable, no es exclusivo de una fase).
   tail-call.
 - **Importante: "compila" no es "correcto".** El 98% es un termómetro de
   cobertura del traductor (reconoce la sintaxis), no una garantía de
-  comportamiento — las únicas funciones verificadas de punta a punta
-  siguen siendo las 5 con test funcional real. Detalle completo en
-  `docs/DECISIONS.md`.
+  comportamiento. Detalle completo en `docs/DECISIONS.md`.
+- **Sexto y séptimo test funcional: el arranque real de la ROM, de punta
+  a punta.** `FUN_080000c0` (justo después del header de 192 bytes) y
+  `FUN_08000000` (la única instrucción en la dirección `0x08000000` — el
+  verdadero primer punto de entrada de toda la ROM, un tail-call a
+  `FUN_080000c0`). Ambos tests confirman la secuencia exacta que ejecuta
+  el hardware real al bootear: stack de modo IRQ (`0x03007FA0`) → modo
+  System (`0x03007E00`) → vector de interrupción inicial instalado en
+  `0x03007FFC` (conecta directo con la investigación de Fase 1 del
+  manejador de interrupciones real) → salto a `0x080000ec` para seguir en
+  Thumb. **Primera vez que se verifica explícitamente el resultado de un
+  cambio de modo (`MSR`)**, no solo que el código compile. Nuevo doble de
+  prueba reutilizable: `tests/runtime/dispatch_record_stub.c` (registra el
+  destino del salto en vez de llamarlo o abortar — útil quando el destino
+  todavía no es una función catalogada, como acá con `0x080000ec`).
 
 ### Siguiente paso (al retomar)
 
@@ -136,10 +148,10 @@ reutilizable, no es exclusivo de una fase).
 2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
    cada test que lo necesita lo hace a mano.
-3. Escribir tests funcionales reales para más de las 383 funciones que ya
-   compilan (compilar limpio no alcanza, ver arriba) — probablemente
-   priorizando las que están en el camino de ejecución real del juego
-   (boot, menú) antes que las de borde.
+3. Seguir escribiendo tests funcionales reales para más de las 383
+   funciones que ya compilan — con el arranque completo ya verificado,
+   el siguiente tramo natural es lo que corre justo después (`0x080000ec`
+   en adelante) o las funciones del menú principal.
 4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).

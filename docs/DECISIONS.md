@@ -2,6 +2,36 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-18 — Doble de prueba de dispatch_call() que registra en vez de llamar/abortar
+
+**Decisión:** `tests/runtime/dispatch_record_stub.c` implementa
+`dispatch_call()` guardando el destino en una variable global
+(`g_last_dispatch_target`, `g_dispatch_call_count`) en vez de llamarlo
+(como `src/runtime/dispatch.c`, el real) o abortar (como
+`tests/runtime/dispatch_stub.c`, el doble original). `CMakeLists.txt`
+expone esto como la opción `RECORD_DISPATCH` de `add_lifted_function_test()`.
+
+**Motivo:** se necesitaba probar `FUN_080000c0` (el arranque real de la
+ROM, justo después del header) y `FUN_08000000` (la única instrucción en
+`0x08000000`, el verdadero primer punto de entrada de toda la ROM — un
+tail-call a `FUN_080000c0`). Ambas terminan haciendo un salto indirecto a
+`0x080000ec`, que **no es una función catalogada** en
+`symbols/functions.csv` (probablemente sigue como código sin límite
+propio). Ni el dispatcher real (no la tiene registrada, abortaría) ni el
+doble que aborta sirven para verificar "¿intentó saltar a la dirección
+correcta?" sin necesitar que ese destino ya esté lifteado — de ahí el
+doble que solo registra.
+
+**Validado:** ambas funciones (`FUN_08000000` y `FUN_080000c0`) tienen
+test funcional real, confirmando de punta a punta la secuencia exacta que
+ejecuta el hardware real al arrancar: configura el stack de modo IRQ
+(`0x03007FA0`), cambia a modo System (`0x03007E00`), instala el vector de
+interrupción inicial en `0x03007FFC` (0x08000160 — la misma dirección que
+investigamos en Fase 1 para el manejador de interrupciones real) y salta
+a `0x080000ec` para continuar en Thumb. Primera vez que se verifica
+explícitamente el resultado de un cambio de modo (`MSR`), no solo que
+compile.
+
 ## 2026-10-18 — Lift masivo de las 389 funciones: 98% sin tocar nada más
 
 **Decisión:** `tools/lifter/lift_all.py` corre Ghidra headless **una sola
