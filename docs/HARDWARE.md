@@ -559,7 +559,7 @@ un test — son candidatos fuertes, no hechos verificados):**
 | Función(es) | Registros tocados | Hipótesis |
 |---|---|---|
 | `FUN_0801f8a8` (llamada por `main`) | `IME`, `DISPSTAT` | **CONFIRMADO con test funcional** (`tests/runtime/test_func_0801f8a8.c`): pone `IME=1` PRIMERO, después habilita `VBlank`+`Timer1` en `IE` (`0x11`) y el bit de IRQ en `DISPSTAT` (`0x08`) — orden inverso al "canónico" del AGB SDK (normalmente `DISPSTAT`/`IE` antes de `IME`, para no activar interrupciones a medio configurar); fidelidad al p-code real, no se "corrigió" el orden |
-| `FUN_0801f168` (llamada cada vuelta por `FUN_08027cac`) | `KEYINPUT` (dos veces) | Leer el pad — la única forma de leer botones en GBA es este registro |
+| `FUN_0801f168` (llamada cada vuelta por `FUN_08027cac`) | `KEYINPUT` (dos veces) | **Parcialmente confirmado, test deferido** (ver nota abajo): es la función de lectura de pad, pero con una estructura más grande de lo esperado (342 bytes, dos ramas mayores) |
 | `FUN_080393d4` | `BLDCNT`, `BLDY` | **CONFIRMADO con test funcional:** `SetFade(bldcnt_bits, bldy_value)` — `BLDCNT=(r0&0xFFFF)\|0x80`, `BLDY=r1&0xFFFF` clampeado a máximo 16 |
 | `FUN_08039e78` | (instala punteros, no toca I/O directo) | **CONFIRMADO con test funcional:** mismo patrón de "instalar dos punteros" que `FUN_0802ce7c`/`FUN_08016a48`, no es en sí una función de blend — el hit de I/O venía de un cómputo muerto (mismo no-op `FUN_0804c8c4` de por medio) |
 | `FUN_08039588` (sin probar todavía, mismo patrón que `FUN_080393d4`) | `BLDCNT`, `BLDY` | Candidato fuerte a ser otro `SetFade`, sin confirmar |
@@ -575,6 +575,43 @@ un test — son candidatos fuertes, no hechos verificados):**
 tabla se escribió en `symbols/functions.csv` (sigue con `FUN_<dirección>`
 hasta que un test funcional real confirme el comportamiento, CLAUDE.md
 principio 1). Sirve para priorizar qué función liftear/probar después.
+
+**Avance parcial sobre `FUN_0801f168` (sin test todavía, deferida a
+propósito — 342 bytes, más grande e intrincada de lo esperado):**
+leyendo el p-code completo se confirma la estructura de alto nivel,
+suficiente para quien la retome:
+
+1. Si un flag de 16 bits en `*(0x03004258)` es distinto de cero, la
+   función solo llama a `FUN_0801f0e4` y retorna — probablemente un
+   "pad deshabilitado" (cutscene, menú bloqueado, etc.).
+2. Si el flag es cero, lee un byte en `*(*(0x03004400) + 0x30)` — un
+   campo dentro de otro struct apuntado desde `0x03004400`-ish, sin
+   relación directa con el bloque de `0x03004280` ya documentado — y
+   bifurca:
+   - Si ese byte es `>= 1`: entra a un camino que carga **7 punteros
+     distintos** (vía `r10/r9/r8/r12/r7/r5/r4`, direcciones
+     `0x03004220..0x03004270`) y un loop — tiene toda la forma de
+     **procesar hasta 3 "fuentes" de pad** (jugador local + 2 del link
+     de GameCube, coincide con el cluster de comunicación serie ya
+     identificado, ver más arriba).
+   - Si es `0`: camino más simple (sin link) que lee `REG_KEYINPUT`
+     directo, lo invierte con `XOR 0x3FF` (GBA reporta los botones en
+     activo-bajo; el XOR lo convierte a activo-alto) y calcula el
+     patrón clásico `pressed = (prev ^ cur) & cur` ("recién
+     presionado") contra el estado del frame anterior guardado en
+     `0x03004220` — y simétricamente `released = (prev ^ cur) & prev`.
+     Escribe el resultado ("down" actual, "pressed", "released") en
+     `0x03004220/0x03004228/0x03004230`, y repite un cálculo muy
+     similar para una segunda máscara en `0x03004238/0x03004240/
+     0x03004248/0x03004250`.
+
+**Por qué queda sin test:** las ~15 escrituras de memoria de la rama
+simple y las 7 variables de la rama con link no se verificaron una por
+una contra el p-code exacto (a diferencia de todas las demás funciones
+de esta sesión) — el riesgo de un error de transcripción en una
+función de este tamaño es real, y CLAUDE.md pide no dar nada por
+bueno sin esa verificación. Queda como la candidata más clara para una
+sesión futura dedicada solo a esta función.
 
 ## Pendiente para Fase 1
 
