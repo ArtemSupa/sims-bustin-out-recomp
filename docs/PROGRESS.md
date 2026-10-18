@@ -244,6 +244,31 @@ reutilizable, no es exclusivo de una fase).
   `+0x18` — más offsets confirmados de ese bloque, sumados a los de
   `FUN_08027cac`). Los 4 tests pasaron en el primer intento (14/14 en
   total). Detalle en `docs/HARDWARE.md`.
+- **`FUN_0801f8a8` confirmada con test real (15ª función): habilita la
+  interrupción de VBlank.** Pone `IME=1` PRIMERO, después `IE=0x11`
+  (`VBlank`+`Timer1`) y `DISPSTAT=0x08` — orden inverso al "canónico" del
+  AGB SDK, fidelidad al p-code real, no se corrigió.
+- **Tres funciones más de las 29 que llama `main` sin nombrar, con test
+  real (16ª a 18ª): `FUN_08047724`, `FUN_08041244`, `FUN_0803530c`.**
+  - `FUN_08047724`: arma 3 argumentos y llama a `FUN_0804c8c4`, que
+    resultó ser otro no-op real (`bx lr`, 4 bytes) — toda la llamada no
+    tiene efecto observable en este build. Bug real de TEST encontrado y
+    corregido: la primera versión esperaba que `r0` siguiera con el
+    primer argumento después de volver, pero el epílogo de esta función
+    hace `pop {r0}; bx r0` (idiom de retorno de Thumb-1) y pisa `r0` con
+    la dirección de retorno — comportamiento correcto del código
+    generado, la aserción del test estaba mal.
+  - `FUN_08041244` y `FUN_0803530c`: cada una llama a una función todavía
+    sin investigar (`FUN_08041258` de 62 bytes, `FUN_08027864` de 120
+    bytes) — se stubearon individualmente (`tests/runtime/
+    stub_func_08041258.c`, `stub_func_08027864.c`) para probar la lógica
+    propia de cada wrapper sin tener que entender esas dependencias
+    todavía.
+  - `FUN_0801f168` (candidato a "lectura de pad") se investigó pero
+    quedó **deferida**: 342 bytes, con un loop que procesa 3 fuentes de
+    pad — demasiado grande para este lote, necesita su propia sesión
+    enfocada.
+  - 18/18 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 

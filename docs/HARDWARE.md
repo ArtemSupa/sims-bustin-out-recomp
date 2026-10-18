@@ -495,7 +495,7 @@ un test — son candidatos fuertes, no hechos verificados):**
 
 | Función(es) | Registros tocados | Hipótesis |
 |---|---|---|
-| `FUN_0801f8a8` (llamada por `main`) | `IME`, `DISPSTAT` | Habilitar la interrupción de VBlank (secuencia clásica del AGB SDK: set bit de VBlank en `DISPSTAT`, después `IME=1`) |
+| `FUN_0801f8a8` (llamada por `main`) | `IME`, `DISPSTAT` | **CONFIRMADO con test funcional** (`tests/runtime/test_func_0801f8a8.c`): pone `IME=1` PRIMERO, después habilita `VBlank`+`Timer1` en `IE` (`0x11`) y el bit de IRQ en `DISPSTAT` (`0x08`) — orden inverso al "canónico" del AGB SDK (normalmente `DISPSTAT`/`IE` antes de `IME`, para no activar interrupciones a medio configurar); fidelidad al p-code real, no se "corrigió" el orden |
 | `FUN_0801f168` (llamada cada vuelta por `FUN_08027cac`) | `KEYINPUT` (dos veces) | Leer el pad — la única forma de leer botones en GBA es este registro |
 | `FUN_080393d4`, `FUN_08039588`, `FUN_08039e78` (las dos primeras llamadas por `main`/su inicialización) | `BLDCNT`, `BLDY` | Control de blend/fade de pantalla (efectos de transición) |
 | `FUN_0800109c`, `FUN_08016a48` (llamadas por `main`), `FUN_08049718` | `FIFO_A`/`FIFO_B`, `SOUNDCNT_*`, `DMA1SAD`, `DMA2CNT_H`, `TM1CNT_L`, `DMA3SAD` | Driver de Direct Sound / DMA Sound (mismo mecanismo Timer1+DMA1/DMA2 ya confirmado en Fase 1 — esto parece ser el código de **inicialización**, no el retrigger en IRQ que ya conocíamos en `0x03000004`) |
