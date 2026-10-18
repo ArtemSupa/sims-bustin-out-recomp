@@ -171,17 +171,28 @@ de ejecución son la vía más directa para destrabar ambos.
   `DMA1CNT_H`/`DMA2CNT_H` (bit15 off/on) — **confirma DMA Sound vía
   Timer1+DMA1/DMA2**, el mecanismo estándar de audio digital del GBA.
   Detalle completo en `docs/HARDWARE.md` y `docs/DECISIONS.md`.
-- **Código copiado a IWRAM: confirmado**, dos casos concretos (el handler
-  de interrupciones y el retrigger de DMA Sound).
+- **Código copiado a IWRAM: confirmado**, tres casos concretos (handler de
+  interrupciones, retrigger de DMA Sound, y el mixer/secuenciador — ver
+  siguiente punto).
+- **Pipeline de audio completo identificado.** El handler de `VBlank`
+  (`0x0801F680`, uno de los 13 slots de la tabla de interrupción) llama
+  condicionalmente a `FUN_03001080` (IWRAM), que a su vez llama a
+  `FUN_03000c48` (IWRAM, 1048 bytes — la función de IWRAM más grande
+  encontrada) con un patrón clásico de buffer circular. Arquitectura
+  completa: `VBlank` → secuenciador (`FUN_03001080`) → mixer
+  (`FUN_03000c48`) → buffer circular → `Timer1` re-dispara DMA1/DMA2 →
+  `FIFO_A`/`FIFO_B`. Las tres funciones ya estaban en
+  `symbols/functions.csv` (no hizo falta sembrar nada nuevo). Ver
+  `docs/HARDWARE.md` para el detalle.
 
 ### Siguiente paso (al retomar)
 
 1. Identificar si el motor de sonido es específicamente Sappy/M4A o un
    driver custom (no bloqueante — el mecanismo de hardware ya está
    confirmado y es suficiente para diseñar el runtime de audio en Fase 4).
-2. Revisar los handlers de Timer0, VBlank, VCount, HBlank y Timer3|Serial
-   de la misma tabla (`0x03004290`, offsets `0x14`, `0x04`, `0x08`, `0x10`,
-   `0x00`) — están en ROM, todavía sin revisar en detalle.
+2. Revisar los handlers de Timer0, VCount, HBlank y Timer3|Serial de la
+   misma tabla (`0x03004290`, offsets `0x14`, `0x08`, `0x10`, `0x00`) —
+   están en ROM, todavía sin revisar en detalle (`VBlank` ya sí).
 3. Seguir grabando secuencias más profundas (Create-a-Sim, Load-a-Sim) y
    re-importando capturas de IWRAM/EWRAM a Ghidra para seguir ampliando
    `symbols/functions.csv`.

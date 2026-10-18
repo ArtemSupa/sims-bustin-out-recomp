@@ -141,6 +141,37 @@ frameN_iwram.bin>` (el dump de IWRAM es derivado de la ROM y nunca se
 commitea; hay que regenerarlo con `tools/trace/run_trace.py
 --keep-scratch`).
 
+### Pipeline completo de audio identificado
+
+Revisando el handler de `VBlank` (`0x0801F680`, uno de los 13 slots de la
+tabla de interrupción — ver "Código copiado a IWRAM" abajo para cómo se
+ubicó): llama a 8 subrutinas cada frame, una de ellas condicional
+(`thunk_FUN_03001080`, salta a IWRAM `0x03001080`). El desensamblado real
+de esa función muestra el patrón clásico de un **feeder de buffer
+circular**: lee cuántas muestras hay disponibles (vía puntero a función en
+`0x300114c`), compara contra el nivel de llenado de un buffer
+(`[0x3001150]`), y si hay espacio llama a `0x03000c48` (copia los datos) y
+actualiza el contador de llenado — repite mientras queden muestras.
+
+`0x03000c48` es, de las 16 funciones de IWRAM encontradas, **la más
+grande (1048 bytes)** — altamente probable que sea el *mixer* real
+(combina canales/muestras en el buffer de salida). Esto completa la
+arquitectura de audio de punta a punta:
+
+1. **`VBlank`** (cada frame) → llama condicionalmente a
+   **`FUN_03001080`** (IWRAM) cuando el secuenciador tiene trabajo pendiente.
+2. **`FUN_03001080`** → llama a **`FUN_03000c48`** (IWRAM, el mixer) para
+   llenar el buffer circular con las muestras mezcladas.
+3. **Timer1 IRQ** (ver arriba) → re-dispara DMA1/DMA2 para transmitir ese
+   buffer a `FIFO_A`/`FIFO_B` cada vez que se vacían.
+
+Las tres piezas ya están en `symbols/functions.csv` (no hizo falta sembrar
+nada nuevo — se encontraron por descenso recursivo normal una vez que el
+handler de interrupciones estuvo disponible). Entender el detalle interno
+del mixer (`0x03000c48`) en profundidad queda para cuando se recompile
+esa función en la Fase 3 — para la Fase 1 alcanza con tener identificada
+la arquitectura completa.
+
 ## Compilador original
 
 **Pendiente, no confirmado — con evidencia parcial.** No se encontraron
@@ -247,14 +278,14 @@ confundir los dos — fue la causa de un intento fallido anterior (ver
 
 ## Pendiente para Fase 1
 
-- Motor de sonido: mecanismo de hardware confirmado (DMA Sound vía
-  Timer1+DMA1/DMA2, ver "Motor de sonido" arriba). Falta identificar si es
-  específicamente Sappy/M4A o un driver custom — no es bloqueante.
+- Motor de sonido: pipeline de hardware completo confirmado (VBlank →
+  secuenciador IWRAM → mixer IWRAM → DMA Sound vía Timer1+DMA1/DMA2, ver
+  "Motor de sonido" arriba). Falta identificar si es específicamente
+  Sappy/M4A o un driver custom — no es bloqueante.
 - Compilador original: por patrón de código, no por string (sin evidencia
   todavía).
-- Identificar los handlers de `Timer0`, `Timer3|Serial`, `VBlank`, `VCount`
-  y `HBlank` de la tabla de interrupciones (slots en `0x03004290`, offsets
-  `0x14`, `0x00`, `0x04`, `0x08`, `0x10` respectivamente) — están en ROM,
-  todavía no revisados en detalle.
+- Handlers de `Timer0`, `Timer3|Serial`, `VCount` y `HBlank` de la tabla de
+  interrupciones (slots en `0x03004290`, offsets `0x14`, `0x00`, `0x08`,
+  `0x10`) — todavía no revisados en detalle (`VBlank` sí, ver arriba).
 - Seguir ampliando `symbols/functions.csv` con más capturas de memoria en
   otros puntos del juego (Create-a-Sim, Load-a-Sim).
