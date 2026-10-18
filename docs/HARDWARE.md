@@ -518,8 +518,15 @@ para seguir leyendo p-code de este tipo:** un literal chico (`0x11`,
 sin verificar el orden de los operandos de la resta.
 
 **No investigado todavía:** qué representa el valor de retorno de
-`FUN_08027e20` (la condición), ni los 7+1 subsistemas que llama
-`FUN_08027cac` sin nombrar.
+`FUN_08027e20` (la condición). De los 7+1 subsistemas que llama
+`FUN_08027cac` sin nombrar, **3 ya tienen test funcional real**
+(`FUN_080117d4`, `FUN_080489c4`, `FUN_08001168` — las 3 son wrappers
+chicos sobre dependencias más grandes, todavía sin investigar: ver
+`tests/runtime/test_func_080117d4.c`, `test_func_080489c4.c`,
+`test_func_08001168.c`). Quedan sin probar `FUN_08027e7c` (32 bytes),
+`FUN_0802d054` (88 bytes) y `FUN_0800d17c` (558 bytes, demasiado
+grande para este lote — candidata a su propia sesión, como
+`FUN_0801f168`), más `FUN_0801f168` misma.
 
 **`FUN_08027d54` (una de las 29 funciones de `main`, confirmada con
 test funcional): siembra los tres buffers de 24 bytes antes de que

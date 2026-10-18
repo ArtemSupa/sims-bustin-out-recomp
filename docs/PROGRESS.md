@@ -449,6 +449,33 @@ reutilizable, no es exclusivo de una fase).
     llama `main` directamente tienen test real — solo queda
     `FUN_0801f168` (el candidato a lectura de pad, 342 bytes, loop de 3
     fuentes) sin probar.**
+- **`FUN_0801f168` investigada pero sigue DEFERIDA, con avance parcial
+  documentado.** Se leyó el p-code completo (342 bytes): confirma la
+  estructura de alto nivel (un flag de "pad deshabilitado", una
+  bifurcación entre un camino multi-fuente tipo GCN Link y un camino
+  simple que lee `REG_KEYINPUT` con el patrón clásico
+  `pressed=(prev^cur)&cur`), pero no se verificó cada una de las ~15
+  escrituras contra el p-code exacto como en el resto de esta sesión —
+  se prefirió documentar el avance y dejarla para una sesión dedicada
+  en vez de publicar un test de menor confianza. Detalle en
+  `docs/HARDWARE.md`.
+- **Tres de los 7+1 subsistemas sin nombrar que llama `FUN_08027cac`
+  (43ª a 45ª función): `FUN_080117d4`, `FUN_080489c4`, `FUN_08001168`.**
+  - `FUN_080117d4`: trampolín puro de 14 bytes, 2 llamadas en secuencia.
+  - `FUN_080489c4`: loop de 2 vueltas (límite de comparación `1`, mismo
+    patrón "LS" de ARM) llamando a una dependencia sin investigar con
+    índice 0 y 1.
+  - `FUN_08001168`: escribe un flag, llama a una dependencia de 562
+    bytes sin investigar, y devuelve el **byte BAJO** (no el alto) del
+    resultado — **bug real de test corregido**: la primera versión
+    asumió que `<<24` seguido de `>>24` extraía el byte alto; es el
+    mismo idiom de "zero-extender el byte/mitad baja" ya visto en
+    `FUN_0801f8ec` (ahí con 16 bits), y el error se repitió por no
+    revisar la aritmética exacta antes de escribir la aserción.
+  - **45/45 tests pasan en total.** Quedan sin probar `FUN_08027e7c`
+    (32 bytes) y `FUN_0802d054` (88 bytes) de los 7+1, más
+    `FUN_0800d17c` (558 bytes, deferida junto con `FUN_0801f168` por
+    tamaño).
 
 ### Siguiente paso (al retomar)
 
