@@ -396,6 +396,16 @@ reutilizable, no es exclusivo de una fase).
   valor fijo) ya que este test depende de que las tres respuestas sean
   distinguibles.
   - 38/38 tests pasan en total.
+- **`FUN_080116b4` (39ª función), una de las 29 de `main`: inicialización
+  de paleta.** Toca directo PALRAM BG (`0x05000000`) y OBJ
+  (`0x05000200`, confirmado por aritmética de shift en el propio
+  código) pasándolos como argumentos a `FUN_080119b0` (24 bytes, sin
+  investigar, llamada dos veces con offsets `+0`/`+8` de una tabla
+  fuente). También llama a `FUN_0801155c` (208 bytes) y `FUN_080117bc`
+  (20 bytes), ambas sin investigar — las 3 se stubearon.
+  - 39/39 tests pasan en total. Con esta, quedan 3 de las 29 funciones
+    de `main` sin test: `FUN_08027d54`, `FUN_08030338`, `FUN_08037c0c`
+    (más el deferido `FUN_0801f168`).
 
 ### Siguiente paso (al retomar)
 
