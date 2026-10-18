@@ -365,6 +365,16 @@ reutilizable, no es exclusivo de una fase).
   direcciones — no las cubre, caen justo después de ese rango. Detalle
   completo en `docs/HARDWARE.md`.
   - 34/34 tests pasan en total.
+- **Dos funciones más de las 29 de `main` (35ª y 36ª): `FUN_080393d4`,
+  `FUN_08039e78`.**
+  - `FUN_080393d4`: confirmado `SetFade(bldcnt_bits, bldy_value)` —
+    `REG_BLDCNT = (r0 & 0xFFFF) | 0x80`, `REG_BLDY = r1 & 0xFFFF`
+    clampeado a máximo 16 (el coeficiente de brillo real del GBA va de
+    0 a 16). Probado con ambas ramas del clamp.
+  - `FUN_08039e78`: mismo patrón de instalar-dos-punteros que
+    `FUN_0802ce7c`/`FUN_08016a48`, llamando dos veces al no-op ya
+    confirmado `FUN_0804c8c4` (se linkea real).
+  - 36/36 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 

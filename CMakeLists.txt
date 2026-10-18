@@ -222,3 +222,9 @@ add_lifted_function_test(test_func_0801adf8 tests/runtime/test_func_0801adf8.c
 
 add_lifted_function_test(test_func_0801f854 tests/runtime/test_func_0801f854.c
     FUNCS 0801f854)
+
+add_lifted_function_test(test_func_080393d4 tests/runtime/test_func_080393d4.c
+    FUNCS 080393d4)
+
+add_lifted_function_test(test_func_08039e78 tests/runtime/test_func_08039e78.c
+    FUNCS 08039e78 0804c8c4)
