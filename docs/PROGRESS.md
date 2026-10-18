@@ -217,6 +217,21 @@ reutilizable, no es exclusivo de una fase).
   que quedaban pendientes desde Fase 1. Ningún nombre se escribió en
   `symbols/functions.csv` todavía (son candidatos, no verificación).
   Tabla completa en `docs/HARDWARE.md`.
+- **Pendiente histórico de Fase 1 RESUELTO: los 13 slots de la tabla de
+  IRQ en `0x03004290` quedaron identificados.** Se re-grabó la traza al
+  menú principal con `--keep-scratch` y se leyeron los 13 dwords directo
+  del `frame1049_iwram.bin` (lectura cruda con Python, sin pasar por
+  Ghidra). La posición de cada slot coincide con el orden de prioridad ya
+  reconstruido por desensamblado en Fase 1, Y cada handler candidato
+  escribe como constante inmediata el bit de IE/IF real de GBATEK para su
+  tipo de interrupción (doble evidencia independiente) — `HBlank` =
+  `FUN_0801f9f0` (bit `0x02`), `Timer0` = `FUN_0801fa60` (bit `0x08`),
+  `Timer3|Serial` = `FUN_0801fa88` (bit `0x40`). Los 7 slots restantes
+  (`Timer2`/`DMA0-3`/`Keypad`+1) comparten `FUN_0801fab0`, un handler
+  genérico de 2 bytes (`bx lr`) para tipos de IRQ sin uso en este juego.
+  Se descartó `FUN_0801f998` como candidato (mismo patrón de registros,
+  pero no aparece en la tabla real — queda sin explicación). Detalle
+  completo en `docs/HARDWARE.md`.
 
 ### Siguiente paso (al retomar)
 
@@ -230,10 +245,11 @@ reutilizable, no es exclusivo de una fase).
    funciones que ya compilan — con el arranque completo, `main` y
    `FUN_08027cac` ya verificados, el siguiente tramo natural es confirmar
    con un test alguna de las hipótesis de
-   `tools/analysis/scan_io_register_hits.py` (ver tabla en
-   `docs/HARDWARE.md` — candidatos fuertes: habilitar IRQ de VBlank
-   `FUN_0801f8a8`, lectura de pad `FUN_0801f168`, o los sub-handlers de
-   IRQ pendientes de Fase 1) o las funciones del menú principal.
+   `tools/analysis/scan_io_register_hits.py` que todavía no tienen test
+   (ver tabla en `docs/HARDWARE.md` — candidatos fuertes: habilitar IRQ
+   de VBlank `FUN_0801f8a8`, lectura de pad `FUN_0801f168`, o alguno de
+   los 4 sub-handlers de IRQ recién confirmados) o las funciones del menú
+   principal.
 4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).

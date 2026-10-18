@@ -108,6 +108,47 @@ DumpDwords.java`, script de uso puntual). El slot de **Timer1** (offset
 `+0x0C`) apunta a `0x03000004` — **ya una de las 16 funciones encontradas
 en IWRAM**. Su desensamblado:
 
+**Actualización 2026-10-18 (Fase 3): tabla completa re-volcada y los 4
+slots restantes identificados.** Se re-grabó la traza al menú principal
+(`tools/trace/run_trace.py --frames 1050 --inputs tools/trace/inputs/
+to_main_menu.csv --keep-scratch`) y se leyeron los 13 dwords de
+`0x03004290` directo del `frame1049_iwram.bin` resultante (lectura cruda
+con Python, sin pasar por Ghidra — el dato ya está en RAM, no hace falta
+reanalizar nada):
+
+| Offset | Valor crudo | Destino (bit Thumb limpio) | Tipo de IRQ | Evidencia |
+|---|---|---|---|---|
+| `+0x00` | `0x0801FA89` | `FUN_0801fa88` | `Timer3\|Serial` combinado | escribe bit `0x40` (Timer3) en IE/IF — ver abajo |
+| `+0x04` | `0x0801F681` | `FUN_0801f680` | `VBlank` | ya confirmado en Fase 1 |
+| `+0x08` | `0x0801FA29` | `FUN_0801fa28` | `VCount` | ya lifteado y probado (Fase 3); escribe bit `0x04` |
+| `+0x0C` | `0x03000004` | `FUN_03000004` | `Timer1` | ya confirmado (retrigger de DMA Sound) |
+| `+0x10` | `0x0801F9F1` | `FUN_0801f9f0` | `HBlank` | escribe bit `0x02` |
+| `+0x14` | `0x0801FA61` | `FUN_0801fa60` | `Timer0` | escribe bit `0x08` |
+| `+0x18`…`+0x30` (7 slots) | `0x0801FAB1` (igual en los 7) | `FUN_0801fab0` | `Timer2`, `DMA0-3`, `Keypad` + 1 más | handler genérico de 2 bytes (`bx lr`, no hace nada) para los tipos de IRQ que el juego no usa |
+
+**Los 4 slots que quedaban pendientes desde Fase 1 (`Timer0`, `Timer3|Serial`,
+`HBlank`) quedan identificados con evidencia doble, no solo por posición
+en la tabla:** cada handler candidato escribe, como constante inmediata
+en su propio código, exactamente el bit de IE/IF que le corresponde a su
+tipo de interrupción según GBATEK (`FUN_0801fa28`=VCount confirmada
+escribe `0x04` = bit2 = VCount; `FUN_0801fa60` escribe `0x08` = bit3 =
+Timer0; `FUN_0801f9f0` escribe `0x02` = bit1 = HBlank; `FUN_0801fa88`
+escribe `0x40` = bit6 = Timer3) — la posición en la tabla coincide
+exactamente con el orden de prioridad ya reconstruido por desensamblado
+real en la sesión anterior, Y el valor que cada uno escribe coincide con
+el bit real de su tipo de interrupción. Dos fuentes independientes de
+evidencia, consistente con CLAUDE.md principio 1. Los nombres NO se
+cambiaron en `symbols/functions.csv` (se mantiene la convención de dejar
+`FUN_<dirección>` ahí incluso para funciones ya confirmadas, ej.
+`FUN_0801fa28` sigue así pese a tener test funcional real — la
+identificación semántica vive en este documento).
+
+`FUN_0801fab0` (el handler genérico compartido por los tipos de IRQ sin
+uso) es trivial: `generated/func_0801fab0.c` es literalmente `bx lr`
+(2 bytes, sin cuerpo).
+
+Desensamblado de **Timer1** (offset `+0x0C`, `0x03000004`):
+
 ```
 ldr r0,[0x300007c]   ; r0 = &contador_ticks (EWRAM 0x020008B0)
 ldr r1,[r0]; add r1,r1,#1; str r1,[r0]   ; contador++
@@ -447,7 +488,8 @@ un test — son candidatos fuertes, no hechos verificados):**
 | `FUN_08049870` | `IE`, `TM0CNT_H` | Configuración de Timer0 (posible tick del secuenciador de música, separado del Timer1 de DMA Sound) |
 | `FUN_0800d3b0` (llamada por `main`) | `BG0CNT`, `BG0HOFS`, `BG0VOFS`, `BG2PA`, `BG3PA` | Inicialización de fondos (scroll + parámetros afines de BG2/BG3) |
 | `FUN_080486b8` | `WIN0H`, `WIN0V` | Configuración de ventanas de recorte (windowing) |
-| `FUN_0801f998`, `FUN_0801f9f0`, `FUN_0801fa60`, `FUN_0801fa88` | `IE`/`IF`/`DISPSTAT` (mismo patrón que `FUN_0801fa28`, la VCount confirmada) | Candidatos fuertes para los sub-handlers de IRQ todavía sin nombrar (`Timer0`, `HBlank`, `Timer3\|Serial` — ver "Pendiente para Fase 1"). **No se puede confirmar cuál es cuál sin volver a volcar la tabla real de `0x03004290`** (la Fase 2 ya tiene la herramienta para eso, `tools/trace/run_trace.py --keep-scratch` + `DumpDwords.java`) |
+| `FUN_0801f9f0`, `FUN_0801fa60`, `FUN_0801fa88` | `IE`/`IF` (mismo patrón que `FUN_0801fa28`, la VCount confirmada) | **CONFIRMADO** (re-volcando la tabla real + el bit de IE/IF que cada uno escribe — ver "Código copiado a IWRAM" arriba): `HBlank`, `Timer0` y `Timer3\|Serial` respectivamente. Ya no es hipótesis. |
+| `FUN_0801f998` | `IE`, `DISPSTAT` | Mismo patrón de registros que los handlers de IRQ, pero **NO aparece en la tabla real de `0x03004290`** al re-volcarla — hipótesis descartada como sub-handler de esta tabla. Sigue sin explicación (¿toggle de IE puntual en otro lado del código?). |
 
 **Importante:** esto es triage, no verificación — ningún nombre de esta
 tabla se escribió en `symbols/functions.csv` (sigue con `FUN_<dirección>`
@@ -462,14 +504,16 @@ principio 1). Sirve para priorizar qué función liftear/probar después.
   Sappy/M4A o un driver custom — no es bloqueante.
 - Compilador original: por patrón de código, no por string (sin evidencia
   todavía).
-- Handlers de `Timer0`, `Timer3|Serial`, `VCount` y `HBlank` de la tabla de
-  interrupciones (slots en `0x03004290`, offsets `0x14`, `0x00`, `0x08`,
-  `0x10`) — todavía no revisados en detalle (`VBlank` sí, `VCount` también
-  — es `FUN_0801fa28`, ya lifteada y probada). **Candidatos fuertes para
-  los otros tres, sin confirmar cuál es cuál:** `FUN_0801f998`,
-  `FUN_0801f9f0`, `FUN_0801fa60`, `FUN_0801fa88` (mismo patrón de
-  registros que la VCount confirmada — ver "Identificación de
-  subsistemas por registro de I/O" arriba). Confirmarlo requiere volver a
-  volcar la tabla real de `0x03004290` con la herramienta de Fase 2.
+- ~~Handlers de `Timer0`, `Timer3|Serial`, `VCount` y `HBlank` de la tabla
+  de interrupciones~~ **RESUELTO.** Los 13 slots de `0x03004290` se
+  re-volcaron de una traza fresca y se cruzaron contra el bit de IE/IF
+  que cada handler candidato escribe (doble evidencia, ver "Código
+  copiado a IWRAM" arriba): `VBlank`=`FUN_0801f680`,
+  `VCount`=`FUN_0801fa28` (ya probada), `Timer1`=`FUN_03000004`,
+  `HBlank`=`FUN_0801f9f0`, `Timer0`=`FUN_0801fa60`,
+  `Timer3|Serial`=`FUN_0801fa88`, y los 7 slots restantes
+  (`Timer2`/`DMA0-3`/`Keypad`+1) comparten un handler genérico de 2 bytes
+  (`FUN_0801fab0`, literalmente `bx lr`) para tipos de IRQ sin uso en
+  este juego.
 - Seguir ampliando `symbols/functions.csv` con más capturas de memoria en
   otros puntos del juego (Create-a-Sim, Load-a-Sim).
