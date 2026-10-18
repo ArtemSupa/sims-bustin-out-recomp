@@ -58,28 +58,47 @@ descartaron SRAM y Flash: no aparece ninguna string `SRAM`/`FLASH` en la ROM.
 
 ## Motor de sonido
 
-**Pendiente, no confirmado — con evidencia de por qué.** No se encontraron
+**Pendiente de identificar la marca (M4A/Sappy vs. otro), pero ya hay
+evidencia directa de acceso a hardware de sonido.** No se encontraron
 strings "SAPPY"/"M4A"/"MP2K" en la ROM (los hits iniciales de "M4A" eran
 ruido de bytes al azar, no texto real; esa ausencia no descarta Sappy/M4A,
 ese motor no suele dejar un literal reconocible).
 
-Revisando el pseudocódigo decompilado de las 247 funciones de
-`symbols/functions.csv` (vía `ExportDecompiledCode.java`, uso local, no se
-commitea: contiene código derivado de la ROM): de **todas** las funciones
-encontradas hay **una sola referencia a un registro de I/O** en total
-(`0x04000000` = `REG_DISPCNT`, en una función que apaga la pantalla) y
-**cero referencias** a los registros de sonido/timers/DMA relevantes
-(`0x4000060`-`0x4000089` canales PSG/`SOUNDCNT`, `0x40000A0`/`0x40000A4`
-FIFO A/B de DirectSound, `0x4000100`+ timers).
+El primer pase estático (247 funciones, solo ROM) no tenía ninguna
+referencia a registros de sonido/timers/DMA — el driver no estaba entre el
+código alcanzable por descenso recursivo estático desde el entry point.
+Eso se resolvió combinando la Fase 2 (traza real hasta el menú principal,
+`tests/golden/main_menu_1050.csv`) con la Fase 1: se leyó el puntero fijo
+que la BIOS del GBA usa para el manejador de interrupciones de usuario
+(IWRAM `0x03007FFC`, convención de GBATEK) directo de una captura de
+memoria real (`tools/trace/run_trace.py --keep-scratch`), y se importó esa
+captura completa de IWRAM a Ghidra (`ImportIwramSnapshot.java`) en vez del
+bloque vacío por defecto — esto encuentra **código copiado a IWRAM en
+runtime**, que no existe como tal en la ROM estática y por eso el primer
+pase nunca lo vio.
 
-Esto significa que el driver de sonido (sea cual sea) **todavía no está
-entre las funciones alcanzables por descenso recursivo estático** desde el
-entry point — casi seguro se invoca solo vía la tabla de vectores de
-interrupción o un puntero a función en RAM/EWRAM, que el análisis estático
-actual no sigue. No es un callejón sin salida: confirma que identificar el
-motor de sonido requiere ampliar la cobertura de funciones (más análisis
-estático de tablas de punteros, o la Fase 2 con trazas de ejecución reales)
-antes de poder buscar la firma de inicialización del driver.
+Resultado: el puntero resolvió a `0x03001BA0` (modo ARM), y es
+efectivamente el dispatcher maestro de interrupciones del GBA (lee
+`IE`/`IF` en `0x04000200`, los enmascara, despacha según prioridad). **Dentro
+de este handler hay una escritura directa a `0x04000084` (`SOUNDCNT_X`,
+control maestro de sonido)** — primera referencia real a hardware de audio
+encontrada en todo el análisis. El handler también indexa una tabla de
+punteros a sub-handlers en IWRAM `0x03001CE4` (uno por tipo de
+interrupción: VBlank, timers, DMA, etc. — ahí debería estar el mixer de
+sonido si usa Timer+DMA como la mayoría de los juegos de GBA), pero
+decodificar esa tabla correctamente requiere leer el desensamblado real
+(el pseudocódigo decompilado no alcanza: un intento de sembrar un slot
+candidato dio una función espuria de 12 bytes con "Bad instruction data" y
+se descartó en vez de dejarlo como si fuera válido). Queda pendiente para
+una sesión futura.
+
+Con esta técnica, `symbols/functions.csv` pasó de 247 a **389 funciones**
+(16 nuevas en IWRAM, incluyendo el handler de IRQ; el resto en ROM,
+alcanzadas transitivamente desde las nuevas referencias). Reproducible con
+`python tools/analysis/run_ghidra_analysis.py --overwrite --iwram-dump
+<ruta a un frameN_iwram.bin>` (el dump de IWRAM es derivado de la ROM y
+nunca se commitea; hay que regenerarlo con `tools/trace/run_trace.py
+--keep-scratch`).
 
 ## Compilador original
 
@@ -170,10 +189,27 @@ un log") y lo resuelve en la Fase 2 con trazas de ejecución reales. No
 reactivar los analizadores desactivados en el paso 1 para "encontrar más
 funciones": eso reintroduce los falsos positivos masivos.
 
+## Código copiado a IWRAM en runtime
+
+**Confirmado, al menos el manejador de interrupciones.** Ver "Motor de
+sonido" arriba para el detalle: `_user_irq_handler` en `0x03001BA0` no
+existe en la ROM estática, se copia a IWRAM en el arranque. Esto es
+esperable y estándar en juegos de GBA (código sensible a latencia
+corriendo desde IWRAM, que es más rápida que la ROM en wait states).
+
+La tabla de punteros a sub-handlers en `0x03001CE4` (un slot por tipo de
+interrupción) es el siguiente candidato obvio a decodificar — probablemente
+ahí está el mixer de sonido (timer-driven) si el motor usa DMA sound como
+la mayoría de los juegos de GBA. Pendiente: requiere desensamblado real,
+no alcanza con el pseudocódigo decompilado.
+
 ## Pendiente para Fase 1
 
-- Motor de sonido (M4A/Sappy a confirmar) y compilador original: por patrón
-  de código, no por string.
-- Código copiado a IWRAM en runtime, tablas de punteros a función, datos
-  mezclados con código: requiere revisar las 247 funciones encontradas y
-  ampliar la cobertura (Fase 2, trazas de ejecución).
+- Motor de sonido: confirmar la marca (M4A/Sappy vs. custom) — ya hay
+  evidencia de acceso a `SOUNDCNT_X`, falta identificar el mixer real.
+- Compilador original: por patrón de código, no por string (sin evidencia
+  todavía).
+- Decodificar la tabla de sub-handlers de interrupción en IWRAM
+  `0x03001CE4` con desensamblado real (no solo pseudocódigo).
+- Seguir ampliando `symbols/functions.csv` con más capturas de memoria en
+  otros puntos del juego (Create-a-Sim, Load-a-Sim).

@@ -2,6 +2,48 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-17 — Importar capturas reales de IWRAM a Ghidra para ampliar el análisis estático
+
+**Decisión:** `tools/analysis/ghidra_scripts/ImportIwramSnapshot.java`
+(pre-script nuevo) reemplaza el bloque IWRAM vacío/sin inicializar de
+Ghidra por una captura real de memoria tomada con
+`tools/trace/run_trace.py --keep-scratch` (archivo `frameN_iwram.bin`,
+32768 bytes). `SeedIwramHandler.java` lee el puntero fijo de la BIOS del
+GBA en IWRAM `0x03007FFC` (el manejador de interrupciones de usuario, ver
+GBATEK) directo de esa captura y lo siembra como entry point adicional.
+`run_ghidra_analysis.py` expone esto vía `--iwram-dump <ruta>` (opcional;
+sin el flag, el análisis sigue siendo 100% estático sobre la ROM sola).
+
+**Motivo:** el primer pase de la Fase 1 (solo ROM estática, 247 funciones)
+no tenía ninguna función con referencias a hardware de sonido — el driver
+de audio (y cualquier otro código que el juego copia a IWRAM en runtime,
+ej. por latencia) nunca va a aparecer en un análisis de la ROM sola, porque
+literalmente no existe ahí como función completa hasta que el juego lo
+copia a RAM al arrancar. La Fase 2 (BizHawk) ya nos da acceso a una captura
+real de esa memoria en cualquier punto de ejecución — combinarla con
+Ghidra es la forma correcta de completarla, en vez de adivinar offsets a
+mano o reimplementar un parser PE/ROM-copy-table.
+
+**Resultado:** `symbols/functions.csv` pasó de 247 a 389 funciones. Se
+confirmó el manejador maestro de interrupciones (`0x03001BA0`, copiado a
+IWRAM) y una referencia directa a `SOUNDCNT_X` (`0x04000084`) dentro de
+él — primera evidencia concreta de código de sonido en todo el análisis.
+
+**Alternativas descartadas:**
+- *Adivinar más direcciones de la tabla de sub-handlers sin desensamblado
+  real*: se probó sembrar un slot de la tabla de interrupciones
+  (`0x03001CE4`) inferido solo del pseudocódigo decompilado; dio una
+  "función" de 12 bytes con warning de "Bad instruction data" — ruido, no
+  una función real. Se descartó en vez de dejarlo como si fuera válido
+  (violaría el principio de no hacer trampa). Decodificar esa tabla bien
+  necesita leer el desensamblado real, no el pseudocódigo del
+  decompilador, y queda pendiente.
+- *Trazar PCs ejecutados instrucción por instrucción* (en vez de leer el
+  puntero fijo de la BIOS): más preciso en teoría, pero mucho más trabajo
+  de implementar (hooks de ejecución en BizHawk, volumen de datos mucho
+  mayor) para este primer paso; la convención fija de la BIOS alcanzó para
+  encontrar el handler de interrupciones directamente sin necesidad de eso.
+
 ## 2026-10-17 — Harness de verificación de la Fase 2: BizHawk + Lua, no mGBA headless
 
 **Decisión:** el harness de trazas golden (`tools/trace/`) usa **BizHawk**

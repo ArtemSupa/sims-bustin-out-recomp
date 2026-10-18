@@ -2,7 +2,13 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
-## Fase actual: Fase 2 — Harness de verificación (en curso)
+## Fase actual: Fase 1/Fase 2 en paralelo (ninguna cerrada)
+
+Las trazas de la Fase 2 (BizHawk) se están usando activamente para ampliar
+el análisis estático de la Fase 1 (capturas de memoria real → Ghidra) —
+ver "Código copiado a IWRAM" en `docs/HARDWARE.md`. Es el flujo de trabajo
+que el propio CLAUDE.md anticipa ("las trazas también sirven para
+descubrir funciones que el análisis estático no encontró").
 
 ### Hecho
 
@@ -142,18 +148,40 @@ de ejecución son la vía más directa para destrabar ambos.
      archivo de inputs`). Corregido resolviendo siempre a ruta absoluta
      antes de escribir el config que lee el script Lua.
 
+### Hecho (vuelta a Fase 1, usando la traza del menú)
+
+- **`symbols/functions.csv`: 247 → 389 funciones.** Técnica nueva:
+  `tools/analysis/ghidra_scripts/ImportIwramSnapshot.java` reemplaza el
+  bloque IWRAM vacío de Ghidra por una captura real de memoria
+  (`frameN_iwram.bin` de `tools/trace/run_trace.py --keep-scratch`), y
+  `SeedIwramHandler.java` siembra el manejador de interrupciones leyendo
+  el puntero fijo de la BIOS en IWRAM `0x03007FFC`. `run_ghidra_analysis.py`
+  ahora acepta `--iwram-dump <ruta>` (opcional). Detalle completo y las
+  alternativas descartadas en `docs/DECISIONS.md`.
+- **Motor de sonido: primera evidencia directa.** El manejador de
+  interrupciones (`0x03001BA0`, confirmado copiado a IWRAM en runtime)
+  escribe `SOUNDCNT_X` (`0x04000084`) — primera referencia real a hardware
+  de sonido en todo el análisis. Indexa una tabla de sub-handlers en
+  `0x03001CE4` (candidato obvio para el mixer de sonido si usa
+  timer+DMA), pero decodificarla bien requiere desensamblado real, no
+  alcanza con el pseudocódigo — se intentó sembrar un slot inferido del
+  pseudocódigo y dio una función espuria (12 bytes, "Bad instruction
+  data"); se descartó en vez de dejarla como válida. Ver `docs/HARDWARE.md`.
+- **Código copiado a IWRAM: confirmado** (el handler de interrupciones es
+  el primer caso concreto encontrado).
+
 ### Siguiente paso (al retomar)
 
-1. Volver a la Fase 1 con esta nueva traza: identificar qué direcciones se
-   ejecutan en el camino al menú principal que `symbols/functions.csv` no
-   tiene (especialmente el driver de sonido — el menú debería tener
-   música/efectos). Hoy el harness no graba traza de PCs ejecutados, solo
-   hashes de estado por frame; si hace falta esa granularidad para
-   encontrar funciones nuevas, es la ampliación natural de
-   `record_trace.lua`.
-2. Seguir grabando secuencias más profundas (Create-a-Sim, Load-a-Sim) si
-   hace falta más cobertura.
-3. Decidir si se integra la verificación de ROM como paso previo al build
+1. Decodificar la tabla de sub-handlers de interrupción (IWRAM
+   `0x03001CE4`) con desensamblado real (abrir el proyecto de Ghidra en
+   `build/ghidra/sims_bustin_out.gpr` con la GUI) para encontrar el mixer
+   de sonido.
+2. Identificar la marca del motor de sonido (M4A/Sappy vs. custom) una vez
+   encontrado el mixer.
+3. Seguir grabando secuencias más profundas (Create-a-Sim, Load-a-Sim) y
+   re-importando capturas de IWRAM/EWRAM a Ghidra para seguir ampliando
+   `symbols/functions.csv`.
+4. Decidir si se integra la verificación de ROM como paso previo al build
    (ej. target de CMake que invoque el script) o se deja como paso manual
    documentado — pendiente de discusión con el usuario.
 
@@ -171,3 +199,6 @@ Ver `docs/DECISIONS.md`:
   por defecto).
 - Harness de trazas (Fase 2): BizHawk + Lua (core mGBA incluido) en vez de
   compilar mGBA standalone con bindings de Python o usar su stub de GDB.
+- Ampliar la Fase 1 importando capturas reales de IWRAM (Fase 2) a Ghidra,
+  en vez de intentar encontrar código copiado a IWRAM solo con análisis
+  estático de la ROM (imposible: ese código no existe como tal en la ROM).

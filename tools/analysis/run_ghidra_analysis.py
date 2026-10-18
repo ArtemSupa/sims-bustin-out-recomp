@@ -46,6 +46,18 @@ def main() -> int:
         action="store_true",
         help="Sobreescribe el programa ya importado en el proyecto de Ghidra, si existe",
     )
+    parser.add_argument(
+        "--iwram-dump",
+        default=None,
+        help=(
+            "Ruta a un dump binario de IWRAM (32768 bytes, formato de "
+            "tools/trace/run_trace.py --keep-scratch, archivo frameN_iwram.bin). "
+            "Si se pasa, reemplaza el bloque IWRAM vacío por esta captura real "
+            "y siembra el manejador de interrupciones de usuario (0x03007FFC) "
+            "como entry point adicional — encuentra código copiado a IWRAM en "
+            "runtime que no existe en la ROM estática."
+        ),
+    )
     args = parser.parse_args()
 
     ghidra_dir = Path(args.ghidra_dir) if args.ghidra_dir else default_ghidra_dir()
@@ -78,7 +90,19 @@ def main() -> int:
         "-loader-blockName", "ROM",
         "-preScript", "DisableAggressiveFunctionSearch.java",
         "-preScript", "SetupGbaMemoryMap.java",
+    ]
+    if args.iwram_dump:
+        iwram_dump = Path(args.iwram_dump).resolve()
+        if not iwram_dump.exists():
+            print(f"ERROR: no se encontró el dump de IWRAM en {iwram_dump}", file=sys.stderr)
+            return 1
+        cmd += ["-preScript", "ImportIwramSnapshot.java", str(iwram_dump)]
+    cmd += [
         "-preScript", "SeedEntryPoint.java",
+    ]
+    if args.iwram_dump:
+        cmd += ["-preScript", "SeedIwramHandler.java"]
+    cmd += [
         "-postScript", "ExportFunctionsCsv.java", str(OUTPUT_CSV),
         "-scriptPath", str(SCRIPT_DIR),
     ]
