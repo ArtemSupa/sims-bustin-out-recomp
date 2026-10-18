@@ -418,6 +418,23 @@ reutilizable, no es exclusivo de una fase).
   byte de flags) — se probaron ambas ramas. Detalle en
   `docs/HARDWARE.md`.
   - 40/40 tests pasan en total.
+- **Cierre del lote de las 29 funciones de `main`: 27 de 29 tienen test
+  real, 2 quedan DEFERIDAS junto con `FUN_0801f168`** (mismo criterio:
+  demasiado grandes/complejas para este lote, sin forzar un test de
+  menor confianza):
+  - `FUN_08037c0c` (74 bytes): 7 dependencias sin investigar, una rama
+    condicional, y un loop de 4 vueltas con un contador que crece en
+    pasos de `0xFF` (secuencia 2, 257, 512, 767 — sin explicación
+    todavía) pasado como argumento a una de las dependencias.
+  - `FUN_08030338` (112 bytes, la más grande de las 29): sin leer
+    todavía en detalle.
+  - **27/29 funciones de `main` con test real.** Las 384 funciones que
+    compilan ya tienen bastante más cobertura real que al empezar esta
+    sesión (10 → 40). Quedan sin nombrar los 7+1 subsistemas que llama
+    `FUN_08027cac`, y los 2+1 (`FUN_08037c0c`, `FUN_08030338`,
+    `FUN_0801f168`) de `main` recién deferidos, como próximos
+    candidatos naturales para una sesión futura dedicada a funciones
+    grandes/complejas.
 
 ### Siguiente paso (al retomar)
 
@@ -428,14 +445,13 @@ reutilizable, no es exclusivo de una fase).
    IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
    cada test que lo necesita lo hace a mano.
 3. Seguir escribiendo tests funcionales reales para más de las 384
-   funciones que ya compilan — con el arranque completo, `main` y
-   `FUN_08027cac` ya verificados, el siguiente tramo natural es confirmar
-   con un test alguna de las hipótesis de
-   `tools/analysis/scan_io_register_hits.py` que todavía no tienen test
-   (ver tabla en `docs/HARDWARE.md` — candidatos fuertes: habilitar IRQ
-   de VBlank `FUN_0801f8a8`, lectura de pad `FUN_0801f168`, o alguno de
-   los 4 sub-handlers de IRQ recién confirmados) o las funciones del menú
-   principal.
+   funciones que ya compilan (40 hechas al cierre de esta sesión) — con
+   27 de las 29 funciones de `main` ya cubiertas, el tramo natural
+   siguiente es: (a) las tres funciones grandes/complejas deferidas
+   (`FUN_08037c0c`, `FUN_08030338`, `FUN_0801f168` — cada una necesita
+   su propia sesión por tamaño/cantidad de dependencias sin investigar),
+   (b) los 7+1 subsistemas sin nombrar que llama `FUN_08027cac`, o
+   (c) las funciones del menú principal.
 4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
