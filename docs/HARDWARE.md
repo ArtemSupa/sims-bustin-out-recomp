@@ -585,7 +585,7 @@ un test — son candidatos fuertes, no hechos verificados):**
 | Función(es) | Registros tocados | Hipótesis |
 |---|---|---|
 | `FUN_0801f8a8` (llamada por `main`) | `IME`, `DISPSTAT` | **CONFIRMADO con test funcional** (`tests/runtime/test_func_0801f8a8.c`): pone `IME=1` PRIMERO, después habilita `VBlank`+`Timer1` en `IE` (`0x11`) y el bit de IRQ en `DISPSTAT` (`0x08`) — orden inverso al "canónico" del AGB SDK (normalmente `DISPSTAT`/`IE` antes de `IME`, para no activar interrupciones a medio configurar); fidelidad al p-code real, no se "corrigió" el orden |
-| `FUN_0801f168` (llamada cada vuelta por `FUN_08027cac`) | `KEYINPUT` (dos veces) | **Parcialmente confirmado, test deferido** (ver nota abajo): es la función de lectura de pad, pero con una estructura más grande de lo esperado (342 bytes, dos ramas mayores) |
+| `FUN_0801f168` (llamada cada vuelta por `FUN_08027cac`) | `KEYINPUT` (dos veces) | **CONFIRMADO con test funcional** (ver detalle abajo): lectura de pad, dos caminos probados (deshabilitado + simple), el camino multi-pad (GCN Link) queda pendiente |
 | `FUN_080393d4` | `BLDCNT`, `BLDY` | **CONFIRMADO con test funcional:** `SetFade(bldcnt_bits, bldy_value)` — `BLDCNT=(r0&0xFFFF)\|0x80`, `BLDY=r1&0xFFFF` clampeado a máximo 16 |
 | `FUN_08039e78` | (instala punteros, no toca I/O directo) | **CONFIRMADO con test funcional:** mismo patrón de "instalar dos punteros" que `FUN_0802ce7c`/`FUN_08016a48`, no es en sí una función de blend — el hit de I/O venía de un cómputo muerto (mismo no-op `FUN_0804c8c4` de por medio) |
 | `FUN_08039588` (sin probar todavía, mismo patrón que `FUN_080393d4`) | `BLDCNT`, `BLDY` | Candidato fuerte a ser otro `SetFade`, sin confirmar |
@@ -602,42 +602,63 @@ tabla se escribió en `symbols/functions.csv` (sigue con `FUN_<dirección>`
 hasta que un test funcional real confirme el comportamiento, CLAUDE.md
 principio 1). Sirve para priorizar qué función liftear/probar después.
 
-**Avance parcial sobre `FUN_0801f168` (sin test todavía, deferida a
-propósito — 342 bytes, más grande e intrincada de lo esperado):**
-leyendo el p-code completo se confirma la estructura de alto nivel,
-suficiente para quien la retome:
+**`FUN_0801f168` (lectura de pad, 342 bytes) — CONFIRMADO con test
+funcional para 2 de sus 3 caminos** (`tests/runtime/
+test_func_0801f168.c`). Estructura completa, leyendo el p-code
+instrucción por instrucción:
 
 1. Si un flag de 16 bits en `*(0x03004258)` es distinto de cero, la
-   función solo llama a `FUN_0801f0e4` y retorna — probablemente un
-   "pad deshabilitado" (cutscene, menú bloqueado, etc.).
-2. Si el flag es cero, lee un byte en `*(*(0x03004400) + 0x30)` — un
-   campo dentro de otro struct apuntado desde `0x03004400`-ish, sin
-   relación directa con el bloque de `0x03004280` ya documentado — y
-   bifurca:
-   - Si ese byte es `>= 1`: entra a un camino que carga **7 punteros
-     distintos** (vía `r10/r9/r8/r12/r7/r5/r4`, direcciones
-     `0x03004220..0x03004270`) y un loop — tiene toda la forma de
-     **procesar hasta 3 "fuentes" de pad** (jugador local + 2 del link
-     de GameCube, coincide con el cluster de comunicación serie ya
-     identificado, ver más arriba).
-   - Si es `0`: camino más simple (sin link) que lee `REG_KEYINPUT`
-     directo, lo invierte con `XOR 0x3FF` (GBA reporta los botones en
-     activo-bajo; el XOR lo convierte a activo-alto) y calcula el
-     patrón clásico `pressed = (prev ^ cur) & cur` ("recién
-     presionado") contra el estado del frame anterior guardado en
-     `0x03004220` — y simétricamente `released = (prev ^ cur) & prev`.
-     Escribe el resultado ("down" actual, "pressed", "released") en
-     `0x03004220/0x03004228/0x03004230`, y repite un cálculo muy
-     similar para una segunda máscara en `0x03004238/0x03004240/
-     0x03004248/0x03004250`.
+   función solo llama a `FUN_0801f0e4` (sin investigar, se stubea) y
+   retorna — probablemente "pad deshabilitado" (cutscene, menú
+   bloqueado, etc.). **Probado.**
+2. Si el flag es cero, lee el byte en `*(0x03004110)` (`0x030040E0+0x30`
+   — direcciones calculadas con aritmética de constantes, no doble
+   dereferencia) y bifurca:
+   - Si es `>= 2`: camino **multi-pad, NO probado**. Carga 7
+     direcciones distintas (vía `r10/r9/r8/r12/r7/r5/r4`,
+     `0x03004220..0x03004270` — las MISMAS direcciones que el camino
+     simple usa para sus propios cálculos, ver abajo) y entra a un
+     loop considerablemente más complejo — tiene toda la forma de
+     procesar hasta 3 "fuentes" de pad (jugador local + 2 del link de
+     GameCube, coincide con el cluster de comunicación serie ya
+     identificado más arriba). Queda pendiente para una sesión
+     dedicada.
+   - Si es `<= 1` (probado con `0`): **camino simple, CONFIRMADO
+     completo:**
+     1. `*(0x03004270) = *(0x03004220)` — guarda el "down" del slot A
+        del frame anterior.
+     2. `*(0x03004220) = REG_KEYINPUT ^ 0x3FF` — invierte activo-bajo a
+        activo-alto; esto es el "down" actual, slot A.
+     3. `*(0x03004228) = down_actual & (down_actual ^ down_anterior_A)`
+        — "recién presionado" relativo a A (idiom clásico
+        `pressed = cur & (cur^prev)`).
+     4. `*(0x03004230) = down_anterior_A & (down_actual ^ down_anterior_A)`
+        — "recién soltado" relativo a A.
+     5. `*(0x03004248) = *(0x03004238)` — guarda el valor anterior del
+        slot **C** (independiente de A).
+     6. `*(0x03004238) = down_actual` — el slot C se sincroniza con el
+        mismo "down actual" de A (duplicado, no un cálculo distinto).
+     7. `*(0x03004250) = down_actual & (down_actual ^ down_anterior_C)`
+        — "recién presionado" relativo a C — **independiente del
+        cálculo relativo a A**, puede divergir si algo más escribe C.
+     8. `*(0x03004218) = down_anterior_C & (down_actual ^ down_anterior_C)`
+        — "recién soltado" relativo a C.
+     9. Lee el byte en `*(0x03004111)` (`0x030040E0+0x31`) como índice
+        (`0` o `1`) hacia `*(0x03004220 + índice*2)` (releyendo el
+        propio "down actual" recién escrito en el paso 2, si índice=0
+        — esto sugiere que `0x03004220` podría ser en realidad un
+        array de 2 entradas de 16 bits, una por jugador en un modo
+        hotseat sin link, aunque no se confirmó un segundo escritor).
+        Si el resultado enmascarado con `0x3FF` es distinto de cero
+        (algún botón activo), resetea un contador de inactividad en
+        `*(0x03004240)` a `0`; si es cero, lo incrementa en 1 —
+        clásico contador de "frames sin input" (auto-scroll de menú,
+        animación idle, etc.).
 
-**Por qué queda sin test:** las ~15 escrituras de memoria de la rama
-simple y las 7 variables de la rama con link no se verificaron una por
-una contra el p-code exacto (a diferencia de todas las demás funciones
-de esta sesión) — el riesgo de un error de transcripción en una
-función de este tamaño es real, y CLAUDE.md pide no dar nada por
-bueno sin esa verificación. Queda como la candidata más clara para una
-sesión futura dedicada solo a esta función.
+**No probado:** el camino multi-pad (`>= 2`), ni qué escribe
+`0x03004111`/`0x03004110` para activarlo, ni el significado real de
+que los slots A y C puedan divergir (¿doble-buffer de un frame?
+¿historial para distintos tipos de detección de "doble click"?).
 
 ## Pendiente para Fase 1
 

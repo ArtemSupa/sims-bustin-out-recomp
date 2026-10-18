@@ -494,6 +494,21 @@ reutilizable, no es exclusivo de una fase).
     de `FUN_08027cac` tienen test real — solo queda `FUN_0800d17c`
     (558 bytes) sin probar, junto con `FUN_0801f168` como las dos
     funciones grandes deferidas de esta sesión.**
+- **`FUN_0801f168` (lectura de pad, 48ª función): retomada con éxito,
+  cierra el último pendiente grande de esta sesión salvo
+  `FUN_0800d17c`.** Confirmado completo el camino "deshabilitado" (solo
+  llama a `FUN_0801f0e4`, sin investigar, se stubea) y el camino
+  "simple" (sin link): invierte `REG_KEYINPUT` con `XOR 0x3FF`
+  (activo-bajo a activo-alto), calcula `pressed`/`released` con el
+  idiom clásico `cur & (cur^prev)` / `prev & (cur^prev)` contra DOS
+  historiales independientes (slots A y C, que pueden divergir), y
+  mantiene un contador de inactividad que resetea a 0 si hay algún
+  botón activo o incrementa si no — probado con ambas ramas del
+  contador (botón presionado / nada presionado), pasó en el primer
+  intento. El camino "multi-pad" (tipo GCN Link) sigue sin probar,
+  documentado en `docs/HARDWARE.md`.
+  - **48/48 tests pasan en total. Solo queda `FUN_0800d17c` (558 bytes)
+    como única función grande deferida en toda la Fase 3.**
 
 ### Siguiente paso (al retomar)
 
