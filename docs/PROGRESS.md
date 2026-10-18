@@ -73,6 +73,24 @@ reutilizable, no es exclusivo de una fase).
   compilación).
 - `CMakeLists.txt`: función `add_lifted_function_test()` reutilizable para
   no repetir boilerplate por cada función nueva que se prueba.
+- **Cuarta función lifteada y probada: `FUN_03000afc`** (rutina de
+  limpieza rápida, 4 palabras por vuelta vía `stmia` de verdad — no
+  push/pop de a uno). Confirma que el mecanismo `mult_addr` generaliza
+  sin cambios de **1 a N registros en una sola instrucción**. El test
+  también confirma el truncamiento (no redondeo) del contador de vueltas
+  (`r1 >> 2`) — fidelidad al hardware, no "corrección".
+- **Quinta función lifteada y probada, y primer uso real del dispatcher:
+  `FUN_03001ba0`** — el manejador maestro de interrupciones del GBA (ver
+  `docs/HARDWARE.md`). Hace un `BRANCHIND` genuino (no el idiom de
+  retorno) para despachar a uno de sus 13 sub-handlers. `src/runtime/
+  dispatch.c` reemplazó al doble de prueba: tabla `{dirección, función}`
+  armada a mano, probada de punta a punta despachando realmente a
+  `FUN_0801fa28` (la VCount, ya lifteada antes) — sus efectos (contador
+  incrementado) se confirman del lado del test. Detalle completo,
+  incluido un hallazgo de arquitectura importante para la Fase 4 (los
+  literal pools de funciones copiadas a IWRAM necesitan que esa memoria
+  se pre-pueble en algún momento; por ahora el test lo hace a mano) en
+  `docs/DECISIONS.md`.
 - Cobertura de opcodes de P-code soportados hasta ahora: `COPY`,
   `INT_ADD`, `INT_SUB`, `INT_AND`, `INT_OR`, `INT_XOR`, `INT_NEGATE`,
   `INT_2COMP`, `INT_LEFT`, `INT_RIGHT`, `INT_SRIGHT`, `INT_ZEXT`,
@@ -81,30 +99,26 @@ reutilizable, no es exclusivo de una fase).
   `INT_SCARRY`, `INT_SBORROW`, `BOOL_NEGATE`, `BOOL_AND`, `BOOL_OR`,
   `BOOL_XOR`, `LOAD`, `STORE`, `CBRANCH`, `BRANCH`, `CALL`, `CALLIND`,
   `BRANCHIND`, `CALLOTHER` (no-op), `RETURN`. Cubre funciones ARM y Thumb
-  con loops, condicionales, push/pop y aritmética de 32 bits; **no
-  probado todavía**: tablas de salto reales (un `BRANCHIND` que
-  genuinamente va al dispatcher, solo se probó el caso trampolín de una
-  instrucción), `LDM`/`STM` con **más de un registro simultáneo** en una
-  sola instrucción (el p-code lo descompone en varias ops con
-  `mult_addr`, que ya anda para push/pop de a un registro, pero no se
-  probó `ldmia`/`stmia` con una lista de 2+ registros), tamaños de 8/16
-  bits en `INT_CARRY`/`INT_SCARRY`/`INT_SBORROW` (rechazados
-  explícitamente por ahora).
+  con loops, condicionales, push/pop/LDM/STM multi-registro, aritmética de
+  32 bits y despacho indirecto real; **no probado todavía**: tamaños de
+  8/16 bits en `INT_CARRY`/`INT_SCARRY`/`INT_SBORROW` (rechazados
+  explícitamente por ahora), `MRS`/`MSR` sobre campos de CPSR fuera de
+  `_cf` (aparecieron en `FUN_03001ba0` y ya funcionaron sin cambios, pero
+  no se probó una variante distinta a mano).
 
 ### Siguiente paso (al retomar)
 
-1. Liftear una función con `LDM`/`STM` de **múltiples registros en una
-   sola instrucción** (ej. el arranque `FUN_080000c0`, o buscar una que
-   haga `ldmia`/`stmia` real con una lista de varios registros) — el caso
-   de push/pop de a uno ya está cubierto, falta el caso con lista larga.
-2. Liftear una función con un `BRANCHIND` que sea una tabla de salto real
-   (no el caso trampolín/retorno) para probar el dispatcher de verdad.
-3. Implementar el dispatcher real (`dispatch_call`, `src/runtime/
-   dispatch.c`) — hoy es solo un contrato (`.h`) con un doble de prueba
-   que aborta si se llega a usar.
-4. Automatizar el lift de TODAS las funciones de `symbols/functions.csv`
+1. Decidir cómo inicializar los literal pools de funciones copiadas a
+   IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
+   cada test que lo necesita lo hace a mano.
+2. Automatizar el lift de TODAS las funciones de `symbols/functions.csv`
    de una (hoy `lift.py` liftea una función a la vez, a propósito, para ir
-   agregando cobertura de opcodes de forma controlada).
+   agregando cobertura de opcodes de forma controlada) — con 5 funciones
+   ya probadas y los casos principales de p-code cubiertos, es un buen
+   momento para empezar a escalar.
+3. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
+   vez de mantenerla a mano (hoy es intencional, para no construir
+   infraestructura antes de tener suficientes funciones lifteadas).
 
 ### Hecho
 

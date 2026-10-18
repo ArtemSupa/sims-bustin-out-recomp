@@ -2,6 +2,73 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-18 — Dispatcher real implementado y probado con un caso genuino
+
+**Decisión:** `src/runtime/dispatch.c` reemplaza (para los tests que lo
+necesitan) al doble de prueba que siempre abortaba. Implementación mínima
+pero real: una tabla estática `{dirección, puntero a función}` armada a
+mano con las funciones ya lifteadas que pueden ser destino de un salto
+indirecto; si la dirección buscada está, llama a esa función; si no,
+registra el log en stderr y aborta (el intérprete de respaldo que pide el
+CLAUDE.md para direcciones no resueltas **todavía no existe** — es una
+pieza mucho más grande, básicamente un intérprete ARM/Thumb completo, que
+se construye más adelante en la Fase 3/4. Abortar en vez de seguir como si
+nada es intencional: no hay forma honesta de "seguir ejecutando" sin saber
+qué instrucción sigue).
+
+**Motivo / validación:** se usó el manejador maestro de interrupciones del
+GBA (`_user_irq_handler`, `0x03001BA0` — ya investigado a fondo en Fase 1,
+ver `docs/HARDWARE.md`) como primer caso real de `BRANCHIND` genuino (no
+el idiom de retorno). Ese handler hace `bx r0` después de armar
+manualmente `lr` (`push {lr}; adr lr,<punto_de_retorno>; bx r0`) para
+despachar a uno de sus 13 sub-handlers vía una tabla de punteros a
+función. El p-code real confirma que esto es `BRANCHIND` (no `CALLIND`,
+aunque `lr` se haya seteado a mano) — y como no es la última operación de
+la función (sigue código de relleno/alineación después en el p-code, ver
+abajo), el heurístico existente ya lo rutea correctamente al dispatcher
+sin cambios.
+
+Se armó un test funcional de punta a punta (`tests/runtime/
+test_func_03001ba0.c`): IE/IF reales con el bit de VCount prendido, tabla
+de interrupción apuntando al slot de VCount con la dirección real de
+`func_0801fa28` (ya lifteada y probada antes), y se confirmó que
+`dispatch_call()` efectivamente la encuentra y la llama — los efectos de
+`func_0801fa28` (contador incrementado, flags escritos) se ven del lado
+del test. **Primer test que ejercita el dispatcher real, no un doble de
+prueba.**
+
+**Hallazgo colateral importante (a tener en cuenta en Fase 4):** la tabla
+de 13 punteros a sub-handlers no está directamente en `0x03001CE4` —
+Ghidra la referencia ahí como un **literal pool de la propia función**
+(`ldr r1,[0x3001ce4]` carga el valor guardado en esa dirección, que es el
+*puntero* real a la tabla, ubicada en `0x03004290`). Esa dirección
+(`0x03001CE4`) está en **IWRAM**, no en ROM. En hardware real, el valor ya
+está ahí porque la función completa (código + su literal pool) se copió a
+IWRAM como un solo bloque de bytes al arrancar. En el lifter actual, el
+código generado hace un `mem_read32()` normal contra esa dirección en
+tiempo de ejecución — así que **el test tuvo que escribir ese valor a
+mano** en la memoria de prueba antes de llamar a la función, simulando lo
+que el copy-to-IWRAM del arranque real ya habría dejado ahí. Los literales
+que viven en ROM (ej. los que usa `func_0801fa28`) no tienen este
+problema: la memoria de prueba ya sirve la ROM real.
+
+Esto es una pregunta de arquitectura genuina para la Fase 4: el runtime va
+a necesitar reproducir el efecto del copy-to-IWRAM del juego real (ya sea
+copiando los bytes originales sin lifteear a la dirección correspondiente,
+o — más prolijo — identificando en tiempo de lift qué direcciones de
+memoria contienen literal pools de funciones copiadas a RAM y
+pre-poblándolas como parte de la inicialización del runtime). No se
+resuelve ahora; queda documentado para cuando se diseñe la inicialización
+de memoria de la Fase 4.
+
+**Alternativas descartadas para el dispatcher:**
+- *Generar la tabla automáticamente desde `symbols/functions.csv` +
+  `generated/*.c` existentes*: mejor a largo plazo, pero prematuro ahora
+  — solo hay 5 funciones lifteadas de 389, armar infraestructura de
+  generación automática todavía no tiene suficiente contenido real para
+  justificarla. Se arma a mano mientras la cantidad de funciones lifteadas
+  sea chica, y se automatiza cuando empiece a doler mantenerla a mano.
+
 ## 2026-10-18 — Heurística para BRANCHIND al final de función: `return` vs. dispatcher
 
 **Decisión:** un `BRANCHIND` (salto indirecto: el destino es un registro, no

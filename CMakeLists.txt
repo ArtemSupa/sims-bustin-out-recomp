@@ -44,12 +44,15 @@ add_test(NAME pcode_ops COMMAND test_pcode_ops)
 # aviso en vez de fallar la configuracion entera.
 #
 # add_lifted_function_test(<nombre_test> <archivo_test.c>
-#                           FUNCS <direccion_hex>...)
+#                           FUNCS <direccion_hex>... [REAL_DISPATCH])
 # <direccion_hex>...: funciones de generated/func_<direccion>.c que hace
 # falta linkear (la funcion bajo prueba, mas cualquier otra que llame
 # directo y tambien necesite estar resuelta en tiempo de link).
+# REAL_DISPATCH: linkea src/runtime/dispatch.c (el dispatcher real) en vez
+# de tests/runtime/dispatch_stub.c (que aborta si se usa) -- pasarlo solo
+# en los tests que de verdad ejercitan un salto/llamada indirecta.
 function(add_lifted_function_test TEST_NAME TEST_SRC)
-    cmake_parse_arguments(ALFT "" "" "FUNCS" ${ARGN})
+    cmake_parse_arguments(ALFT "REAL_DISPATCH" "" "FUNCS" ${ARGN})
     set(GENERATED_SOURCES "")
     set(ALL_EXIST TRUE)
     foreach(FUNC_ADDR ${ALFT_FUNCS})
@@ -67,10 +70,16 @@ function(add_lifted_function_test TEST_NAME TEST_SRC)
         return()
     endif()
 
+    if(ALFT_REAL_DISPATCH)
+        set(DISPATCH_SOURCE src/runtime/dispatch.c)
+    else()
+        set(DISPATCH_SOURCE tests/runtime/dispatch_stub.c)
+    endif()
+
     add_executable(${TEST_NAME}
         ${TEST_SRC}
         tests/runtime/mem_test_double.c
-        tests/runtime/dispatch_stub.c
+        ${DISPATCH_SOURCE}
         ${GENERATED_SOURCES}
     )
     target_include_directories(${TEST_NAME} PRIVATE src/runtime)
@@ -89,3 +98,10 @@ add_lifted_function_test(test_func_08000288 tests/runtime/test_func_08000288.c
 
 add_lifted_function_test(test_func_0801fa28 tests/runtime/test_func_0801fa28.c
     FUNCS 0801fa28 0804ccf0)
+
+add_lifted_function_test(test_func_03000afc tests/runtime/test_func_03000afc.c
+    FUNCS 03000afc)
+
+add_lifted_function_test(test_func_03001ba0 tests/runtime/test_func_03001ba0.c
+    FUNCS 03001ba0 0801fa28 0804ccf0
+    REAL_DISPATCH)
