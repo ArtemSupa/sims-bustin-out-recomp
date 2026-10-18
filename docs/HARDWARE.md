@@ -415,6 +415,45 @@ sin verificar el orden de los operandos de la resta.
 `FUN_08027e20` (la condición), ni los 7+1 subsistemas que llama
 `FUN_08027cac` sin nombrar.
 
+## Identificación de subsistemas por registro de I/O tocado
+
+**Herramienta nueva:** `tools/analysis/scan_io_register_hits.py`. El
+codegen del lifter traduce `ldr rX, [pc, #imm]` (casi cualquier
+dirección de I/O, que no entra como inmediato Thumb/ARM) como
+`mem_read32(UINT32_C(<dirección ROM del literal pool>))` — la dirección
+de ROM queda como texto en el `.c` generado, pero el VALOR que hay ahí
+(ej. `0x04000204` para `REG_WAITCNT`) **no aparece como texto**, hay que
+leerlo de la ROM real. El script hace eso para cualquier función ya
+lifteada y cruza el resultado contra una tabla de registros conocidos de
+GBATEK — una forma rápida de ir detectando a qué subsistema pertenece
+una función sin decompilarla a mano. Se corrió sobre las 384 funciones
+que ya compilan (`--all`).
+
+**Confirma lo ya conocido** (buena señal de que la herramienta funciona
+bien): `FUN_0801f680` (el handler de VBlank, ya identificado en Fase 1)
+toca `DMA0SAD`/`IF`/`IME`; `FUN_0801fa28` (el handler de VCount, ya
+lifteado y probado) toca `IE`/`DISPSTAT`.
+
+**Hipótesis nuevas con evidencia concreta (direcciones SIN confirmar con
+un test — son candidatos fuertes, no hechos verificados):**
+
+| Función(es) | Registros tocados | Hipótesis |
+|---|---|---|
+| `FUN_0801f8a8` (llamada por `main`) | `IME`, `DISPSTAT` | Habilitar la interrupción de VBlank (secuencia clásica del AGB SDK: set bit de VBlank en `DISPSTAT`, después `IME=1`) |
+| `FUN_0801f168` (llamada cada vuelta por `FUN_08027cac`) | `KEYINPUT` (dos veces) | Leer el pad — la única forma de leer botones en GBA es este registro |
+| `FUN_080393d4`, `FUN_08039588`, `FUN_08039e78` (las dos primeras llamadas por `main`/su inicialización) | `BLDCNT`, `BLDY` | Control de blend/fade de pantalla (efectos de transición) |
+| `FUN_0800109c`, `FUN_08016a48` (llamadas por `main`), `FUN_08049718` | `FIFO_A`/`FIFO_B`, `SOUNDCNT_*`, `DMA1SAD`, `DMA2CNT_H`, `TM1CNT_L`, `DMA3SAD` | Driver de Direct Sound / DMA Sound (mismo mecanismo Timer1+DMA1/DMA2 ya confirmado en Fase 1 — esto parece ser el código de **inicialización**, no el retrigger en IRQ que ya conocíamos en `0x03000004`) |
+| `FUN_0803d45c`, `FUN_0803d6c0` (llamada SIN condición al principio de `FUN_08027cac`, cada vuelta "pesada"), `FUN_0803d850`, `FUN_0803e3a8` | `SIOCNT`, `SIODATA8`, `RCNT`, `IE`, `TM3CNT_H` | Comunicación serie / link cable — coincide con la opción **"GCN Link"** del menú principal (ver traza de Fase 2, `tools/trace/inputs/to_main_menu.csv`) |
+| `FUN_08049870` | `IE`, `TM0CNT_H` | Configuración de Timer0 (posible tick del secuenciador de música, separado del Timer1 de DMA Sound) |
+| `FUN_0800d3b0` (llamada por `main`) | `BG0CNT`, `BG0HOFS`, `BG0VOFS`, `BG2PA`, `BG3PA` | Inicialización de fondos (scroll + parámetros afines de BG2/BG3) |
+| `FUN_080486b8` | `WIN0H`, `WIN0V` | Configuración de ventanas de recorte (windowing) |
+| `FUN_0801f998`, `FUN_0801f9f0`, `FUN_0801fa60`, `FUN_0801fa88` | `IE`/`IF`/`DISPSTAT` (mismo patrón que `FUN_0801fa28`, la VCount confirmada) | Candidatos fuertes para los sub-handlers de IRQ todavía sin nombrar (`Timer0`, `HBlank`, `Timer3\|Serial` — ver "Pendiente para Fase 1"). **No se puede confirmar cuál es cuál sin volver a volcar la tabla real de `0x03004290`** (la Fase 2 ya tiene la herramienta para eso, `tools/trace/run_trace.py --keep-scratch` + `DumpDwords.java`) |
+
+**Importante:** esto es triage, no verificación — ningún nombre de esta
+tabla se escribió en `symbols/functions.csv` (sigue con `FUN_<dirección>`
+hasta que un test funcional real confirme el comportamiento, CLAUDE.md
+principio 1). Sirve para priorizar qué función liftear/probar después.
+
 ## Pendiente para Fase 1
 
 - Motor de sonido: pipeline de hardware completo confirmado (VBlank →
@@ -425,6 +464,12 @@ sin verificar el orden de los operandos de la resta.
   todavía).
 - Handlers de `Timer0`, `Timer3|Serial`, `VCount` y `HBlank` de la tabla de
   interrupciones (slots en `0x03004290`, offsets `0x14`, `0x00`, `0x08`,
-  `0x10`) — todavía no revisados en detalle (`VBlank` sí, ver arriba).
+  `0x10`) — todavía no revisados en detalle (`VBlank` sí, `VCount` también
+  — es `FUN_0801fa28`, ya lifteada y probada). **Candidatos fuertes para
+  los otros tres, sin confirmar cuál es cuál:** `FUN_0801f998`,
+  `FUN_0801f9f0`, `FUN_0801fa60`, `FUN_0801fa88` (mismo patrón de
+  registros que la VCount confirmada — ver "Identificación de
+  subsistemas por registro de I/O" arriba). Confirmarlo requiere volver a
+  volcar la tabla real de `0x03004290` con la herramienta de Fase 2.
 - Seguir ampliando `symbols/functions.csv` con más capturas de memoria en
   otros puntos del juego (Create-a-Sim, Load-a-Sim).
