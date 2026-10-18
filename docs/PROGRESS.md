@@ -336,6 +336,21 @@ reutilizable, no es exclusivo de una fase).
     concreta de un heap dinámico tipo `InitHeap` del AGB SDK. Detalle
     completo en `docs/HARDWARE.md`.
   - 31/31 tests pasan en total.
+- **Dos funciones más de las 29 de `main` (32ª y 33ª): `FUN_08016a48`,
+  `FUN_0801adf8`.**
+  - `FUN_08016a48`: instala dos punteros más (mismo patrón que
+    `FUN_0802ce7c`) y llama dos veces a `FUN_0804c8c4` (el no-op ya
+    confirmado, se linkea real). Calcula de paso `REG_SOUNDCNT_X` y
+    `REG_DMA3SAD` como posibles argumentos, pero como el callee no
+    hace nada con ningún registro, ese cómputo queda sin efecto
+    observable en este build.
+  - `FUN_0801adf8`: loop de **4 vueltas** (índice 0..3, mismo gotcha de
+    "unsigned menor-o-igual" que `FUN_080458b8`) llamando a
+    `FUN_0801ad2c` (90 bytes, sin investigar, se stubea), después llama
+    a `FUN_08027a48` (106 bytes, sin investigar, se stubea) con
+    `(0x03001A20, 0, 0x3C)`, y por último reusa el patrón de
+    `FUN_08027864` con argumento `0x800`.
+  - 33/33 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 
