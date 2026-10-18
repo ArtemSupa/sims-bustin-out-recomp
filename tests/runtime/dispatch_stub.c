@@ -1,0 +1,15 @@
+/* Implementacion de prueba del dispatcher (src/runtime/dispatch.h), solo
+ * para los tests unitarios. Las funciones lifteadas hasta ahora no hacen
+ * saltos indirectos, asi que esto nunca deberia llamarse en los tests
+ * actuales -- si se llama, es una señal de que falta cubrir ese caso.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "dispatch.h"
+
+void dispatch_call(CpuState *cpu, uint32_t target) {
+    (void)cpu;
+    fprintf(stderr, "dispatch_stub: salto indirecto no esperado en los tests, destino=0x%08X\n", target);
+    abort();
+}

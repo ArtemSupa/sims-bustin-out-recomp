@@ -1,0 +1,237 @@
+"""Traduce una lista de Instruction (ver pcode_parser.py) a una funcion C
+que opera sobre CpuState*, siguiendo el p-code de Ghidra operacion por
+operacion.
+
+Principio: si aparece una operacion de p-code que no sabemos traducir,
+FALLA con un error claro (UnsupportedOpcodeError) en vez de adivinar o
+generar algo silenciosamente incorrecto. La cobertura de opcodes crece a
+medida que se van lifteando mas funciones reales.
+"""
+
+from __future__ import annotations
+
+from pcode_parser import Instruction, PcodeOp, Varnode
+
+SIZE_TO_CTYPE = {1: "uint8_t", 2: "uint16_t", 4: "uint32_t"}
+SIZE_TO_SIGNED_CTYPE = {1: "int8_t", 2: "int16_t", 4: "int32_t"}
+SIZE_TO_READFN = {1: "mem_read8", 2: "mem_read16", 4: "mem_read32"}
+SIZE_TO_WRITEFN = {1: "mem_write8", 2: "mem_write16", 4: "mem_write32"}
+
+
+class UnsupportedOpcodeError(Exception):
+    pass
+
+
+class FunctionLifter:
+    def __init__(self, func_addr: int, instructions: list[Instruction], known_funcs: set[int]):
+        self.func_addr = func_addr
+        self.instructions = instructions
+        self.known_funcs = known_funcs
+        self.insn_addrs = {insn.address for insn in instructions}
+        self.declared_uniques: set[str] = set()
+        self.branch_targets: set[int] = set()
+        self.lines: list[str] = []
+
+    # ---- helpers de expresion -------------------------------------------------
+
+    def _unique_name(self, insn_addr: int, vn: Varnode) -> str:
+        return f"u_{insn_addr:08x}_{vn.key}"
+
+    def _ctype(self, size: int, signed: bool = False) -> str:
+        table = SIZE_TO_SIGNED_CTYPE if signed else SIZE_TO_CTYPE
+        if size not in table:
+            raise UnsupportedOpcodeError(f"tamano de varnode no soportado: {size} bytes")
+        return table[size]
+
+    def _expr(self, insn_addr: int, vn: Varnode, signed: bool = False) -> str:
+        if vn.space == "REG":
+            expr = f"cpu->{vn.key}"
+        elif vn.space == "UNIQUE":
+            expr = self._unique_name(insn_addr, vn)
+        elif vn.space == "CONST":
+            expr = f"UINT32_C({vn.key})"
+        else:
+            raise UnsupportedOpcodeError(f"varnode de espacio no soportado como operando: {vn.space}")
+        if signed:
+            return f"(({self._ctype(vn.size, signed=True)}){expr})"
+        return expr
+
+    def _declare_or_assign(self, insn_addr: int, out: Varnode, value_expr: str) -> str:
+        if out.space == "REG":
+            return f"cpu->{out.key} = ({self._ctype(out.size)})({value_expr});"
+        if out.space == "UNIQUE":
+            name = self._unique_name(insn_addr, out)
+            key = (insn_addr, out.key)
+            if key in self.declared_uniques:
+                return f"{name} = ({self._ctype(out.size)})({value_expr});"
+            self.declared_uniques.add(key)
+            return f"{self._ctype(out.size)} {name} = ({self._ctype(out.size)})({value_expr});"
+        raise UnsupportedOpcodeError(f"no se puede escribir en un varnode de espacio {out.space}")
+
+    # ---- traduccion de operaciones ---------------------------------------------
+
+    def _translate_op(self, insn_addr: int, op: PcodeOp) -> None:
+        o = op.output
+        ins = op.inputs
+
+        def e(i: int, signed: bool = False) -> str:
+            return self._expr(insn_addr, ins[i], signed=signed)
+
+        def assign(value_expr: str) -> None:
+            assert o is not None
+            self.lines.append("    " + self._declare_or_assign(insn_addr, o, value_expr))
+
+        if op.opcode == "COPY":
+            assign(e(0))
+        elif op.opcode == "INT_ADD":
+            assign(f"{e(0)} + {e(1)}")
+        elif op.opcode == "INT_SUB":
+            assign(f"{e(0)} - {e(1)}")
+        elif op.opcode == "INT_AND":
+            assign(f"{e(0)} & {e(1)}")
+        elif op.opcode == "INT_OR":
+            assign(f"{e(0)} | {e(1)}")
+        elif op.opcode == "INT_XOR":
+            assign(f"{e(0)} ^ {e(1)}")
+        elif op.opcode == "INT_NEGATE":
+            assign(f"~{e(0)}")
+        elif op.opcode == "INT_2COMP":
+            assert o is not None
+            assign(f"-({self._ctype(o.size, signed=True)}){e(0)}")
+        elif op.opcode == "INT_LEFT":
+            assign(f"{e(0)} << {e(1)}")
+        elif op.opcode == "INT_RIGHT":
+            assign(f"{e(0)} >> {e(1)}")
+        elif op.opcode == "INT_SRIGHT":
+            assign(f"{e(0, signed=True)} >> {e(1)}")
+        elif op.opcode == "INT_ZEXT":
+            assign(e(0))
+        elif op.opcode == "INT_SEXT":
+            assign(e(0, signed=True))
+        elif op.opcode == "SUBPIECE":
+            shift_bytes = ins[1].key
+            assign(f"{e(0)} >> ({shift_bytes} * 8)")
+        elif op.opcode == "INT_EQUAL":
+            assign(f"({e(0)} == {e(1)}) ? 1 : 0")
+        elif op.opcode == "INT_NOTEQUAL":
+            assign(f"({e(0)} != {e(1)}) ? 1 : 0")
+        elif op.opcode == "INT_LESS":
+            assign(f"({e(0)} < {e(1)}) ? 1 : 0")
+        elif op.opcode == "INT_SLESS":
+            assign(f"({e(0, signed=True)} < {e(1, signed=True)}) ? 1 : 0")
+        elif op.opcode == "INT_LESSEQUAL":
+            assign(f"({e(0)} <= {e(1)}) ? 1 : 0")
+        elif op.opcode == "INT_SLESSEQUAL":
+            assign(f"({e(0, signed=True)} <= {e(1, signed=True)}) ? 1 : 0")
+        elif op.opcode == "INT_CARRY":
+            if ins[0].size != 4:
+                raise UnsupportedOpcodeError("INT_CARRY solo soportado para 32 bits por ahora")
+            assign(f"pcode_carry32({e(0)}, {e(1)})")
+        elif op.opcode == "INT_SCARRY":
+            if ins[0].size != 4:
+                raise UnsupportedOpcodeError("INT_SCARRY solo soportado para 32 bits por ahora")
+            assign(f"pcode_scarry32({e(0, signed=True)}, {e(1, signed=True)})")
+        elif op.opcode == "INT_SBORROW":
+            if ins[0].size != 4:
+                raise UnsupportedOpcodeError("INT_SBORROW solo soportado para 32 bits por ahora")
+            assign(f"pcode_sborrow32({e(0, signed=True)}, {e(1, signed=True)})")
+        elif op.opcode == "BOOL_NEGATE":
+            assign(f"!{e(0)}")
+        elif op.opcode == "BOOL_AND":
+            assign(f"{e(0)} && {e(1)}")
+        elif op.opcode == "BOOL_OR":
+            assign(f"{e(0)} || {e(1)}")
+        elif op.opcode == "BOOL_XOR":
+            assign(f"({e(0)} != {e(1)}) ? 1 : 0")
+        elif op.opcode == "LOAD":
+            size = o.size
+            if size not in SIZE_TO_READFN:
+                raise UnsupportedOpcodeError(f"LOAD de tamano no soportado: {size}")
+            addr_expr = self._expr(insn_addr, ins[1])
+            assign(f"{SIZE_TO_READFN[size]}({addr_expr})")
+        elif op.opcode == "STORE":
+            addr_expr = self._expr(insn_addr, ins[1])
+            size = ins[2].size
+            if size not in SIZE_TO_WRITEFN:
+                raise UnsupportedOpcodeError(f"STORE de tamano no soportado: {size}")
+            value_expr = self._expr(insn_addr, ins[2])
+            self.lines.append(f"    {SIZE_TO_WRITEFN[size]}({addr_expr}, {value_expr});")
+        elif op.opcode == "CBRANCH":
+            target = ins[0]
+            if target.space != "RAM":
+                raise UnsupportedOpcodeError("CBRANCH con destino que no es una direccion RAM")
+            target_addr = int(target.key, 16)
+            self.branch_targets.add(target_addr)
+            cond_expr = e(1)
+            self.lines.append(f"    if ({cond_expr}) goto L_{target_addr:08x};")
+        elif op.opcode == "BRANCH":
+            target = ins[0]
+            if target.space != "RAM":
+                raise UnsupportedOpcodeError("BRANCH con destino que no es una direccion RAM")
+            target_addr = int(target.key, 16)
+            self.branch_targets.add(target_addr)
+            self.lines.append(f"    goto L_{target_addr:08x};")
+        elif op.opcode == "CALL":
+            target = ins[0]
+            if target.space != "RAM":
+                raise UnsupportedOpcodeError("CALL con destino que no es una direccion RAM")
+            target_addr = int(target.key, 16)
+            if target_addr in self.known_funcs:
+                self.lines.append(f"    func_{target_addr:08x}(cpu);")
+            else:
+                self.lines.append(f"    dispatch_call(cpu, UINT32_C(0x{target_addr:08x}));")
+        elif op.opcode == "CALLIND":
+            addr_expr = e(0)
+            self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
+        elif op.opcode == "CALLOTHER":
+            self.lines.append(f"    /* CALLOTHER ignorado (userop {ins[0].key}) */")
+        elif op.opcode == "RETURN":
+            self.lines.append("    return;")
+        else:
+            raise UnsupportedOpcodeError(
+                f"opcode de p-code no soportado: {op.opcode} en {insn_addr:08x}"
+            )
+
+    # ---- generacion de la funcion completa --------------------------------------
+
+    def _scan_branch_targets(self) -> None:
+        """Pasada liviana, sin efectos secundarios sobre declared_uniques,
+        solo para saber de antemano que direcciones necesitan un label C
+        (CBRANCH/BRANCH se traducen antes de llegar a la instruccion
+        destino, asi que hace falta saber esto antes de emitir texto)."""
+        for insn in self.instructions:
+            for op in insn.ops:
+                if op.opcode in ("CBRANCH", "BRANCH"):
+                    target = op.inputs[0]
+                    if target.space == "RAM":
+                        self.branch_targets.add(int(target.key, 16))
+
+    def generate(self) -> str:
+        self._scan_branch_targets()
+
+        per_insn_text: dict[int, list[str]] = {}
+        for insn in self.instructions:
+            self.lines = []
+            for op in insn.ops:
+                self._translate_op(insn.address, op)
+            per_insn_text[insn.address] = self.lines
+
+        out: list[str] = []
+        out.append("#include <stdint.h>")
+        out.append('#include "cpu.h"')
+        out.append('#include "bus.h"')
+        out.append('#include "pcode_ops.h"')
+        out.append('#include "dispatch.h"')
+        out.append("")
+        out.append(f"void func_{self.func_addr:08x}(CpuState *cpu);")
+        out.append("")
+        out.append(f"void func_{self.func_addr:08x}(CpuState *cpu) {{")
+
+        for insn in self.instructions:
+            if insn.address in self.branch_targets:
+                out.append(f"L_{insn.address:08x}: ;")
+            out.extend(per_insn_text[insn.address])
+
+        out.append("}")
+        out.append("")
+        return "\n".join(out)

@@ -2,6 +2,84 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-17 — Arquitectura del lifter (Fase 3): P-code de Ghidra, no texto de ensamblador
+
+**Decisión:** `tools/lifter/lift.py` traduce cada función a C a partir del
+**P-code** de Ghidra (la representación intermedia que usa su propio
+decompilador — `instruction.getPcode()`, exportado por
+`tools/lifter/ghidra_scripts/ExportPcode.java`), no reparseando texto de
+ensamblador ARM/Thumb.
+
+**Motivo:** el P-code ya viene resuelto (modos de direccionamiento,
+extensión de signo, exactamente qué instrucción afecta qué flags) y es
+**uniforme entre ARM y Thumb** — el traductor no necesita dos tablas de
+instrucciones separadas por ISA, una sola tabla de operaciones de P-code
+alcanza para ambas. Reparsear texto de operandos (`"r0,[r3,#0x8]"`) es
+frágil y ambiguo; P-code da varnodes estructurados (registro/constante/
+temporal/dirección) sin necesidad de parsing heurístico.
+
+Hallazgo clave al inspeccionar el P-code real: Ghidra modela **cada flag
+de CPSR como su propio pseudo-registro** (`CY`, `ZR`, `NG`, `OV`, más
+temporales `tmpCY`/`tmpZR`/`tmpNG`/`tmpOV` que el propio P-code usa antes
+de confirmarlos) — así que el cómputo de flags **ya viene resuelto
+instrucción por instrucción en el P-code mismo**. No hace falta
+reimplementar la semántica de carry/overflow de cada instrucción ARM a
+mano: alcanza con traducir cada operación de P-code (`INT_ADD`,
+`INT_CARRY`, `INT_SBORROW`, etc.) a su expresión C equivalente una sola
+vez, y encadenarlas en el mismo orden que generó Ghidra.
+
+**Diseño resultante:**
+- `src/runtime/cpu.h`: `CpuState` con un campo por cada registro base que
+  expone el lenguaje `ARM:LE:32:v4t` de Ghidra (consultado con
+  `tools/lifter/ghidra_scripts/ListRegisters.java`) — incluye los
+  pseudo-registros de SLEIGH, no solo r0-r15. Mapeo directo: `REG:<nombre>`
+  en el P-code exportado siempre es `cpu-><nombre>`, sin tabla de
+  excepciones.
+- `src/runtime/pcode_ops.h`: helpers solo para las operaciones que no
+  tienen operador de C directo (`pcode_carry32`, `pcode_scarry32`,
+  `pcode_sborrow32` — acarreo/overflow sin signo y con signo). El resto de
+  las operaciones de P-code son expresiones de C directas.
+- Varnodes `UNIQUE` (temporales de una sola instrucción en el P-code) se
+  vuelven variables locales de C, declaradas en su primer uso, con nombre
+  único por instrucción+offset para evitar colisiones.
+- Control de flujo: cada dirección que sea destino de `CBRANCH`/`BRANCH`
+  recibe un label de C (`L_<dirección>:`); las ramas se traducen a
+  `goto`. Esto cubre tanto saltos reales (loops, if/else) como los saltos
+  *intra-instrucción* que genera Ghidra para instrucciones ARM predicadas
+  (ej. `strbne`) de forma uniforme, sin necesitar dos mecanismos distintos.
+- Llamadas (`CALL`) a una dirección conocida en `symbols/functions.csv` se
+  traducen a una llamada directa de C (`func_<dirección>(cpu);`). Saltos y
+  llamadas indirectas (`CALLIND`, `BRANCHIND`, o un `CALL` a una dirección
+  no catalogada) van a `dispatch_call()` — el dispatcher por dirección que
+  pide el CLAUDE.md para "Saltos indirectos (bx, mov pc, tablas)"
+  (`src/runtime/dispatch.h`; la implementación real que registra
+  direcciones no resueltas y cae a un intérprete de respaldo queda para
+  cuando haga falta un caso real, no antes).
+- Si aparece una operación de P-code sin traducción todavía, el lifter
+  **falla con un error claro** (`UnsupportedOpcodeError`) en vez de
+  adivinar o generar algo silenciosamente incorrecto — la cobertura crece
+  a medida que se liftean más funciones reales, nunca por anticipado.
+
+**Validado end-to-end:** se lifteó `FUN_08000288` (la rutina tipo memcpy
+que copia palabras de 32 bits, con loop, dos branches condicionales y
+cómputo de flags completo) a `generated/func_08000288.c`, compila, y un
+test funcional (`tests/runtime/test_func_08000288.c`) confirma que
+reproduce el comportamiento real incluyendo el redondeo hacia arriba a
+múltiplo de 4 que tiene el hardware original (fidelidad, no "corrección").
+Los helpers de `pcode_ops.h` tienen sus propios tests unitarios con casos
+borde conocidos (`tests/runtime/test_pcode_ops.c`).
+
+**Alternativas descartadas:**
+- *Reparsear el texto de ensamblador* (como hicimos para investigación en
+  Fase 1 con `ExportDisassembly.java`): sirve para que un humano lea y
+  entienda una función puntual, pero es la fuente equivocada para un
+  traductor automático — ambiguo, requiere re-implementar reglas de
+  codificación ARM/Thumb que Ghidra ya resolvió, y dos ISAs en paralelo.
+- *Calcular flags a mano por instrucción* (una función C "add_with_flags",
+  "sub_with_flags" por cada mnemonico ARM): innecesario, P-code ya expone
+  exactamente qué pasos de cómputo de flags corresponden a cada
+  instrucción real, solo hay que traducir esos pasos.
+
 ## 2026-10-17 — Desensamblado real en vez de pseudocódigo para decodificar tablas de punteros
 
 **Decisión:** se agregaron dos scripts puntuales a

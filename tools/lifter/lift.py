@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Liftea una funcion de la ROM (ARM/Thumb) a C: corre Ghidra headless
+para exportar su p-code (tools/lifter/ghidra_scripts/ExportPcode.java) y
+lo traduce con codegen.py. El archivo .c resultante va a generated/, que
+nunca se commitea (contiene codigo derivado de la ROM, ver CLAUDE.md
+principio 5) -- lo unico que se commitea es el lifter en si.
+
+Uso:
+    python tools/lifter/lift.py --function 08000288
+    python tools/lifter/lift.py --function 08000288 --ghidra-dir C:/ghidra
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from codegen import FunctionLifter, UnsupportedOpcodeError  # noqa: E402
+from pcode_parser import parse_pcode_file  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT_DIR = Path(__file__).resolve().parent / "ghidra_scripts"
+PROJECT_DIR = ROOT / "build" / "ghidra"
+PROJECT_NAME = "sims_bustin_out"
+FUNCTIONS_CSV = ROOT / "symbols" / "functions.csv"
+GENERATED_DIR = ROOT / "generated"
+
+
+def default_ghidra_dir() -> Path:
+    env = os.environ.get("GHIDRA_INSTALL_DIR")
+    if env:
+        return Path(env)
+    if sys.platform.startswith("win"):
+        return Path("C:/ghidra")
+    return Path("/opt/ghidra")
+
+
+def load_known_functions() -> set[int]:
+    with open(FUNCTIONS_CSV, newline="") as f:
+        return {int(row["address"], 16) for row in csv.DictReader(f)}
+
+
+def export_pcode(func_addr_hex: str, ghidra_dir: Path, out_path: Path) -> None:
+    analyzer = ghidra_dir / "support" / ("analyzeHeadless.bat" if sys.platform.startswith("win") else "analyzeHeadless")
+    if not analyzer.exists():
+        raise FileNotFoundError(f"No se encontró {analyzer}")
+
+    cmd = [
+        str(analyzer), str(PROJECT_DIR), PROJECT_NAME,
+        "-process", "baserom.gba", "-noanalysis",
+        "-postScript", "ExportPcode.java", func_addr_hex, str(out_path),
+        "-scriptPath", str(SCRIPT_DIR),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0 or not out_path.exists():
+        print(result.stdout, file=sys.stderr)
+        print(result.stderr, file=sys.stderr)
+        raise RuntimeError(f"Ghidra no pudo exportar el p-code de {func_addr_hex}")
+
+
+def lift_function(func_addr_hex: str, ghidra_dir: Path) -> Path:
+    func_addr = int(func_addr_hex, 16)
+    known_funcs = load_known_functions()
+    if func_addr not in known_funcs:
+        raise ValueError(f"0x{func_addr_hex} no está en {FUNCTIONS_CSV}")
+
+    with tempfile.TemporaryDirectory(prefix="lift_") as tmpdir:
+        pcode_path = Path(tmpdir) / "pcode.txt"
+        export_pcode(func_addr_hex, ghidra_dir, pcode_path)
+        instructions = parse_pcode_file(str(pcode_path))
+
+    lifter = FunctionLifter(func_addr, instructions, known_funcs)
+    c_source = lifter.generate()
+
+    GENERATED_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = GENERATED_DIR / f"func_{func_addr:08x}.c"
+    out_path.write_text(c_source, encoding="utf-8")
+    return out_path
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--function", required=True, help="Dirección hex de la función a liftear (ej. 08000288)")
+    parser.add_argument("--ghidra-dir", default=None)
+    args = parser.parse_args()
+
+    ghidra_dir = Path(args.ghidra_dir) if args.ghidra_dir else default_ghidra_dir()
+
+    try:
+        out_path = lift_function(args.function, ghidra_dir)
+    except UnsupportedOpcodeError as e:
+        print(f"ERROR: opcode de p-code sin soporte: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:  # noqa: BLE001
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+    print(f"Función 0x{args.function} lifteada a {out_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

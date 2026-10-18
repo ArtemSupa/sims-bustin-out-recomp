@@ -2,13 +2,83 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
-## Fase actual: Fase 1/Fase 2 en paralelo (ninguna cerrada)
+## Fase actual: Fase 3 — Lifter (arrancando)
 
-Las trazas de la Fase 2 (BizHawk) se están usando activamente para ampliar
-el análisis estático de la Fase 1 (capturas de memoria real → Ghidra) —
-ver "Código copiado a IWRAM" en `docs/HARDWARE.md`. Es el flujo de trabajo
-que el propio CLAUDE.md anticipa ("las trazas también sirven para
-descubrir funciones que el análisis estático no encontró").
+**Fase 1 cerrada (2026-10-17).** Criterio de salida cumplido: lista de
+funciones con modo y límites revisada (`symbols/functions.csv`, 389
+funciones — validadas estadísticamente y por lectura manual de
+pseudocódigo/desensamblado real de una muestra representativa, incluyendo
+el pipeline completo de audio) y `docs/HARDWARE.md` con los hallazgos.
+Quedan dos ítems no bloqueantes documentados como pendientes permanentes
+(no vuelven a bloquear el avance): identificar la marca exacta del motor
+de sonido (Sappy/M4A vs. custom) y el compilador original. Se pueden
+retomar más adelante si hace falta más señal (ej. más funciones conocidas).
+
+La Fase 2 (BizHawk, trazas golden) queda como infraestructura disponible
+para seguir ampliando la Fase 1 cuando haga falta (ver "Código copiado a
+IWRAM" en `docs/HARDWARE.md` — ese flujo combinado sigue siendo válido y
+reutilizable, no es exclusivo de una fase).
+
+### Hecho (Fase 3 — arranque)
+
+- **Arquitectura del lifter definida y validada end-to-end.** Traduce
+  desde el **P-code de Ghidra** (no texto de ensamblador) — uniforme entre
+  ARM/Thumb, y los flags de CPSR ya vienen resueltos instrucción por
+  instrucción como pseudo-registros separados (`CY`/`ZR`/`NG`/`OV`), así
+  que no hace falta reimplementar la semántica de cada instrucción ARM a
+  mano. Detalle completo y alternativas descartadas en `docs/DECISIONS.md`.
+- `src/runtime/cpu.h`: struct `CpuState`, un campo por cada registro base
+  del lenguaje ARM de Ghidra (r0-r12, sp/lr/pc, flags, pseudo-registros de
+  SLEIGH).
+- `src/runtime/bus.h`, `src/runtime/dispatch.h`: contratos del bus de
+  memoria y del dispatcher de saltos indirectos (implementaciones reales
+  pendientes para Fase 4; por ahora solo declaraciones + dobles de prueba
+  en `tests/runtime/`).
+- `src/runtime/pcode_ops.h`: helpers de acarreo/overflow
+  (`pcode_carry32`, `pcode_scarry32`, `pcode_sborrow32`), con tests
+  unitarios de casos borde (`tests/runtime/test_pcode_ops.c`, pasa).
+- `tools/lifter/ghidra_scripts/ExportPcode.java`: exporta el P-code de una
+  función a un formato de texto simple. `tools/lifter/pcode_parser.py` +
+  `tools/lifter/codegen.py`: lo parsean y traducen a C. `tools/lifter/
+  lift.py`: orquesta todo (corre Ghidra headless, genera el `.c` en
+  `generated/`, que nunca se commitea).
+- **Primera función lifteada y probada de punta a punta:** `FUN_08000288`
+  (la rutina tipo memcpy que copia palabras de 32 bits — loop, dos
+  branches condicionales, cómputo de flags completo). Compila, y
+  `tests/runtime/test_func_08000288.c` confirma que reproduce el
+  comportamiento real del hardware, incluyendo el redondeo hacia arriba a
+  múltiplo de 4 (fidelidad, no "corrección" — ver CLAUDE.md principio 2).
+- Cobertura de opcodes de P-code soportados hasta ahora: `COPY`,
+  `INT_ADD`, `INT_SUB`, `INT_AND`, `INT_OR`, `INT_XOR`, `INT_NEGATE`,
+  `INT_2COMP`, `INT_LEFT`, `INT_RIGHT`, `INT_SRIGHT`, `INT_ZEXT`,
+  `INT_SEXT`, `SUBPIECE`, `INT_EQUAL`, `INT_NOTEQUAL`, `INT_LESS`,
+  `INT_SLESS`, `INT_LESSEQUAL`, `INT_SLESSEQUAL`, `INT_CARRY`,
+  `INT_SCARRY`, `INT_SBORROW`, `BOOL_NEGATE`, `BOOL_AND`, `BOOL_OR`,
+  `BOOL_XOR`, `LOAD`, `STORE`, `CBRANCH`, `BRANCH`, `CALL`, `CALLIND`,
+  `CALLOTHER` (no-op), `RETURN`. Cubre funciones con loops, condicionales
+  y aritmética de 32 bits; **no probado todavía**: `BRANCHIND` (tablas de
+  salto), `LDM`/`STM` con múltiples registros simultáneos (el p-code real
+  los descompone en varias ops con el pseudo-registro `mult_addr`, que ya
+  anda, pero no se probó un caso con más de un registro a la vez), modo
+  Thumb (solo se lifteó una función ARM hasta ahora), tamaños de 8/16 bits
+  en `INT_CARRY`/`INT_SCARRY`/`INT_SBORROW` (el código explícitamente
+  rechaza esos casos por ahora en vez de asumir que la fórmula de 32 bits
+  aplica igual).
+
+### Siguiente paso (al retomar)
+
+1. Liftear una función en modo Thumb para confirmar que el P-code es
+   realmente uniforme entre ISAs como se espera (ninguna función Thumb
+   probada todavía).
+2. Liftear una función con `LDM`/`STM` multi-registro real (ej. el
+   arranque `FUN_080000c0`) para asegurar que `mult_addr` se maneja bien
+   en ese caso.
+3. Implementar el dispatcher real (`dispatch_call`, `src/runtime/
+   dispatch.c`) — hoy es solo un contrato (`.h`) con un doble de prueba
+   que aborta si se llega a usar.
+4. Automatizar el lift de TODAS las funciones de `symbols/functions.csv`
+   de una (hoy `lift.py` liftea una función a la vez, a propósito, para ir
+   agregando cobertura de opcodes de forma controlada).
 
 ### Hecho
 
