@@ -2,6 +2,79 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-17 — Metodología de análisis estático con Ghidra (Fase 1)
+
+**Decisión:** para generar `symbols/functions.csv`, se desactivan los
+analizadores de Ghidra que buscan inicios de función por patrón de bytes en
+todo el binario (`Function Start Search` y variantes, `Create Address
+Tables`, `Non-Returning Functions - Discovered`), y en su lugar se siembra
+manualmente el entry point real de la ROM (`0x08000000`, modo ARM) para que
+el resto del código se descubra por descenso recursivo real (seguimiento de
+`B`/`BL`/`BX` y referencias de constantes que los demás analizadores por
+defecto de Ghidra sí resuelven correctamente).
+
+**Motivo:** la primera corrida con la configuración por defecto de Ghidra
+(todos los analizadores activados) generó 171.841 "funciones", de las
+cuales el 80% de las reportadas en modo Thumb tenían un tamaño de cuerpo
+impar — imposible, porque cada instrucción Thumb mide exactamente 2 bytes.
+Esto prueba que esos analizadores interpretaron gráficos, audio, texto y
+datos de nivel (que son la mayoría de los bytes de una ROM de 16MB) como si
+fueran código, por buscar patrones de prólogo byte a byte en memoria sin
+distinguir código real de datos. Además, el `BinaryLoader` (import de
+binario crudo) no marca ningún punto de entrada por sí solo — a diferencia
+de un loader de ELF/PE — así que sin sembrar el entry point manualmente el
+auto-análisis no tenía ninguna semilla desde la cual arrancar y no
+encontraba ninguna función.
+
+Con esta configuración (analizadores agresivos desactivados + entry point
+sembrado), el resultado fue 247 funciones (7 ARM + 240 Thumb), con 0% de
+tamaños Thumb imposibles. Es mucho menos que las funciones reales del
+juego, pero es una base confiable: cada entrada representa código
+realmente alcanzable por flujo de control resuelto estáticamente, no una
+coincidencia de bytes.
+
+**Alternativas descartadas:**
+- *Dejar los analizadores agresivos activados y filtrar el CSV después*
+  (ej. descartar funciones de tamaño impar o muy chicas): tapa el síntoma
+  sin corregir la causa — seguirían quedando miles de "funciones" de
+  tamaño par que también son datos mal interpretados, solo que no se
+  pueden detectar con un chequeo tan simple. Violaría el principio de
+  "nunca hacer trampa para que algo pase" del CLAUDE.md.
+- *Usar un loader/extensión de GBA de terceros para Ghidra* (ej.
+  Ghidra-GBA): depende de mantener una extensión externa instalada en cada
+  máquina; el mapeo de memoria y la semilla de entry point son triviales de
+  reproducir con un script propio en `tools/analysis/ghidra_scripts/`, sin
+  esa dependencia.
+
+**Pendiente (no es una regresión, es inherente al método):** el descenso
+recursivo desde un solo entry point no encuentra funciones alcanzadas solo
+por punteros a función en RAM/tablas de datos. Se completa en la Fase 2 con
+trazas de ejecución reales (ver CLAUDE.md, Fase 2 y Fase 3 sobre "saltos
+indirectos").
+
+## 2026-10-17 — Scripts de Ghidra en Java, no Python
+
+**Decisión:** los pre/post-scripts de `tools/analysis/ghidra_scripts/` que
+corren DENTRO de Ghidra headless (`SetupGbaMemoryMap`,
+`DisableAggressiveFunctionSearch`, `SeedEntryPoint`, `ExportFunctionsCsv`)
+están escritos en Java, no en Python como el resto de `tools/analysis/`.
+
+**Motivo:** Ghidra 12.1.4 ya no trae Jython embebido (lo reemplazó por
+PyGhidra, que requiere un entorno CPython3 + puente `jep` configurado por
+separado, no disponible por defecto en `analyzeHeadless`). Un primer
+intento de escribir estos scripts en Python fallo en tiempo de ejecucion
+con `Ghidra was not started with PyGhidra. Python is not available`. Los
+scripts Java siempre funcionan porque Ghidra los compila sobre la marcha
+con el JDK del sistema (se requiere un JDK completo con `javac`, no solo un
+JRE).
+
+**Alternativas descartadas:**
+- *Configurar PyGhidra* (instalar el paquete `pyghidra` + `jep` compatible
+  con esta build exacta de Ghidra): mas superficie de configuracion y de
+  mantenimiento para un puñado de scripts chicos; Java sin dependencias
+  extra es mas simple y mas portable entre maquinas.
+- *Volver a Jython*: no es una opcion, Ghidra 12.x no lo incluye.
+
 ## 2026-10-17 — Toolchain de compilación en Windows
 
 **Decisión:** GCC vía MinGW-w64 (MSYS2, entorno UCRT64), con CMake + Ninja como
