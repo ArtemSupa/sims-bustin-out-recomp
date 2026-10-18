@@ -295,6 +295,17 @@ reutilizable, no es exclusivo de una fase).
     `0x80<<19`, no leída del literal pool) y llama a `FUN_0800d600`
     (36 bytes, sin investigar — se stubea) con `r0=0`.
   - 25/25 tests pasan en total.
+- **Dos funciones más de las 29 de `main` (26ª y 27ª): `FUN_0801bafc`,
+  `FUN_080458b8`.**
+  - `FUN_0801bafc`: trampolín puro de 22 bytes, 4 llamadas en secuencia
+    fija sin argumentos — se stubearon las 4 dependencias para
+    confirmar el orden.
+  - `FUN_080458b8`: bucle que llama a `FUN_080458d0` (sin investigar,
+    se stubea) con un índice que va de 0 a 3 — **4 vueltas, no 3**: la
+    condición del p-code es "unsigned menor-o-igual" (`LS` de ARM), no
+    "menor que", así que el límite `3` se incluye. Se verificó leyendo
+    el p-code exacto en vez de asumir la cuenta más obvia.
+  - 27/27 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 
