@@ -359,8 +359,61 @@ pasara; se derivó leyendo el p-code generado. Detalle completo en
 **No investigado todavía:** el propósito real de los 29 subsistemas
 llamados en la inicialización (ninguno se nombró ni se probó
 individualmente — el test de `main` los stubea a todos, ver
-`tests/runtime/main_subsystem_stubs.c`), ni el contenido real de
-`FUN_08027cac`.
+`tests/runtime/main_subsystem_stubs.c`).
+
+## `FUN_08027cac` — confirma un bloque único de estado global en IWRAM
+
+**Confirmado con test funcional (`tests/runtime/test_func_08027cac.c`).**
+Es la función que `main` llama condicionalmente dentro de su bucle de
+catch-up (arriba). Todas las direcciones que toca caen en el mismo rango
+de IWRAM que ya conocíamos por otros caminos — confirma que
+`0x03004280`, `0x03004290` (tabla de IRQ), `0x0300430c` (tope de
+catch-up), `0x03004310` (flag que `main` deja en 0) **no son direcciones
+sueltas, son todas parte de un único bloque/struct de estado global**
+que arranca en `0x03004280`:
+
+| Offset vs `0x03004280` | Dirección    | Qué hace |
+|---|---|---|
+| `+0x00` | `0x03004280` | puntero al struct de estado usado por el bucle de `main` (campos `+0x1C` target, `+0x20` current, `+0x30` otro contador) |
+| `+0x10` | `0x03004290` | tabla de sub-handlers de IRQ (ver arriba) |
+| `+0x8C` | `0x0300430c` | tope de catch-up del bucle de `main` |
+| `+0x90` | `0x03004310` | flag de bits — `main` lo deja en `0`; `FUN_08027cac` le hace `OR 0x10`, después `AND 0xFFFFF7FF`, después `AND (0-0x11)` |
+| `+0xC4` | `0x03004344` | contador independiente, +1 cada vez que corre `FUN_08027cac` |
+| `+0xD0` | `0x03004350` | buffer de 24 bytes (origen de una rotación) |
+| `+0xF0` | `0x03004370` | buffer de 24 bytes (destino de la rotación) |
+| `+0x110` | `0x03004390` | buffer de 24 bytes + su primer word también es flag de bits |
+
+**`FUN_08027cac` hace, condicionalmente (según el valor de retorno de
+`FUN_08027e20`, sin confirmar qué representa):**
+1. Incrementa `0x03004344` en 1.
+2. Si la condición es verdadera: tres operaciones encadenadas sobre el
+   flag `0x03004310` (ver tabla), llama a `FUN_08027ea4`, enmascara el
+   primer word de `0x03004390` con `AND (0-0x81)`, llama a `FUN_08027e44`,
+   y **rota 24 bytes**: copia `0x03004350→0x03004370`, después copia
+   `0x03004390→0x03004350` (en ese orden — así no se pierde nada: el
+   destino ya recibió la copia antes de que el origen se sobreescriba).
+3. Siempre: incrementa el campo `+0x30` del struct apuntado por
+   `0x03004280`, y llama a 7 subsistemas más sin nombrar (`FUN_0801f168`,
+   `FUN_08027e7c`, `FUN_08001168`, `FUN_0800d17c`, `FUN_080489c4`,
+   `FUN_080117d4`, `FUN_0802d054`).
+
+**Gotcha importante de lectura de p-code, encontrado escribiendo este
+test (primero falló, causa raíz investigada antes de "corregir"):**
+varios de estos enmascaramientos vienen de un `neg`/`rsb` real en el
+ensamblador original (negación aritmética de dos complementos: `0 - X`),
+**no** de un `bic`/`AND NOT X` bitwise. Son operaciones DISTINTAS para
+valores con más de un bit puesto: `0 - 0x11 = 0xFFFFFFEF` limpia *solo*
+el bit `0x10` (bit0 de `0xFFFFFFEF` sigue en `1`), mientras que
+`~0x11 = 0xFFFFFFEE` limpiaría *ambos* bits `0x10` y `0x01`. Mismo caso
+con `0 - 0x81` (limpia solo `0x80`, no `0x80` y `0x01`). **Regla práctica
+para seguir leyendo p-code de este tipo:** un literal chico (`0x11`,
+`0x81`, etc.) seguido de `INT_SUB` con `0` como primer operando y
+`INT_AND` después, casi siempre es este patrón — no asumir bitwise NOT
+sin verificar el orden de los operandos de la resta.
+
+**No investigado todavía:** qué representa el valor de retorno de
+`FUN_08027e20` (la condición), ni los 7+1 subsistemas que llama
+`FUN_08027cac` sin nombrar.
 
 ## Pendiente para Fase 1
 

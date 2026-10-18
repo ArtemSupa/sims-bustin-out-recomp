@@ -133,3 +133,7 @@ add_lifted_function_test(test_func_080000ec tests/runtime/test_func_080000ec.c
 add_lifted_function_test(test_func_08025c0c tests/runtime/test_func_08025c0c.c
     FUNCS 08025c0c
     EXTRA_SOURCES tests/runtime/main_subsystem_stubs.c)
+
+add_lifted_function_test(test_func_08027cac tests/runtime/test_func_08027cac.c
+    FUNCS 08027cac
+    EXTRA_SOURCES tests/runtime/frame_update_subsystem_stubs.c)

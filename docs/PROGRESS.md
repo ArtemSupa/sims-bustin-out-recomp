@@ -185,6 +185,23 @@ reutilizable, no es exclusivo de una fase).
   genuino en este build (no toca memoria ni I/O). Detalle completo,
   incluidas las alternativas descartadas, en `docs/DECISIONS.md` y
   `docs/HARDWARE.md`.
+- **Décima función con test funcional real: `FUN_08027cac`** (la función
+  que `main` llama condicionalmente dentro de su bucle de catch-up).
+  Confirma que `0x03004280`, `0x03004290` (tabla de IRQ), `0x0300430c` y
+  `0x03004310` **no son direcciones sueltas: son todas parte de un único
+  bloque de estado global en IWRAM** que arranca en `0x03004280` (tabla
+  completa de offsets en `docs/HARDWARE.md`). Mismo patrón de stubs para
+  llamadas directas que `main` (`tests/runtime/
+  frame_update_subsystem_stubs.c`, reusando la técnica `EXTRA_SOURCES`).
+  **Bug real de TEST encontrado y corregido** (no de codegen): el p-code
+  usa `0 - X` (negación aritmética de dos complementos) para varias
+  máscaras de bits, que da un resultado DISTINTO de `~X` (NOT bitwise)
+  para literales con más de un bit puesto (`0x11`, `0x81`) — se confundió
+  esto al derivar el valor esperado a mano; el test falló, se investigó
+  la causa raíz con prints temporales en el `.c` generado (nunca se
+  commitea, se revirtieron después) antes de corregir la aserción.
+  Detalle completo, incluida la regla práctica para no repetir el error
+  leyendo p-code futuro, en `docs/HARDWARE.md`.
 
 ### Siguiente paso (al retomar)
 
@@ -195,23 +212,23 @@ reutilizable, no es exclusivo de una fase).
    IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
    cada test que lo necesita lo hace a mano.
 3. Seguir escribiendo tests funcionales reales para más de las 384
-   funciones que ya compilan — con el arranque completo y `main` ya
-   verificados, el siguiente tramo natural es cualquiera de los 31
-   subsistemas que `main` llama (sin nombrar ni probar todavía, ver
-   `docs/HARDWARE.md`) o las funciones del menú principal.
+   funciones que ya compilan — con el arranque completo, `main` y
+   `FUN_08027cac` ya verificados, el siguiente tramo natural es
+   cualquiera de los subsistemas que todavía llaman sin nombrar (los 29
+   de `main` + los 7+1 de `FUN_08027cac` — ver `docs/HARDWARE.md`) o las
+   funciones del menú principal.
 4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
-5. Investigar cómo se termina de poblar la tabla de sub-handlers de
-   interrupción en `0x03004290` — queda fuera del rango cubierto por la
-   copia ROM→IWRAM de `FUN_080000ec` (ver nota en `docs/HARDWARE.md`), así
-   que hay al menos un mecanismo más de inicialización de IWRAM sin
-   rastrear todavía. Relacionado: `0x03004280` (el puntero de estado que
-   usa el bucle de `main`, a 16 bytes de distancia) tampoco tiene
-   mecanismo de inicialización rastreado aún.
-6. Identificar qué hacen realmente los 31 subsistemas que llama `main`
-   (sin nombrar todavía, solo direcciones) y, en particular, el contenido
-   de `FUN_08027cac` (probable espera de VBlank/sincronización).
+5. Investigar qué inicializa el PUNTERO que vive en `0x03004280` (el
+   struct de estado global en IWRAM que empieza ahí — ver la tabla de
+   offsets confirmados en `docs/HARDWARE.md` — ya sabemos QUÉ hay en el
+   bloque, pero no cuál de los 29 subsistemas de `main` escribe ese
+   puntero por primera vez, ni cómo se arma el contenido inicial de la
+   tabla de IRQ en `+0x10` ni de los buffers de 24 bytes en `+0xD0/+0xF0/+0x110`).
+6. Identificar qué representa el valor de retorno de `FUN_08027e20` (la
+   condición que decide si `FUN_08027cac` hace su trabajo "pesado" cada
+   vuelta) y los 7+1 subsistemas que llama sin nombrar.
 
 ### Hecho
 

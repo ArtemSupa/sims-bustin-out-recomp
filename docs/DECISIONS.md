@@ -2,6 +2,48 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-18 — Leyendo p-code: `0 - X` (negación aritmética) no es `~X` (NOT bitwise)
+
+**No es una decisión de arquitectura, es una lección de lectura de
+p-code que vale la pena registrar porque causó un test funcional
+genuinamente incorrecto** (`tests/runtime/test_func_08027cac.c`, primera
+versión) — el lifter/codegen estaban bien, el error fue al derivar a
+mano el valor esperado.
+
+**El problema:** el ensamblador ARM/Thumb original usa instrucciones
+tipo `rsb`/`neg` (resta inversa: `r1 = 0 - r1`) para después hacer un
+`AND` y lograr el efecto de "limpiar ciertos bits" — el p-code lo
+traduce literalmente como `INT_SUB` con `0` de primer operando, seguido
+de `INT_AND`. Es tentador leer "limpia los bits de `0x11`" y asumir que
+el mask final es `~0x11` (NOT bitwise), pero **no es lo mismo**:
+
+- `~0x11` = `0xFFFFFFEE` → limpia los bits `0x10` Y `0x01`.
+- `0 - 0x11` = `0xFFFFFFEF` → limpia **solo** el bit `0x10` (el bit `0x01`
+  de `0xFFFFFFEF` sigue en `1`, porque la negación de dos complementos
+  de un valor con el bit 0 puesto siempre termina en `1` en el bit 0).
+
+Para literales con un solo bit puesto (ej. `0x10`, `0x800`) da exactamente
+el mismo resultado que el NOT bitwise — por eso el error no se notó en
+`FUN_08025c0c` (main), donde las máscaras (`0xFFFFF7FF`, etc.) ya venían
+como constantes directas del literal pool, no como `0 - X`. Se notó
+recién en `FUN_08027cac`, que sí usa el patrón `0 - 0x11` y `0 - 0x81`
+(dos bits puestos cada uno: `0x11`=0x10+0x01, `0x81`=0x80+0x01).
+
+**Cómo se encontró:** el test falló con un valor obtenido distinto del
+esperado. Antes de "corregir" nada, se agregaron `printf` temporales
+dentro de `generated/func_08027cac.c` (nunca se commitea, se revirtieron
+después de confirmar la causa) para ver el valor intermedio justo
+después de cada escritura a memoria — confirmó que el código generado
+hacía exactamente lo que el p-code decía, y que el error estaba en mi
+cálculo manual del valor esperado.
+
+**Regla práctica para seguir leyendo p-code de este proyecto:** un
+literal chico seguido de `INT_SUB` con `0` como primer operando y
+`INT_AND` después casi siempre es este patrón de "limpiar bits vía
+negación aritmética", no un `AND NOT` bitwise directo — si el literal
+tiene más de un bit puesto, hay que calcular `0 - X` explícitamente, no
+asumir `~X`.
+
 ## 2026-10-18 — Probar una función que nunca retorna: stubs de llamadas directas + salida de arnés con setjmp/longjmp
 
 **Decisión:** para probar `FUN_08025c0c` (la dirección real de `main`,
