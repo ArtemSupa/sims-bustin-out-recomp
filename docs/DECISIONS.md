@@ -2,6 +2,64 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-10-17 — Harness de verificación de la Fase 2: BizHawk + Lua, no mGBA headless
+
+**Decisión:** el harness de trazas golden (`tools/trace/`) usa **BizHawk**
+(frontend .NET, `EmuHawk.exe --chromeless --lua=...`) con su core de GBA
+(`mgba.dll`, el mismo mGBA que pide el CLAUDE.md) y scripting en Lua, en vez
+de compilar mGBA standalone con bindings de Python o usar su stub de GDB.
+
+**Motivo:** se probaron las tres opciones, en este orden:
+
+1. **mGBA + bindings de Python (`-DBUILD_PYTHON=ON`, compilado con
+   MinGW/GCC):** se instaló el toolchain completo (SWIG, cffi,
+   zlib/libpng/sqlite3 vía MSYS2) y se logró compilar
+   `libmgba.a`, pero el generador de bindings (`_builder.py`, usa `cffi` +
+   `pycparser`) no pudo parsear los headers públicos de mGBA preprocesados
+   con GCC/MinGW: `__builtin_va_list`, `__attribute__`, `__extension__` y
+   construcciones similares de GCC no son C estándar y `pycparser` (un
+   parser C deliberadamente simplificado) no las entiende. Se fueron
+   parchando una por una (líneas sin problema) hasta que apareció un caso
+   genuinamente irresoluble con un filtro de líneas: una declaración que
+   cierra un bloque anterior Y tiene un atributo al final
+   (`} __attribute__((...)) Tipo;`) no se puede distinguir de forma
+   confiable de una función con cuerpo sin reimplementar un tokenizador C
+   real. Es un problema de fondo (mGBA probablemente solo compila sus
+   bindings de Python en Linux en su CI, no en MinGW/Windows), no algo que
+   valga la pena seguir parchando.
+2. **Stub de GDB de mGBA (`mGBA.exe -g`, ya funciona sin compilar nada):**
+   descartado antes de implementarlo al identificar dos problemas de fondo:
+   no da acceso al framebuffer *renderizado* (solo a VRAM/paleta/OAM
+   crudos, que son el insumo del renderer, no su salida), y no hay garantía
+   de que escribir el registro `KEYINPUT` por memoria sobreviva al próximo
+   tick del emulador (el core probablemente lo recalcula desde el input
+   real del host cada frame).
+3. **BizHawk + Lua (elegida):** usa mGBA como core igual, no requiere
+   compilar nada (app .NET con binarios ya armados, instalada vía winget),
+   y su API de Lua está diseñada exactamente para este caso de uso
+   (TAS/testing determinista): `joypad.set()` para input por frame,
+   `memory.readbyterange()` para volcar regiones de memoria por dirección
+   real, `client.screenshot()` para el framebuffer *renderizado* real (PNG
+   240x160), y `client.exitCode()` para cerrar limpio al terminar. Corre
+   sin ventana visible con `--chromeless`.
+
+**Diseño del harness:** el script Lua (`record_trace.lua`) solo vuelca
+bytes crudos + PNGs a un directorio de scratch temporal (nunca a
+`tests/golden/`, y nunca se commitea: son datos derivados de la ROM, ver
+principio 5). Un script Python separado (`run_trace.py`) calcula los SHA1
+de cada región y de los píxeles decodificados del PNG (decodificador PNG
+mínimo propio en `png_decode.py`, sin agregar dependencias — no hay Pillow
+instalado y no vale la pena para este caso tan acotado), y escribe la traza
+final como CSV de hashes (chica, segura de commitear) + un `.meta.json`
+con el SHA1 de la ROM usada y los parámetros de grabación, para que
+`tests/compare_trace.py` pueda reproducir exactamente las mismas
+condiciones al verificar.
+
+**Validado:** determinismo confirmado (dos grabaciones de 30 frames
+produjeron CSVs idénticos byte a byte), y `tests/compare_trace.py` detecta
+tanto una coincidencia exacta como una divergencia inyectada a propósito en
+un frame específico, reportando frame y región exactos.
+
 ## 2026-10-17 — Metodología de análisis estático con Ghidra (Fase 1)
 
 **Decisión:** para generar `symbols/functions.csv`, se desactivan los

@@ -2,7 +2,7 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
-## Fase actual: Fase 1 — Análisis (en curso)
+## Fase actual: Fase 2 — Harness de verificación (en curso)
 
 ### Hecho
 
@@ -83,20 +83,57 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
   64 bits con convención de registros no estándar (r8/r9), pero no alcanza
   para distinguir GCC/CodeWarrior/RVCT sin binarios de referencia.
 
+**Fase 1: en pausa, no cerrada.** Queda pendiente ampliar
+`symbols/functions.csv` más allá del descenso recursivo estático (tablas de
+punteros a función, código copiado a IWRAM) y confirmar motor de sonido y
+compilador — ver `docs/HARDWARE.md`. Se pasó a la Fase 2 porque las trazas
+de ejecución son la vía más directa para destrabar ambos.
+
+### Hecho (Fase 2)
+
+- **BizHawk 2.11 instalado** (vía winget, `TASEmulators.BizHawk`) con su
+  core de GBA (`mgba.dll` — el mismo mGBA que pide el CLAUDE.md). Se
+  evaluaron y descartaron dos alternativas antes de elegir esta (mGBA +
+  bindings de Python compilado con MinGW: tope real con `cffi`/`pycparser`
+  no pudiendo parsear headers con extensiones GCC; stub de GDB de mGBA: sin
+  acceso al framebuffer renderizado real y sin garantía de que la
+  inyección de input sobreviva). Detalle completo en `docs/DECISIONS.md`.
+- `tools/trace/record_trace.lua`: corre headless (`EmuHawk.exe
+  --chromeless --lua=...`), avanza N frames con una secuencia de input
+  opcional, vuelca EWRAM/IWRAM/VRAM/PALRAM/OAM crudos + un screenshot PNG
+  real (240x160) por frame a un directorio de scratch temporal (nunca se
+  commitea).
+- `tools/trace/png_decode.py`: decodificador PNG mínimo propio (RGB8 sin
+  interlace, sin dependencias externas) para poder hashear los píxeles
+  reales del framebuffer.
+- `tools/trace/run_trace.py`: orquesta todo — graba, calcula SHA1 por
+  región y por framebuffer, escribe la traza final como CSV de hashes (chico,
+  seguro de commitear) + un `.meta.json` con el SHA1 de la ROM y los
+  parámetros de grabación.
+- `tests/compare_trace.py`: re-graba con los mismos parámetros del
+  `.meta.json` y compara contra una traza golden, reportando el primer
+  frame/región donde diverge — **criterio de salida de la Fase 2 del
+  CLAUDE.md**.
+- **Validado:** determinismo confirmado (dos grabaciones idénticas de 30
+  frames dieron CSVs byte a byte iguales) y `compare_trace.py` probado en
+  ambos caminos: coincidencia exacta y divergencia inyectada a propósito
+  (detecta el frame y la región exactos).
+- **Primera traza golden commiteada: `tests/golden/boot_120.csv`** (120
+  frames de boot, sin input).
+
 ### Siguiente paso (al retomar)
 
-1. Ampliar la cobertura de `symbols/functions.csv` más allá del descenso
-   recursivo estático (identificar tablas de punteros a función, código
-   copiado a IWRAM en runtime) — es el camino para encontrar el driver de
-   sonido y tener más señal para identificar el compilador.
-2. Decidir si se integra la verificación de ROM como paso previo al build
+1. Grabar secuencias de input reales (menú, carga de partida) usando el
+   formato CSV que ya soporta `record_trace.lua` (`frame,Up,Down,...`) para
+   llegar a más estados del juego — esto es lo que probablemente destrabe
+   el motor de sonido y más funciones para la Fase 1.
+2. Volver a la Fase 1 con las nuevas trazas: identificar qué direcciones
+   se ejecutan que `symbols/functions.csv` no tiene (comparar contra el
+   PC real si se agrega traza de PCs ejecutados — todavía no implementado,
+   solo se graban hashes de estado, no el PC por frame).
+3. Decidir si se integra la verificación de ROM como paso previo al build
    (ej. target de CMake que invoque el script) o se deja como paso manual
    documentado — pendiente de discusión con el usuario.
-3. Cuando la lista de funciones esté razonablemente estable: arrancar Fase
-   2 (harness de verificación con mGBA headless y trazas golden), que
-   también sirve para descubrir funciones que el análisis estático no
-   encontró — probablemente la vía más directa para destrabar el motor de
-   sonido.
 
 ## Decisiones relevantes
 
@@ -110,3 +147,5 @@ Ver `docs/DECISIONS.md`:
 - Scripts que corren dentro de Ghidra headless: Java, no Python (Ghidra
   12.x no trae Jython; PyGhidra requiere configuración extra no disponible
   por defecto).
+- Harness de trazas (Fase 2): BizHawk + Lua (core mGBA incluido) en vez de
+  compilar mGBA standalone con bindings de Python o usar su stub de GDB.
