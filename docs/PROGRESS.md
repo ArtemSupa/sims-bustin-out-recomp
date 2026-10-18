@@ -406,6 +406,18 @@ reutilizable, no es exclusivo de una fase).
   - 39/39 tests pasan en total. Con esta, quedan 3 de las 29 funciones
     de `main` sin test: `FUN_08027d54`, `FUN_08030338`, `FUN_08037c0c`
     (más el deferido `FUN_0801f168`).
+- **`FUN_08027d54` (40ª función), una de las 29 de `main`: siembra los
+  tres buffers de 24 bytes del bloque de estado global antes de que
+  `FUN_08027cac` los empiece a rotar.** Toca las MISMAS tres
+  direcciones ya documentadas para `FUN_08027cac` (`0x03004350`,
+  `0x03004390`, `0x03004370`) — limpia el primer word de la fuente y
+  copia los 24 bytes a los OTROS DOS slots, dejándolos con contenido
+  idéntico (explica por qué el rotador de `FUN_08027cac` tiene sentido
+  desde el primer frame). También llama a dos funciones sin investigar
+  (`FUN_08026908`, `FUN_08027dc0` con argumento `0xC` o `3` según un
+  byte de flags) — se probaron ambas ramas. Detalle en
+  `docs/HARDWARE.md`.
+  - 40/40 tests pasan en total.
 
 ### Siguiente paso (al retomar)
 

@@ -521,6 +521,19 @@ sin verificar el orden de los operandos de la resta.
 `FUN_08027e20` (la condición), ni los 7+1 subsistemas que llama
 `FUN_08027cac` sin nombrar.
 
+**`FUN_08027d54` (una de las 29 funciones de `main`, confirmada con
+test funcional): siembra los tres buffers de 24 bytes antes de que
+`FUN_08027cac` los empiece a rotar.** Toca las MISMAS tres direcciones
+(`0x03004350`, `0x03004390`, `0x03004370`) — limpia el primer word de
+`0x03004350`, y copia esos 24 bytes (con el word0 ya en 0) a **los
+otros DOS slots** (`0x03004390` y `0x03004370` terminan con contenido
+IDÉNTICO). Esto explica por qué el "rotador" de `FUN_08027cac` tiene
+sentido desde el primer frame: los tres buffers arrancan sincronizados.
+También llama a `FUN_08026908` (sin investigar) y, según un byte de
+flags en `*(0x03005D90+0xB)`, a `FUN_08027dc0` con argumento `0xC`
+(byte en 0) o `3` (byte distinto de 0) — ninguna de las tres se
+investigó todavía.
+
 ## Identificación de subsistemas por registro de I/O tocado
 
 **Herramienta nueva:** `tools/analysis/scan_io_register_hits.py`. El
