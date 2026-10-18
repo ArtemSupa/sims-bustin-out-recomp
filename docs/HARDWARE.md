@@ -147,6 +147,21 @@ identificación semántica vive en este documento).
 uso) es trivial: `generated/func_0801fab0.c` es literalmente `bx lr`
 (2 bytes, sin cuerpo).
 
+**Confirmado con test funcional real** (`tests/runtime/
+test_func_0801f9f0.c`, `test_func_0801fa60.c`, `test_func_0801fa88.c`,
+`test_func_0801fab0.c`): los tres handlers nuevos comparten exactamente
+las mismas tres direcciones de literal pool que la VCount ya confirmada
+(`0x03004280` puntero de estado, `0x04000202` `REG_IF`, `0x03001da0` IE
+shadow en IWRAM), y cada uno incrementa su propio contador dentro del
+struct de estado compartido: HBlank en `+0x24`, Timer0 en `+0xC`,
+Timer3|Serial en `+0x18` (VCount, ya confirmada, en `+0x28`) — otro
+grupo de offsets de ese mismo bloque de estado global, además de los ya
+documentados en la tabla de `FUN_08027cac` más arriba. HBlank, igual que
+VCount, tiene además su propio flag de "pendiente" (en `+0x4`, VCount en
+`+0x8`) que decide si llama a `FUN_0804ccf0` (el mismo trampolín
+genérico `bx r0` de VCount) — no se prueba esa rama por la misma razón
+que en VCount (destino dependiente de contexto real sin investigar).
+
 Desensamblado de **Timer1** (offset `+0x0C`, `0x03000004`):
 
 ```

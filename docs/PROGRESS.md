@@ -232,6 +232,18 @@ reutilizable, no es exclusivo de una fase).
   Se descartó `FUN_0801f998` como candidato (mismo patrón de registros,
   pero no aparece en la tabla real — queda sin explicación). Detalle
   completo en `docs/HARDWARE.md`.
+- **Tests funcionales reales de los 4 sub-handlers de IRQ recién
+  identificados (11ª a 14ª función con test): `FUN_0801f9f0` (HBlank),
+  `FUN_0801fa60` (Timer0), `FUN_0801fa88` (Timer3|Serial),
+  `FUN_0801fab0` (el genérico de 2 bytes compartido por los tipos sin
+  uso).** Los tres primeros comparten exactamente las mismas tres
+  direcciones de literal pool que la VCount ya confirmada (puntero de
+  estado `0x03004280`, `REG_IF`, IE shadow en IWRAM `0x03001da0`), y cada
+  uno incrementa su propio contador en un offset distinto del mismo
+  struct de estado global (HBlank `+0x24`, Timer0 `+0xC`, Timer3|Serial
+  `+0x18` — más offsets confirmados de ese bloque, sumados a los de
+  `FUN_08027cac`). Los 4 tests pasaron en el primer intento (14/14 en
+  total). Detalle en `docs/HARDWARE.md`.
 
 ### Siguiente paso (al retomar)
 
