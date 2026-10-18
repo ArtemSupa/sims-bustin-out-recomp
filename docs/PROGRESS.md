@@ -582,6 +582,20 @@ reutilizable, no es exclusivo de una fase).
     llama `FUN_08027cac` sin nombrar tienen TODOS test funcional
     real** (los que llaman a dependencias propias sin investigar las
     dejan documentadas y stubeadas, no bloqueantes).
+- **`FUN_0803a41c` (54ª función), investigada por separado de
+  `FUN_0803d6c0`.** Recibe un "índice de acción" 1..13: si es válido,
+  hace tail-dispatch directo (sin restaurar `sp`) a una tabla real de
+  13 punteros a función en ROM (`0x803a454`); si es inválido (`0` o
+  `>13`), copia un struct local de 12 bytes a un buffer fijo
+  (`0x030072f0`) vía `FUN_08027ab4` (memcpy) y hace `OR 0x40` sobre el
+  flag compartido `0x03004310` (bit nuevo, no confirmado antes). Ambas
+  ramas probadas con datos reales de la ROM. **Bug real de TEST
+  encontrado y corregido:** asumí que el `pop` final de la rama de
+  fallback terminaba en otro `dispatch_call` genuino (patrón repetido
+  en la sesión); en realidad el heurístico de "idiom de retorno" SÍ lo
+  reconoció bien esta vez y es un `return;` C directo — se corrigió la
+  aserción tras releer el `.c` generado.
+  - **54/54 tests pasan en total.**
 
 ### Siguiente paso (al retomar)
 

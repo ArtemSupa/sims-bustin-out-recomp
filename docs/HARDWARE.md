@@ -604,6 +604,56 @@ mismo idioma de truncamiento ya documentado para `FUN_08001168`):
   - `REG_SIODATA8` (`0x0400012A`) `= 0xFFFF`.
   No llama a `FUN_0803a41c` en este camino.
 
+### `FUN_0803a41c` — investigada por separado, con sus propios registros de entrada
+
+Era la dependencia de `FUN_0803d6c0` que había quedado sin probar por
+depender de un slot de stack (`sp+4`) que ESE caller específico no
+inicializaba. Investigada aquí de forma aislada, con registros de
+entrada controlados directamente (sin pasar por `FUN_0803d6c0`).
+
+Recibe `r0` como un "índice de acción" de **1 a 13** (1-indexado).
+Incrementa SIEMPRE un contador de byte en `0x03007300` y llena un
+struct LOCAL de 12 bytes en el stack (limpiado primero con
+`FUN_08027a48(ptr, 0, 0xc)` — mismo patrón memset ya visto en
+`FUN_0801adf8`), cuyo primer byte es el índice recibido:
+
+- Si `(índice-1)` cae en `[0,12]` (índice válido 1..13): calcula
+  `tabla[índice-1]` — una tabla real de **13 punteros a función en
+  ROM**, ubicada justo después del propio literal pool en `0x803a454`
+  — y hace **tail-dispatch directo ahí vía `dispatch_call`, SIN
+  restaurar `sp` ni hacer pop de `r4`/`r5` antes de saltar**, a
+  diferencia del camino normal. Esto implica que el handler
+  despachado hereda el stack SIN limpiar, con acceso todavía válido a
+  los argumentos originales `r1`/`r2` guardados en `[sp+0]`/`[sp+4]`
+  — una convención de llamada compartida entre los 13 handlers de esta
+  tabla, **no investigada más a fondo** (se documenta el hallazgo, no
+  se persigue ninguno de los 13 handlers).
+- Si el índice es inválido (`0` o `>13`): entra a la rama de
+  "fallback" — relee el MISMO contador de `0x03007300` (ya
+  incrementado) como segundo byte del struct local, llama a
+  `FUN_08027ab4(0x030072f0, puntero_local, 0xc)` (patrón memcpy, mismo
+  visto en `FUN_08046eb0`) copiando el struct local a un buffer fijo,
+  y hace `OR 0x40` sobre el MISMO flag compartido de `0x03004310` que
+  ya aparece en `FUN_08027cac`/`FUN_0803d6c0` — **un bit nuevo de ese
+  campo, no confirmado antes.** Esta rama SÍ restaura `sp`/`r4`/`r5` y
+  termina en un `return;` C directo (el heurístico de detección del
+  idiom de retorno Thumb-1 SÍ lo reconoció bien aquí).
+
+**Gotcha de sesión (error mío al derivar el test, no bug de código):**
+al leer el p-code por primera vez asumí que el `pop {r4,r5,...}` final
+de la rama de fallback terminaba en OTRO `dispatch_call` genuino (por
+el patrón recurrente de esta sesión de "pop + bx = branchind
+explícito"). El test falló (`dispatch_call` nunca se llamaba) y al
+releer el `.c` generado con cuidado confirmé que esta vez SÍ se
+colapsó en `return;` directo — el heurístico sintáctico de
+"la función guardó `lr` en memoria en algún punto" funcionó
+correctamente en este caso. Se corrigió la aserción del test, no el
+código generado.
+
+La tabla de 13 punteros y los 3 literales de la rama de fallback se
+leyeron con Python directo de `rom/baserom.gba` — ningún valor
+inventado. Probadas ambas ramas con test funcional real.
+
 **`FUN_08027d54` (una de las 29 funciones de `main`, confirmada con
 test funcional): siembra los tres buffers de 24 bytes antes de que
 `FUN_08027cac` los empiece a rotar.** Toca las MISMAS tres direcciones
