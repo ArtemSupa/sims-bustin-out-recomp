@@ -418,23 +418,22 @@ reutilizable, no es exclusivo de una fase).
   byte de flags) — se probaron ambas ramas. Detalle en
   `docs/HARDWARE.md`.
   - 40/40 tests pasan en total.
-- **Cierre del lote de las 29 funciones de `main`: 27 de 29 tienen test
-  real, 2 quedan DEFERIDAS junto con `FUN_0801f168`** (mismo criterio:
-  demasiado grandes/complejas para este lote, sin forzar un test de
-  menor confianza):
-  - `FUN_08037c0c` (74 bytes): 7 dependencias sin investigar, una rama
-    condicional, y un loop de 4 vueltas con un contador que crece en
-    pasos de `0xFF` (secuencia 2, 257, 512, 767 — sin explicación
-    todavía) pasado como argumento a una de las dependencias.
-  - `FUN_08030338` (112 bytes, la más grande de las 29): sin leer
-    todavía en detalle.
-  - **27/29 funciones de `main` con test real.** Las 384 funciones que
-    compilan ya tienen bastante más cobertura real que al empezar esta
-    sesión (10 → 40). Quedan sin nombrar los 7+1 subsistemas que llama
-    `FUN_08027cac`, y los 2+1 (`FUN_08037c0c`, `FUN_08030338`,
-    `FUN_0801f168`) de `main` recién deferidos, como próximos
-    candidatos naturales para una sesión futura dedicada a funciones
-    grandes/complejas.
+- **`FUN_08037c0c` (41ª función), retomada de la lista de deferidas con
+  7 dependencias stubeadas.** Confirmado con ambas ramas:
+  - Llama a `FUN_080278e4(0x7F8)` y guarda el retorno en
+    `*(0x03005D90+0x10)`, después a `FUN_08037f94` — el byte bajo de su
+    retorno decide la rama.
+  - Si es no-cero: salta directo al final.
+  - Si es cero: llama a `FUN_08037f54`, `FUN_08037c74`, y un loop de
+    **4 vueltas** (mismo gotcha "LS" de ARM) llamando a `FUN_0803801c`
+    con `(contador, 5, *(0x03005D90+0x10))` — el contador arranca en 2
+    y SUMA `0xFF` cada vuelta (secuencia 2, 257, 512, 767; se probó tal
+    cual, sin inventar una explicación semántica que no está
+    confirmada).
+  - En ambas ramas: lee `*(0x03005D90+0xA)`, llama a `FUN_08044fc0`
+    (reusa el stub existente) y a `FUN_08037b90`.
+  - 41/41 tests pasan en total. Con esto, solo queda `FUN_08030338`
+    (112 bytes, la más grande de las 29) y `FUN_0801f168` deferidas.
 
 ### Siguiente paso (al retomar)
 
