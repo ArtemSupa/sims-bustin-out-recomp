@@ -65,7 +65,9 @@ def record(rom: Path, num_frames: int, inputs_csv: Path | None, bizhawk_dir: Pat
     config_path = scratch_dir / "trace_config.txt"
     lines = [f"num_frames={num_frames}", f"out_dir={scratch_dir}"]
     if inputs_csv:
-        lines.append(f"inputs={inputs_csv}")
+        # Ruta absoluta: el cwd de EmuHawk al arrancar no es la raiz del
+        # repo, asi que una ruta relativa no se resuelve del lado de Lua.
+        lines.append(f"inputs={inputs_csv.resolve()}")
     config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     env = os.environ.copy()

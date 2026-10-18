@@ -120,17 +120,39 @@ de ejecución son la vía más directa para destrabar ambos.
   (detecta el frame y la región exactos).
 - **Primera traza golden commiteada: `tests/golden/boot_120.csv`** (120
   frames de boot, sin input).
+- **Segunda traza golden: `tests/golden/main_menu_1050.csv`** (1050
+  frames, con input hasta llegar al menú principal — Create-a-Sim /
+  Load-a-Sim / Options / GCN Link). Secuencia de input commiteada en
+  `tools/trace/inputs/to_main_menu.csv`: A en frames 40-42 (confirma
+  "English" en la pantalla de selección de idioma) y Start en frames
+  950-954 (pasa la pantalla de título "Press START"). Determinismo
+  reverificado con `tests/compare_trace.py`.
+- **Dos bugs encontrados y corregidos en el harness al grabar esta traza:**
+  1. `record_trace.lua` llamaba `joypad.set(buttons, 1)` con índice de
+     player — **no tiene ningún efecto** en el core GBA de BizHawk (es de
+     un solo jugador). Confirmado con un diagnóstico leyendo `KEYINPUT`
+     (`0x04000130`) directo de memoria: con índice de player no cambiaba
+     nunca (quedaba en `0x03FF`, nada presionado); sin índice, sí
+     (`0x03FE` al presionar A). Corregido a `joypad.set(buttons)`.
+  2. `run_trace.py` pasaba la ruta de `--inputs` tal cual al script Lua
+     sin resolver a absoluta — si se pasaba una ruta relativa (ej.
+     `tools/trace/inputs/to_main_menu.csv`), Lua no la encontraba porque
+     el directorio de trabajo de EmuHawk al arrancar no es la raíz del
+     repo (`NLua.Exceptions.LuaScriptException: No se pudo abrir el
+     archivo de inputs`). Corregido resolviendo siempre a ruta absoluta
+     antes de escribir el config que lee el script Lua.
 
 ### Siguiente paso (al retomar)
 
-1. Grabar secuencias de input reales (menú, carga de partida) usando el
-   formato CSV que ya soporta `record_trace.lua` (`frame,Up,Down,...`) para
-   llegar a más estados del juego — esto es lo que probablemente destrabe
-   el motor de sonido y más funciones para la Fase 1.
-2. Volver a la Fase 1 con las nuevas trazas: identificar qué direcciones
-   se ejecutan que `symbols/functions.csv` no tiene (comparar contra el
-   PC real si se agrega traza de PCs ejecutados — todavía no implementado,
-   solo se graban hashes de estado, no el PC por frame).
+1. Volver a la Fase 1 con esta nueva traza: identificar qué direcciones se
+   ejecutan en el camino al menú principal que `symbols/functions.csv` no
+   tiene (especialmente el driver de sonido — el menú debería tener
+   música/efectos). Hoy el harness no graba traza de PCs ejecutados, solo
+   hashes de estado por frame; si hace falta esa granularidad para
+   encontrar funciones nuevas, es la ampliación natural de
+   `record_trace.lua`.
+2. Seguir grabando secuencias más profundas (Create-a-Sim, Load-a-Sim) si
+   hace falta más cobertura.
 3. Decidir si se integra la verificación de ROM como paso previo al build
    (ej. target de CMake que invoque el script) o se deja como paso manual
    documentado — pendiente de discusión con el usuario.

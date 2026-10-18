@@ -93,7 +93,10 @@ end
 
 for frame = 0, num_frames - 1 do
     if inputs[frame] then
-        joypad.set(inputs[frame], 1)
+        -- Sin indice de player: el core de GBA es de un solo jugador y
+        -- joypad.set(buttons, 1) no tiene efecto (KEYINPUT no cambia);
+        -- confirmado con un diagnostico contra el registro real.
+        joypad.set(inputs[frame])
     end
 
     emu.frameadvance()
