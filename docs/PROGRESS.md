@@ -509,6 +509,35 @@ reutilizable, no es exclusivo de una fase).
   documentado en `docs/HARDWARE.md`.
   - **48/48 tests pasan en total. Solo queda `FUN_0800d17c` (558 bytes)
     como única función grande deferida en toda la Fase 3.**
+- **`FUN_0800d17c` (49ª función): la función más grande de toda la
+  Fase 3 (558 bytes, ~1670 líneas de C generado), CONFIRMADA con test
+  funcional parcial — cierra la última función deferida.** Recorre un
+  array de **4 entradas de 108 bytes** (base real en ROM
+  `0x03002EF8`), coherente con hasta 4 "sims" activos a la vez. Cada
+  entrada tiene un campo `flags` que decide si está activa y qué
+  sub-rama ejecuta.
+  - **Probado completo:** el camino de entrada inactiva (3 de 4
+    entradas) y un mecanismo real de "tween" — interpola la posición
+    actual hacia un objetivo en N frames, usando una dependencia sin
+    investigar (`FUN_0804cd2c`) para calcular el paso por eje, y copia
+    el resultado a un segundo par de campos (probablemente la posición
+    "visible" vs. la "lógica").
+  - **Bug real de polaridad encontrado y corregido:** un bit de
+    `flags` que se fija al final del tween resultó DISPARAR (no
+    saltar) una llamada a otra dependencia sin investigar
+    (`FUN_0800d4f0`) — la primera versión del test asumió lo
+    contrario, falló, y se corrigió la aserción tras releer el p-code.
+  - **NO probadas:** 3 sub-ramas considerablemente más grandes (bits
+    1/2/3 de `flags`) con aritmética de clamping/trigonometría sobre
+    tablas de 16 bits con signo y 4 dependencias más, documentadas en
+    `docs/HARDWARE.md` con el detalle que se pudo extraer de una
+    lectura completa (pero no verificación línea por línea).
+  - **49/49 tests pasan en total. Con esto, NO quedan funciones
+    grandes deferidas en toda la Fase 3** — todo lo que se investigó
+    tiene test funcional real, y lo que no se probó por completo
+    (sub-ramas de `FUN_0800d17c`, camino multi-pad de `FUN_0801f168`,
+    los 7+1 subsistemas restantes de menor prioridad) está
+    explícitamente documentado como tal.
 
 ### Siguiente paso (al retomar)
 

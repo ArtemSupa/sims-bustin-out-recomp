@@ -543,9 +543,9 @@ dependencias más grandes, todavía sin investigar) y, más importante:
   2 bits bajos de un byte en offset `+1` de cada entrada y fijándolos a
   `2`.
 
-Quedan sin probar `FUN_0800d17c` (558 bytes, demasiado grande para este
-lote — candidata a su propia sesión, como `FUN_0801f168`), más
-`FUN_0801f168` misma.
+`FUN_0800d17c` (558 bytes, la más grande de toda la Fase 3) y
+`FUN_0801f168` (lectura de pad) quedaron CONFIRMADAS con test funcional
+en una sesión posterior — ver sus secciones dedicadas más abajo.
 
 **`FUN_08027d54` (una de las 29 funciones de `main`, confirmada con
 test funcional): siembra los tres buffers de 24 bytes antes de que
@@ -659,6 +659,63 @@ instrucción por instrucción:
 `0x03004111`/`0x03004110` para activarlo, ni el significado real de
 que los slots A y C puedan divergir (¿doble-buffer de un frame?
 ¿historial para distintos tipos de detección de "doble click"?).
+
+## `FUN_0800d17c` — la función más grande de Fase 3: update de hasta 4 "sims"
+
+**CONFIRMADO con test funcional parcial** (`tests/runtime/
+test_func_0800d17c.c`), 558 bytes (~1670 líneas de C generado, la
+función más grande de toda la Fase 3). Es uno de los 7+1 subsistemas
+sin nombrar que llama `FUN_08027cac` cada frame.
+
+**Estructura general:** recorre un array de **4 entradas de 108 bytes
+(`0x6C`) cada una**, base real en ROM `0x03002EF8` — mismo gotcha "LS"
+de ARM visto repetidamente en esta sesión (el límite de comparación es
+`3`, pero el loop procesa índices `0..3`, 4 vueltas). El tamaño del
+array (4) sugiere que cada entrada representa un "sim"/personaje
+activo — coherente con el nombre del juego.
+
+Cada entrada tiene un campo `flags` en `+0x18`:
+- Si `flags & 0xF == 0`: la entrada está inactiva (vacía), se salta
+  entera sin tocar ningún otro campo. **Confirmado con test** para 3 de
+  las 4 entradas.
+- Si `flags & 0xF != 0`: la entrada está activa, y según otros bits de
+  `flags` (al menos bit0=`0x1`, bit1=`0x2`, bit2=`0x4`, bit3=`0x8`)
+  entra a distintas sub-ramas.
+
+**Sub-rama con bit0 puesto, CONFIRMADA con test completo: un mecanismo
+de "tween" (interpolación hacia un objetivo en N frames).** Campos de
+la entrada: posición actual X/Y en `+0x24`/`+0x28`, objetivo X/Y en
+`+0x34`/`+0x38`, contador de frames restantes (16 bits) en `+0x3c`.
+Por cada eje: `delta = objetivo - actual`; llama a `FUN_0804cd2c(delta,
+contador)` (sin investigar, se stubea) que devuelve un "paso"; suma el
+paso a la posición actual; decrementa el contador en 1. Después copia
+la posición actual recién actualizada a `+0x1c`/`+0x20` (probablemente
+la posición "visible"/renderizada, separada de la posición "lógica" en
+`+0x24`/`+0x28` — permitiría que el renderizado interpole
+suavemente), y fija el bit `0x40` de `flags`.
+
+**Hallazgo real de polaridad, encontrado y corregido durante el test:**
+ese mismo bit `0x40` recién fijado es lo que **DISPARA** (no lo que
+salta) una llamada inmediata a `FUN_0800d4f0(índice)` (sin investigar,
+se stubea) — la primera versión del test asumió la polaridad inversa
+(que bit `0x40` set significaba "ya hecho, saltar"), falló, y se
+corrigió la aserción después de releer el p-code con cuidado. El
+código generado estaba bien desde el principio.
+
+**NO probadas (confirmadas como NO alcanzadas por el camino de test,
+pero NO verificadas línea por línea):** las sub-ramas de bit1/bit2/bit3
+de `flags`, que activan bloques considerablemente más grandes
+(cientos de líneas cada uno) con aritmética de clamping sobre tablas
+de 16 bits con signo y 4 dependencias más: `FUN_080272a8`,
+`FUN_080272bc`, `FUN_080272d0` (llamadas repetidamente, con la forma de
+helpers trigonométricos/de interpolación — posiblemente
+seno/coseno/atan2 de punto fijo) y `FUN_080273a0`. También sin
+investigar: `FUN_0800d4f0` (la que SÍ se confirma que se llama, pero
+cuyo cuerpo no se investigó) y el propósito real del campo que
+funciona como índice hacia una tabla combinada con máscaras `0xF0`/
+`0x7`/shifts (líneas ~1260-1400 del `.c` generado) — tiene toda la
+forma de un cálculo de índice de sprite/tile combinando múltiples
+componentes de animación.
 
 ## Pendiente para Fase 1
 
