@@ -264,3 +264,10 @@ add_lifted_function_test(test_func_080489c4 tests/runtime/test_func_080489c4.c
 add_lifted_function_test(test_func_08001168 tests/runtime/test_func_08001168.c
     FUNCS 08001168
     EXTRA_SOURCES tests/runtime/stub_func_08000618.c)
+
+add_lifted_function_test(test_func_08027e7c tests/runtime/test_func_08027e7c.c
+    FUNCS 08027e7c
+    EXTRA_SOURCES tests/runtime/stub_func_0804ccf0_record.c)
+
+add_lifted_function_test(test_func_0802d054 tests/runtime/test_func_0802d054.c
+    FUNCS 0802d054)

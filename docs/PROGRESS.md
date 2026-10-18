@@ -476,6 +476,24 @@ reutilizable, no es exclusivo de una fase).
     (32 bytes) y `FUN_0802d054` (88 bytes) de los 7+1, más
     `FUN_0800d17c` (558 bytes, deferida junto con `FUN_0801f168` por
     tamaño).
+- **Los últimos dos subsistemas de `FUN_08027cac` (46ª y 47ª función):
+  `FUN_08027e7c`, `FUN_0802d054`.**
+  - **`FUN_08027e7c`: hallazgo real — dispatcher de tabla de punteros a
+    función.** Usa el MISMO word0 del buffer que rota `FUN_08027cac`
+    (`0x03004350`) como índice hacia una tabla real en ROM
+    (`0x08057980`), y si la entrada no es cero, llama a
+    `FUN_0804ccf0` (el trampolín genérico ya visto en VCount/HBlank)
+    con ese puntero. Probado con índice `0` y el valor REAL leído de
+    la ROM (`0x08027EE1`, no inventado).
+  - `FUN_0802d054`: sin dependencias, 100% auto-contenida. Toca el
+    mismo struct global (escribe `+0x38`) y el mismo slot de puntero de
+    `0x03004D20` (`FUN_0802ce7c`). Recorre dos arrays paralelos desde
+    un índice inicial hasta 127, actualizando 2 bits de un byte por
+    entrada.
+  - **47/47 tests pasan en total. Con esto, 6 de los 7+1 subsistemas
+    de `FUN_08027cac` tienen test real — solo queda `FUN_0800d17c`
+    (558 bytes) sin probar, junto con `FUN_0801f168` como las dos
+    funciones grandes deferidas de esta sesión.**
 
 ### Siguiente paso (al retomar)
 

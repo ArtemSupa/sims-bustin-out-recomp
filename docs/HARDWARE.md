@@ -519,14 +519,33 @@ sin verificar el orden de los operandos de la resta.
 
 **No investigado todavía:** qué representa el valor de retorno de
 `FUN_08027e20` (la condición). De los 7+1 subsistemas que llama
-`FUN_08027cac` sin nombrar, **3 ya tienen test funcional real**
-(`FUN_080117d4`, `FUN_080489c4`, `FUN_08001168` — las 3 son wrappers
-chicos sobre dependencias más grandes, todavía sin investigar: ver
-`tests/runtime/test_func_080117d4.c`, `test_func_080489c4.c`,
-`test_func_08001168.c`). Quedan sin probar `FUN_08027e7c` (32 bytes),
-`FUN_0802d054` (88 bytes) y `FUN_0800d17c` (558 bytes, demasiado
-grande para este lote — candidata a su propia sesión, como
-`FUN_0801f168`), más `FUN_0801f168` misma.
+`FUN_08027cac` sin nombrar, **6 de 8 ya tienen test funcional real**:
+`FUN_080117d4`, `FUN_080489c4`, `FUN_08001168` (wrappers chicos sobre
+dependencias más grandes, todavía sin investigar) y, más importante:
+
+- **`FUN_08027e7c`: dispatcher de tabla de punteros a función,
+  confirmado con datos REALES de la ROM.** Lee un índice de
+  `*(0x03004350)` (el MISMO word0 del buffer rotado por
+  `FUN_08027cac`/`FUN_08027d54`, ver arriba — confirma que ese word0
+  sirve de "modo/estado actual" seleccionador), calcula
+  `índice*12` y lo suma a una tabla real en ROM (`0x08057980`, justo
+  después de un header de 4 bytes en `0x0805797C`). Si el primer word
+  de la entrada (`índice*12`) es distinto de cero, llama a
+  `FUN_0804ccf0` (el mismo trampolín genérico `bx r0` de VCount/HBlank)
+  con ese puntero. Probado con índice `0`, usando el valor REAL de la
+  ROM (`0x08027EE1`) — no se inventó el dato, se leyó con Python.
+- **`FUN_0802d054`: sin ninguna dependencia (100% auto-contenida).**
+  Toca el mismo struct global (`0x03004280`, escribe su campo `+0x38`
+  a `1`) y el mismo slot de puntero `0x03004D20` que instala
+  `FUN_0802ce7c`. Recorre, desde un índice inicial leído de
+  `*(0x03004400)` hasta `127` inclusive, dos arrays paralelos (stride
+  de 8 bytes, el segundo 1024 bytes después del primero) limpiando los
+  2 bits bajos de un byte en offset `+1` de cada entrada y fijándolos a
+  `2`.
+
+Quedan sin probar `FUN_0800d17c` (558 bytes, demasiado grande para este
+lote — candidata a su propia sesión, como `FUN_0801f168`), más
+`FUN_0801f168` misma.
 
 **`FUN_08027d54` (una de las 29 funciones de `main`, confirmada con
 test funcional): siembra los tres buffers de 24 bytes antes de que
