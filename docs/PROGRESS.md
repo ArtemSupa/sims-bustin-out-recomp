@@ -841,14 +841,60 @@ entonces" → "Todo, incluidos los pendientes permanentes") cerrar TODO
 lo que el proyecto tiene documentado como pendiente en cualquier fase.
 Orden sugerido para lo que queda:
 
+- **`FUN_080272ec` (22B) y `FUN_0801155c` (208B, ~940 líneas) confirmadas
+  — tabla de aceleración de 2 tramos con overflow real.** `FUN_080272ec`
+  es división Q8 con signo vía la `FUN_0804cd2c` real ya confirmada.
+  `FUN_0801155c` fue la función más compleja investigada en la sesión:
+  resuelta 100% empíricamente con un arnés C instrumentado con printf
+  temporales (nunca commiteado) porque el trazado a mano de los pares
+  de shift `<<16/>>N` ya había producido un error real en `FUN_080272ec`
+  antes de llegar acá. Construye una tabla de 32 bytes de aceleración
+  (ease-in/ease-out) en dos tramos lineales usando las 2 funciones Q8
+  reales, y actualiza un valor clampeado a máximo 512 (nunca clampea
+  negativos). **Hallazgo real:** el valor de cada entrada usa un shift
+  aritmético de 8 bits (floor hacia -infinito), no división truncada
+  hacia cero — y con parámetros muy negativos, el primer tramo puede
+  superar las 31 entradas nominales y escribir más allá del tamaño real
+  de la tabla: un overflow genuino del hardware original, reproducido
+  fielmente (confirmado escribiendo 67 bytes en vez de 32 en un caso de
+  prueba real).
+- **`FUN_08000618` (562B, ~1427 líneas) confirmada — el orquestador más
+  grande de toda la fase, cierra el último pendiente grande del barrido
+  de "todo lo que falte".** Orquesta 9 subsistemas sin investigar
+  (algunos de 1200+ bytes) y 2 trampolines "bx r9"/"bx r10" ya
+  confirmados como reales (mismo patrón que `FUN_0804ccf0`). Resuelta
+  con el mismo arnés instrumentado más sondeo empírico directo del
+  binario real compilado, dado que no es una fórmula matemática única
+  sino control de flujo con ~20 condiciones independientes. Un flag
+  compartido en `0x03004310` (el MISMO struct global de
+  `FUN_08027cac`/`FUN_0803d6c0`/`FUN_0803a41c`) selecciona cuál de 2
+  listas enlazadas recorrer, llamando a `FUN_08001ccc` (dispatcher por
+  tipo de nodo, sin investigar) por cada nodo; después recorre la misma
+  lista 2 veces más para activar otros 2 subsistemas según flags por
+  nodo, llama siempre a un subsistema fijo, y si modo==1 recorre un
+  arreglo global activando 2 subsistemas más según bits por entrada.
+  **Hallazgo real:** 2 contadores globales compartidos se ponen en 0
+  por esta misma función al arrancar y gatean 4 llamadas más —
+  confirmado leyendo las 685 líneas completas de `FUN_08001ccc` que
+  NINGUNA escritura a esas direcciones ocurre ahí (el valor real se
+  puebla dentro de uno de sus ~10 sub-handlers sin investigar, otro
+  nivel de anidamiento fuera de alcance razonable); esas 4 llamadas
+  quedan documentadas como no activables sin inventar un efecto
+  secundario no verificado.
+  - **110/110 tests pasan en total. Con esto, NO queda ninguna función
+    grande pendiente de "todo lo que falte" — ambas funciones de mayor
+    escala (0801155c y 08000618) están cerradas.**
+
+### Siguiente paso (al retomar)
+
 1. Investigar o stubear las dependencias transitivas nuevas que van
-   apareciendo (`FUN_08037e9c`, `FUN_08037e6c`, `FUN_0801bb68` de este
-   lote, más las 7 del lote anterior).
+   apareciendo (`FUN_08037e9c`, `FUN_08037e6c`, `FUN_0801bb68` del lote
+   anterior; `FUN_08001ccc` y sus ~10 sub-handlers si se retoma
+   `FUN_08000618` en profundidad).
 2. Seguir con el resto de las funciones chicas sin tocar del barrido
-   original de "todo lo que falte": `08000618`(562B), `0801155c`(208B),
-   `08048a58`(148B), `08027864`(120B) y `080278e4`(154B, ya referenciada
-   arriba) — además de los 3 wrappers deferidos (`080119b0`,
-   `08026908`, `0802c6b0`) que dependen de esas dos últimas.
+   original de "todo lo que falte": `08027864`(120B) y `080278e4`(154B)
+   — además de los 3 wrappers deferidos (`080119b0`, `08026908`,
+   `0802c6b0`) que dependen de esas dos últimas.
 3. Corregir a mano los límites de las 6 funciones mal delimitadas en
    `symbols/` (probablemente fusionarlas en una función con varios
    puntos de entrada).

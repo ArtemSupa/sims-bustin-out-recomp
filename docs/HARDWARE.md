@@ -1090,7 +1090,80 @@ llamada+argumentos):** `FUN_0800ddcc` (56B), `FUN_08011a74` (114B),
 `FUN_080278e4` (154B), `FUN_08024d18` (56B), `FUN_08047084` (50B),
 `FUN_0803804c` (32B), `FUN_0804ccb0` (62B).
 
-## `FUN_0800d17c` — la función más grande de Fase 3: update de hasta 4 "sims"
+**`FUN_080272ec` (22B):** división Q8 con signo — `((int16_t)r0 * 256)
+/ (int16_t)r1`, usando la `FUN_0804cd2c` real ya confirmada (división
+entera truncada hacia cero), complemento de la multiplicación Q8 ya
+confirmada en `FUN_080272d0`.
+
+**`FUN_0801155c` (208B, ~940 líneas generadas) — la función más
+compleja investigada en la sesión, resuelta 100% empíricamente con un
+arnés C instrumentado (printf temporales, nunca commiteado) porque el
+trazado a mano de los shifts `<<16/>>N` ya había producido un error
+real (en `FUN_080272ec`) antes de llegar acá.** Construye una tabla de
+32 bytes de aceleración (ease-in/ease-out) en dos tramos lineales sobre
+`0x03001930` (`ARRAY_BASE+8` hasta `+0x27`), usando `FUN_080272d0`
+(multiplicación Q8) y `FUN_080272ec` (división Q8) reales para calcular
+el paso de cada tramo, y actualiza `*(0x030018e0)` con un valor
+clampeado a máximo 512 (nunca clampea negativos; si el parámetro ya es
+igual al valor actual, no hace nada). **Hallazgo real:** cada entrada
+de la tabla usa un **shift aritmético de 8 bits** (floor hacia
+-infinito), NO división truncada hacia cero — solo se nota con valores
+negativos. Y con parámetros muy negativos, el primer tramo puede
+superar las 31 entradas nominales y escribir más allá del tamaño real
+de la tabla: un **overflow genuino del hardware original**, reproducido
+fielmente (confirmado escribiendo 67 bytes en vez de 32 en un caso de
+prueba real, nunca "corregido" — CLAUDE.md principio 2).
+
+## `FUN_08000618` — el orquestador más grande de toda la Fase 3
+
+562 bytes, ~1427 líneas generadas, el último pendiente grande del
+barrido de "todo lo que falte". Resuelta con el mismo arnés
+instrumentado más sondeo empírico directo del binario real compilado
+para cada condición de activación — no es una fórmula matemática única
+sino control de flujo con ~20 condiciones independientes, orquestando 9
+subsistemas sin investigar (algunos de 1200+ bytes: `FUN_080023e8`
+1292B, `FUN_08002c98` 1276B) y 2 trampolines "bx r9"/"bx r10" ya
+confirmados como reales (`FUN_0804cd14`/`FUN_0804cd18`, mismo patrón
+que `FUN_0804ccf0`).
+
+**Estructura confirmada, dado `(r0=puntero_header, r1=modo)`:**
+- Un flag compartido en `0x03004310` (el MISMO struct global de
+  `FUN_08027cac`/`FUN_0803d6c0`/`FUN_0803a41c`) selecciona, vía
+  `*(0x03004310) & 0x10008`, cuál de 2 listas enlazadas recorrer:
+  `==8` → lista en `header+0x0` (siguiente en nodo+0x0); `!=8` → lista
+  en `header+0x4` (siguiente en nodo+0x4). Por cada nodo: llama a
+  `FUN_08001ccc(nodo, modo)` (sin investigar — confirmado que es un
+  dispatcher de 242 bytes/685 líneas que enruta por tipo de nodo a ~10
+  sub-handlers propios, el nivel de anidamiento donde este barrido se
+  detiene).
+- Después, SIEMPRE recorre de nuevo `header+0x0` (una lista separada de
+  "objetos a actualizar"), por nodo: si `nodo+0x94 != 0` llama a
+  `FUN_080031e4(nodo)`; siempre copia `nodo+0x20/+0x24` a
+  `nodo+0x18/+0x1c` y llama a `FUN_080034d8(nodo)`.
+- La recorre una TERCERA vez: si `(*(nodo+0xc) & 0x1003) == 0x1001`,
+  llama a `FUN_08003248(nodo)`.
+- Siempre llama a `FUN_080305e4()` (sin argumentos relevantes).
+- Si `modo == 1`: recorre el arreglo global en `0x03002700` (cantidad
+  en `0x030015b8`) llamando a `FUN_08031164(índice)` por cada entrada
+  con bit `0x40000000` de `*(entrada+0xc)` puesto; después un loop FIJO
+  de 3 vueltas llama a `FUN_08031164(índice)` sin condición.
+  `FUN_0802d010()` se llama cuando el bit `0x100` de `*(entrada+0xc)`
+  está puesto.
+
+**Hallazgo real importante: dos contadores globales compartidos,
+`*(0x03002ca8)` y `*(0x030024f8)`, se ponen en 0 por esta misma función
+al arrancar (housekeeping), y gatean 4 llamadas más** (`FUN_08002c98`,
+las 3 llamadas a `FUN_080023e8`, y la condición de `FUN_0804cd18`
+dependiente de `0x03002ca8 > 0`). Confirmado — leyendo las 685 líneas
+completas de `FUN_08001ccc` (la única dependencia llamada ANTES de esos
+chequeos) — que NINGUNA escritura a esas direcciones ocurre ahí
+tampoco; el valor real se puebla dentro de uno de sus ~10 sub-handlers
+sin investigar, otro nivel de anidamiento fuera de alcance razonable
+para esta función. Esas 4 llamadas quedan documentadas como no
+activables sin inventar un efecto secundario no verificado de una
+dependencia sin investigar (CLAUDE.md principio 2).
+
+## `FUN_0800d17c` — update de hasta 4 "sims"
 
 **CONFIRMADO con test funcional parcial** (`tests/runtime/
 test_func_0800d17c.c`), 558 bytes (~1670 líneas de C generado, la
