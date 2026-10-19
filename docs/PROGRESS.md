@@ -2,7 +2,39 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
-## Fase actual: Fase 3 — Lifter (CERRADA, 2026-10-19)
+## Fase actual: Fase 4 — Runtime (arrancando, 2026-10-19)
+
+Orden sugerido por el CLAUDE.md: bus de memoria → IRQ y VBlank → DMA →
+timers → BIOS (SWI) → PPU → input → guardado → audio.
+
+### Hecho
+
+- **Bus de memoria real implementado** (`src/runtime/bus.c`,
+  `bus_init()`/`bus_shutdown()` nuevos en `bus.h`). Mapa de direcciones y
+  espejados según GBATEK (EWRAM/IWRAM/paleta/OAM espejados, VRAM con el
+  pliegue real de 96 KB no potencia de 2, ROM real cargada del archivo de
+  usuario y espejada en las 3 ventanas de wait-state, de solo lectura).
+  3 cosas deferidas a propósito, cada una documentada con su paso
+  correspondiente más adelante: BIOS (en cero, HLE de SWI pendiente),
+  SRAM/EEPROM (protocolo serie real pendiente del paso "guardado"),
+  rotación de lecturas no alineadas (sin caso real que la necesite
+  todavía). Detalle completo en `docs/HARDWARE.md` y `docs/DECISIONS.md`
+  (2026-10-19). Test real: `tests/runtime/test_bus.c` (122/122 tests en
+  total, suite completa sigue en verde).
+  - `tests/runtime/mem_test_double.c` (el doble que usan los tests de
+    funciones lifteadas de la Fase 3) NO se tocó — sigue siendo
+    deliberadamente más simple (aborta ante direcciones no soportadas).
+    Migrar esos ~120 tests al bus real queda como tarea aparte, no
+    decidida todavía.
+
+### Siguiente paso (al retomar)
+
+1. IRQ y VBlank (segundo subsistema del orden sugerido).
+2. Decidir cómo inicializar los literal pools de funciones copiadas a
+   IWRAM (ver el hallazgo en `docs/DECISIONS.md`) — relevante para cuando
+   el runtime real tenga que reproducir el copy-to-IWRAM del arranque.
+
+## Fase 3 — Lifter (CERRADA, 2026-10-19)
 
 **Criterio de salida cumplido al pie de la letra: el lifter traduce el
 100% de las funciones conocidas (390/390, `symbols/lift_status.csv`) a C

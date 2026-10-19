@@ -1,0 +1,255 @@
+/* Bus de memoria real del GBA (Fase 4, primer subsistema del orden
+ * sugerido por el CLAUDE.md: "bus de memoria -> IRQ y VBlank -> DMA ->
+ * timers -> BIOS (SWI) -> PPU -> input -> guardado -> audio").
+ *
+ * Mapa de direcciones (GBATEK "Memory Map", ya resumido en el CLAUDE.md):
+ *   00000000-00003FFF  BIOS (16 KB)
+ *   02000000-0203FFFF  EWRAM (256 KB), espejada cada 256 KB hasta 02FFFFFF
+ *   03000000-03007FFF  IWRAM (32 KB), espejada cada 32 KB hasta 03FFFFFF
+ *   04000000-040003FE  I/O
+ *   05000000-050003FF  Paleta BG/OBJ (1 KB), espejada cada 1 KB hasta 05FFFFFF
+ *   06000000-06017FFF  VRAM (96 KB, ver el pliegue especial mas abajo)
+ *   07000000-070003FF  OAM (1 KB), espejada cada 1 KB hasta 07FFFFFF
+ *   08000000-09FFFFFF  ROM, wait state 0 (hasta 32 MB)
+ *   0A000000-0BFFFFFF  ROM, wait state 1 (mismo contenido)
+ *   0C000000-0DFFFFFF  ROM, wait state 2 (mismo contenido)
+ *   0E000000-0E00FFFF  SRAM/guardado (hasta 64 KB)
+ *
+ * Alcance de ESTA tarea (bus de memoria): decodificar direcciones,
+ * reproducir los espejados de hardware documentados en GBATEK, y hacer
+ * cumplir solo-lectura en BIOS/ROM. Los registros de I/O (0x04000000+)
+ * por ahora son almacenamiento plano sin efectos secundarios -- cada
+ * subsistema posterior (IRQ/DMA/timers/PPU/input/audio) va a agregar la
+ * logica de interceptar SUS direcciones especificas a este mismo archivo
+ * a medida que se implemente (no se construye de antemano, CLAUDE.md
+ * principio 3). Decisiones explicitamente deferidas, documentadas en
+ * docs/DECISIONS.md:
+ *   - BIOS: no se commitea el dump real (es propiedad de Nintendo); el
+ *     bus la deja en cero y de solo lectura. Las SWI se van a resolver
+ *     con HLE cuando le toque el turno ("BIOS (SWI)" en el orden de la
+ *     Fase 4) -- todavia no hay ningun mecanismo de HLE.
+ *   - SRAM/guardado: este juego usa EEPROM (confirmado en Fase 0/1), que
+ *     NO se lee/escribe como SRAM plana sino con un protocolo serie via
+ *     DMA -- se va a implementar en el paso "guardado" de la Fase 4. Por
+ *     ahora el rango esta reservado pero sin comportamiento real (lee
+ *     0xFF, ignora escrituras).
+ *   - Rotacion de lecturas no alineadas (quirk real del ARM7TDMI: un LDR
+ *     con direccion no alineada a 4 devuelve la palabra alineada rotada
+ *     segun los bits bajos de la direccion) -- ninguna de las funciones
+ *     lifteadas hasta ahora depende de esto; se deferea hasta que un
+ *     caso real lo necesite en vez de adivinar el comportamiento.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bus.h"
+
+#define BIOS_BASE   UINT32_C(0x00000000)
+#define BIOS_SIZE   UINT32_C(0x00004000)
+#define EWRAM_BASE  UINT32_C(0x02000000)
+#define EWRAM_SIZE  UINT32_C(0x00040000)
+#define EWRAM_END   UINT32_C(0x03000000)
+#define IWRAM_BASE  UINT32_C(0x03000000)
+#define IWRAM_SIZE  UINT32_C(0x00008000)
+#define IWRAM_END   UINT32_C(0x04000000)
+#define IO_BASE     UINT32_C(0x04000000)
+#define IO_SIZE     UINT32_C(0x00000400)
+#define IO_END      UINT32_C(0x05000000)
+#define PALETTE_BASE UINT32_C(0x05000000)
+#define PALETTE_SIZE UINT32_C(0x00000400)
+#define PALETTE_END  UINT32_C(0x06000000)
+#define VRAM_BASE   UINT32_C(0x06000000)
+#define VRAM_SIZE   UINT32_C(0x00018000) /* 96 KB reales */
+#define VRAM_FOLD_PERIOD UINT32_C(0x00020000) /* 128 KB: tamano del espejo */
+#define VRAM_FOLD_TAIL   UINT32_C(0x00008000) /* lo que se repite dentro del espejo */
+#define VRAM_END    UINT32_C(0x07000000)
+#define OAM_BASE    UINT32_C(0x07000000)
+#define OAM_SIZE    UINT32_C(0x00000400)
+#define OAM_END     UINT32_C(0x08000000)
+#define ROM_WS0_BASE UINT32_C(0x08000000)
+#define ROM_WS1_BASE UINT32_C(0x0A000000)
+#define ROM_WS2_BASE UINT32_C(0x0C000000)
+#define ROM_WINDOW_SIZE UINT32_C(0x02000000) /* 32 MB por wait state */
+#define SRAM_BASE   UINT32_C(0x0E000000)
+#define SRAM_SIZE   UINT32_C(0x00010000)
+#define SRAM_END    UINT32_C(0x0E010000)
+
+static uint8_t g_bios[BIOS_SIZE];
+static uint8_t g_ewram[EWRAM_SIZE];
+static uint8_t g_iwram[IWRAM_SIZE];
+static uint8_t g_io[IO_SIZE];
+static uint8_t g_palette[PALETTE_SIZE];
+static uint8_t g_vram[VRAM_SIZE];
+static uint8_t g_oam[OAM_SIZE];
+static uint8_t *g_rom;
+static uint32_t g_rom_size;
+
+int bus_init(const char *rom_path) {
+    memset(g_bios, 0, sizeof(g_bios));
+    memset(g_ewram, 0, sizeof(g_ewram));
+    memset(g_iwram, 0, sizeof(g_iwram));
+    memset(g_io, 0, sizeof(g_io));
+    memset(g_palette, 0, sizeof(g_palette));
+    memset(g_vram, 0, sizeof(g_vram));
+    memset(g_oam, 0, sizeof(g_oam));
+
+    free(g_rom);
+    g_rom = NULL;
+    g_rom_size = 0;
+
+    FILE *f = fopen(rom_path, "rb");
+    if (!f) {
+        fprintf(stderr, "bus_init: no se pudo abrir la ROM: %s\n", rom_path);
+        return -1;
+    }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size <= 0) {
+        fprintf(stderr, "bus_init: ROM vacia o tamano invalido: %s\n", rom_path);
+        fclose(f);
+        return -1;
+    }
+    g_rom = (uint8_t *)malloc((size_t)size);
+    if (!g_rom || fread(g_rom, 1, (size_t)size, f) != (size_t)size) {
+        fprintf(stderr, "bus_init: lectura incompleta de la ROM: %s\n", rom_path);
+        fclose(f);
+        free(g_rom);
+        g_rom = NULL;
+        return -1;
+    }
+    fclose(f);
+    g_rom_size = (uint32_t)size;
+    return 0;
+}
+
+void bus_shutdown(void) {
+    free(g_rom);
+    g_rom = NULL;
+    g_rom_size = 0;
+}
+
+/* Resuelve una direccion a un puntero dentro de alguna region real,
+ * aplicando el espejado de hardware documentado en GBATEK. NULL si cae
+ * en una zona sin region mapeada (lee 0, ignora escrituras) o en una
+ * region de solo lectura cuando `for_write` es verdadero (ignora la
+ * escritura en vez de corromper memoria ajena). `*read_only` se marca si
+ * la region existe pero es de solo lectura -- para poder loguear sin
+ * abortar (a diferencia del doble de prueba de los tests de funciones
+ * lifteadas, el bus real no puede darse el lujo de abortar: un juego
+ * recompilado tiene que poder seguir corriendo).
+ */
+static uint8_t *resolve(uint32_t addr, int *read_only) {
+    *read_only = 0;
+
+    if (addr < BIOS_BASE + BIOS_SIZE) {
+        *read_only = 1;
+        return &g_bios[addr - BIOS_BASE];
+    }
+    if (addr >= EWRAM_BASE && addr < EWRAM_END) {
+        return &g_ewram[(addr - EWRAM_BASE) % EWRAM_SIZE];
+    }
+    if (addr >= IWRAM_BASE && addr < IWRAM_END) {
+        return &g_iwram[(addr - IWRAM_BASE) % IWRAM_SIZE];
+    }
+    if (addr >= IO_BASE && addr < IO_END) {
+        uint32_t off = addr - IO_BASE;
+        if (off >= IO_SIZE) {
+            return NULL; /* 0x04000400-0x04FFFFFF: no usado */
+        }
+        return &g_io[off];
+    }
+    if (addr >= PALETTE_BASE && addr < PALETTE_END) {
+        return &g_palette[(addr - PALETTE_BASE) % PALETTE_SIZE];
+    }
+    if (addr >= VRAM_BASE && addr < VRAM_END) {
+        uint32_t off = (addr - VRAM_BASE) % VRAM_FOLD_PERIOD;
+        if (off >= VRAM_SIZE) {
+            /* Los ultimos 32 KB de cada espejo de 128 KB repiten los
+             * ultimos 32 KB reales de VRAM (96 KB no es potencia de 2) --
+             * GBATEK, "VRAM Mirroring". */
+            off -= VRAM_FOLD_TAIL;
+        }
+        return &g_vram[off];
+    }
+    if (addr >= OAM_BASE && addr < OAM_END) {
+        return &g_oam[(addr - OAM_BASE) % OAM_SIZE];
+    }
+    if ((addr >= ROM_WS0_BASE && addr < ROM_WS0_BASE + ROM_WINDOW_SIZE) ||
+        (addr >= ROM_WS1_BASE && addr < ROM_WS1_BASE + ROM_WINDOW_SIZE) ||
+        (addr >= ROM_WS2_BASE && addr < ROM_WS2_BASE + ROM_WINDOW_SIZE)) {
+        uint32_t off = (addr - ROM_WS0_BASE) % ROM_WINDOW_SIZE;
+        *read_only = 1;
+        if (!g_rom || off >= g_rom_size) {
+            /* Mas alla del tamano real de la ROM dentro de la ventana de
+             * 32 MB: el hardware real devuelve un patron de "open bus"
+             * basado en la direccion (ver GBATEK). No implementado
+             * todavia -- se deja en 0, documentado en docs/DECISIONS.md. */
+            return NULL;
+        }
+        return &g_rom[off];
+    }
+    if (addr >= SRAM_BASE && addr < SRAM_END) {
+        /* Este juego usa EEPROM, no SRAM plana -- protocolo serie real
+         * pendiente del paso "guardado" de la Fase 4 (ver arriba). */
+        return NULL;
+    }
+    return NULL;
+}
+
+uint8_t mem_read8(uint32_t addr) {
+    int read_only;
+    uint8_t *p = resolve(addr, &read_only);
+    return p ? *p : 0;
+}
+
+uint16_t mem_read16(uint32_t addr) {
+    int read_only;
+    addr &= ~UINT32_C(1);
+    uint8_t *p = resolve(addr, &read_only);
+    if (!p) {
+        return 0;
+    }
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
+
+uint32_t mem_read32(uint32_t addr) {
+    int read_only;
+    addr &= ~UINT32_C(3);
+    uint8_t *p = resolve(addr, &read_only);
+    if (!p) {
+        return 0;
+    }
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+void mem_write8(uint32_t addr, uint8_t value) {
+    int read_only;
+    uint8_t *p = resolve(addr, &read_only);
+    if (p && !read_only) {
+        *p = value;
+    }
+}
+
+void mem_write16(uint32_t addr, uint16_t value) {
+    int read_only;
+    addr &= ~UINT32_C(1);
+    uint8_t *p = resolve(addr, &read_only);
+    if (p && !read_only) {
+        p[0] = (uint8_t)(value & 0xFF);
+        p[1] = (uint8_t)(value >> 8);
+    }
+}
+
+void mem_write32(uint32_t addr, uint32_t value) {
+    int read_only;
+    addr &= ~UINT32_C(3);
+    uint8_t *p = resolve(addr, &read_only);
+    if (p && !read_only) {
+        p[0] = (uint8_t)(value & 0xFF);
+        p[1] = (uint8_t)((value >> 8) & 0xFF);
+        p[2] = (uint8_t)((value >> 16) & 0xFF);
+        p[3] = (uint8_t)((value >> 24) & 0xFF);
+    }
+}

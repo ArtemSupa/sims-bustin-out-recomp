@@ -11,6 +11,7 @@ endif()
 
 add_executable(sims_recomp
     src/main.c
+    src/runtime/bus.c
 )
 
 target_include_directories(sims_recomp PRIVATE src)
@@ -36,6 +37,20 @@ else()
     target_compile_options(test_pcode_ops PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME pcode_ops COMMAND test_pcode_ops)
+
+add_executable(test_bus
+    tests/runtime/test_bus.c
+    src/runtime/bus.c
+)
+target_include_directories(test_bus PRIVATE src/runtime)
+target_compile_definitions(test_bus PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_bus PRIVATE /W4)
+else()
+    target_compile_options(test_bus PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME bus COMMAND test_bus)
 
 # Tests de funciones lifteadas: generated/ nunca se commitea (contiene
 # codigo derivado de la ROM, ver CLAUDE.md principio 5), asi que cada uno

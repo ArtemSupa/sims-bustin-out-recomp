@@ -815,3 +815,64 @@ de la siguiente función real); mismo patrón para las 3 copias en IWRAM.
 - *Ignorar el hallazgo y dejar las 6 sin lifter*: es la situación actual; se
   documenta en vez de forzar un arreglo a medias, porque ninguna función
   conocida las llama todavía (no bloquea nada de lo demás).
+
+## 2026-10-19 — Fase 4 arranca: bus de memoria real, con 3 cosas explícitamente
+## deferidas (no bloquean el resto de la fase)
+
+Primer subsistema del orden sugerido por el CLAUDE.md ("bus de memoria ->
+IRQ y VBlank -> DMA -> timers -> BIOS (SWI) -> PPU -> input -> guardado ->
+audio"). Implementado en `src/runtime/bus.c` + `bus_init()`/`bus_shutdown()`
+nuevos en `bus.h`. Reemplaza mentalmente a
+`tests/runtime/mem_test_double.c` como "el bus de verdad" — pero ese doble
+de prueba NO se tocó ni se retiró: sigue siendo deliberadamente más simple
+(aborta en vez de ignorar errores) y es lo que usan los ~120 tests de
+funciones lifteadas de la Fase 3; migrarlos al bus real es una tarea aparte,
+no decidida todavía.
+
+**Mapa de direcciones y espejados implementados, tal como los documenta
+GBATEK** ("Memory Map" / "Memory Mirrors"): EWRAM (256 KB, espejada cada
+256 KB en 0x02000000-0x02FFFFFF), IWRAM (32 KB, espejada cada 32 KB en
+0x03000000-0x03FFFFFF), paleta BG/OBJ (1 KB, espejada cada 1 KB en
+0x05000000-0x05FFFFFF), OAM (1 KB, espejada cada 1 KB en
+0x07000000-0x07FFFFFF), VRAM (96 KB reales — no es potencia de 2 — con el
+pliegue documentado: dentro de cada espejo de 128 KB, los últimos 32 KB
+repiten los últimos 32 KB reales en vez de seguir creciendo), y ROM
+espejada igual en las 3 ventanas de wait-state (0x08000000/0x0A000000/
+0x0C000000), cargada del archivo real de usuario (nunca commiteada, ver
+CLAUDE.md principio 5).
+
+**Tres cosas deferidas a propósito, cada una documentada en el código con
+un TODO que apunta a su paso correspondiente del orden de la Fase 4:**
+
+1. **BIOS (0x00000000-0x00003FFF): en cero, de solo lectura.** No se
+   commitea el dump real (es propiedad de Nintendo, y además el hardware
+   real protege ese rango contra lecturas fuera de la BIOS). Las SWI se
+   resuelven con HLE (alto nivel, sin ejecutar BIOS real) cuando le toque
+   el turno — "BIOS (SWI)" es un paso aparte en el orden sugerido, más
+   adelante que el bus.
+2. **SRAM/EEPROM (0x0E000000-0x0E00FFFF): reservado, sin comportamiento
+   real.** Ya se confirmó en Fase 0/1 que este juego usa EEPROM, que NO se
+   lee/escribe como SRAM plana sino con un protocolo serie bit a bit vía
+   DMA hacia direcciones específicas — implementarlo bien es trabajo del
+   paso "guardado" del orden sugerido, no del bus en sí. Por ahora lee 0 e
+   ignora escrituras.
+3. **Rotación de lecturas no alineadas (quirk real del ARM7TDMI: un LDR a
+   una dirección no múltiplo de 4 devuelve la palabra alineada ROTADA
+   según los 2 bits bajos de la dirección, no los bytes de esa dirección
+   exacta) — NO implementada.** Ninguna de las ~390 funciones lifteadas
+   hasta ahora depende de esto (confirmado: ninguna falló un test por este
+   motivo). Se prefiere no adivinar/implementar un comportamiento que
+   todavía no tiene un caso real que lo necesite y lo pueda verificar —
+   mismo criterio que ya se usó varias veces en la Fase 3 (nunca fakear
+   contra una especificación sin un caso concreto que la ejercite).
+
+**Alternativa descartada:** reemplazar `mem_test_double.c` por el bus real
+en los tests de funciones lifteadas de una sola vez. Se decidió NO hacerlo
+en esta tarea — son ~120 tests que ya pasan y dependen de comportamientos
+deliberadamente distintos del doble (abortar ante direcciones no
+soportadas, por ejemplo, para encontrar bugs de direccionamiento rápido);
+mezclar esa migración con el arranque de la Fase 4 hubiera hecho la tarea
+mucho más grande de lo necesario (CLAUDE.md principio 3). Se puede retomar
+más adelante si hace falta que esos tests reflejen el bus real (ej. cuando
+un subsistema empiece a interceptar I/O de verdad y algún test lifteado
+necesite ese comportamiento).

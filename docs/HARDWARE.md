@@ -1562,3 +1562,51 @@ se comportan idéntico. Detalle completo del fix en `docs/DECISIONS.md`
   este juego.
 - Seguir ampliando `symbols/functions.csv` con más capturas de memoria en
   otros puntos del juego (Create-a-Sim, Load-a-Sim).
+
+# Fase 4 — Runtime
+
+## Bus de memoria (primer subsistema)
+
+Implementado en `src/runtime/bus.c` (`bus_init`/`bus_shutdown` nuevos en
+`bus.h`). Mapa de direcciones y espejados según GBATEK ("Memory Map" /
+"Memory Mirrors"), ya resumido en el CLAUDE.md:
+
+| Región | Base | Tamaño real | Espejado |
+|---|---|---|---|
+| BIOS | `0x00000000` | 16 KB | — (en cero, solo lectura, dump real no se commitea) |
+| EWRAM | `0x02000000` | 256 KB | cada 256 KB hasta `0x02FFFFFF` |
+| IWRAM | `0x03000000` | 32 KB | cada 32 KB hasta `0x03FFFFFF` |
+| I/O | `0x04000000` | 1 KB (`0x400`) | sin espejado; `0x04000400+` no mapeado |
+| Paleta BG/OBJ | `0x05000000` | 1 KB | cada 1 KB hasta `0x05FFFFFF` |
+| VRAM | `0x06000000` | 96 KB | cada 128 KB, con pliegue (ver abajo) |
+| OAM | `0x07000000` | 1 KB | cada 1 KB hasta `0x07FFFFFF` |
+| ROM | `0x08000000`/`0x0A000000`/`0x0C000000` | hasta 32 MB por ventana | las 3 ventanas de wait-state apuntan al mismo contenido real |
+| SRAM/guardado | `0x0E000000` | hasta 64 KB | — (reservado, sin comportamiento real todavía) |
+
+**Pliegue de VRAM:** 96 KB no es potencia de 2, así que dentro de cada
+espejo de 128 KB los últimos 32 KB (`offset 0x18000-0x1FFFF`) no siguen
+creciendo — repiten los últimos 32 KB REALES (`offset 0x10000-0x17FFF`).
+Confirmado con test (`tests/runtime/test_bus.c`).
+
+**3 cosas deferidas a propósito** (cada una con su paso correspondiente
+más adelante en el orden de la Fase 4, ver `docs/DECISIONS.md`
+2026-10-19 para el detalle completo):
+
+1. **BIOS**: en cero, de solo lectura. Las SWI se resuelven con HLE
+   cuando llegue el paso "BIOS (SWI)".
+2. **SRAM/EEPROM**: este juego usa EEPROM (confirmado en Fase 0/1), no
+   SRAM plana — protocolo serie real pendiente del paso "guardado". Por
+   ahora lee 0 e ignora escrituras.
+3. **Rotación de lecturas no alineadas** (quirk real del ARM7TDMI): no
+   implementada — ninguna de las ~390 funciones lifteadas depende de
+   esto todavía.
+
+`tests/runtime/mem_test_double.c` (el doble simplificado que usan los
+~120 tests de funciones lifteadas de la Fase 3) NO se tocó ni se
+reemplazó por el bus real — son cosas deliberadamente distintas (el
+doble aborta ante direcciones no soportadas, para encontrar bugs de
+direccionamiento rápido en esos tests; el bus real nunca aborta, un
+juego recompilado tiene que poder seguir corriendo). Migrarlos es una
+tarea aparte, no decidida todavía.
+
+**Siguiente paso:** IRQ y VBlank (segundo subsistema del orden sugerido).
