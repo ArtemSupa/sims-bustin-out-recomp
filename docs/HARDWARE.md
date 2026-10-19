@@ -820,6 +820,40 @@ instrucción por instrucción:
 que los slots A y C puedan divergir (¿doble-buffer de un frame?
 ¿historial para distintos tipos de detección de "doble click"?).
 
+### `FUN_0801f0e4` — CONFIRMADO: limpia TODO el bloque de estado del pad
+
+La dependencia del camino "deshabilitado" de `FUN_0801f168` (arriba),
+investigada ahora de punta a punta. No recibe ningún argumento (100%
+auto-contenida) y limpia (escribe `0`) **8 buffers de 4 words de 16
+bits (8 bytes) cada uno**, en las direcciones:
+`0x03004218`, `0x03004220`, `0x03004228`, `0x03004230`, `0x03004238`,
+`0x03004248`, `0x03004250`, `0x03004270`.
+
+**Son EXACTAMENTE las mismas 8 direcciones que el camino "simple" de
+`FUN_0801f168` lee/escribe cada frame** (down-actual y pressed/
+released de los slots A y C, más el down-anterior de A) — confirma
+que es el mismo bloque de estado, no una coincidencia de direcciones.
+Cuando el pad está deshabilitado, esta función resetea TODO ese
+estado de una sola vez.
+
+**Detalle sin explicar todavía:** `FUN_0801f168` escribe solo 1 word
+(2 bytes) por campo cada frame, pero esta función limpia 4 words (8
+bytes) por campo — o cada campo es en realidad un array de 4 entradas
+(uso no confirmado por `FUN_0801f168`), o limpia memoria de más por
+seguridad/alineación. Se documenta sin forzar una explicación.
+
+**Gotcha real de TEST (no de código), mismo error "LS" de ARM ya
+documentado varias veces en esta sesión:** el primer intento asumió 3
+words por buffer (el límite literal del loop es `3`), pero la
+condición de corte es "menor-o-igual" → corre con índices `0,1,2,3`,
+CUATRO words. El primer test (con guardas a ±2 de cada buffer) falló
+porque, al estar la mayoría de los buffers espalda con espalda, la
+"guarda" de uno coincidía con el primer word real del siguiente — no
+era un error, el siguiente buffer también se limpia de verdad. Se
+reescribió rellenando TODO el rango (8 buffers + los 2 huecos reales
+entre ellos) con un centinela y verificando que solo las 32 words de
+los 8 buffers queden en 0, con los huecos intactos.
+
 ## `FUN_0800d17c` — la función más grande de Fase 3: update de hasta 4 "sims"
 
 **CONFIRMADO con test funcional parcial** (`tests/runtime/

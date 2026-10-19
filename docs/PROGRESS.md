@@ -620,6 +620,21 @@ reutilizable, no es exclusivo de una fase).
   siempre pasan `r1=0`, así que esta restricción nunca se manifiesta
   en uso real. Se corrigió el test, no el código generado.
   - **56/56 tests pasan en total.**
+- **`FUN_0801f0e4` (57ª función): CONFIRMADA — limpia TODO el bloque
+  de estado del pad de una vez.** Era la única dependencia del
+  camino "deshabilitado" de `FUN_0801f168`, hasta ahora solo
+  stubeada. No recibe argumentos (100% auto-contenida); limpia 8
+  buffers de 4 words cada uno, en EXACTAMENTE las mismas 8
+  direcciones que el camino "simple" de `FUN_0801f168` lee/escribe
+  cada frame — confirma que es el mismo bloque de estado. Queda sin
+  explicar por qué limpia 4 words por campo cuando `FUN_0801f168`
+  solo escribe 1 (documentado, no investigado más). **Bug real de
+  TEST encontrado y corregido:** mismo gotcha "LS" de ARM ya visto
+  varias veces (límite `3` → 4 iteraciones reales, no 3); el primer
+  test con guardas ±2 fallaba porque los buffers están espalda con
+  espalda y la "guarda" coincidía con el buffer siguiente — se
+  reescribió rellenando todo el rango con un centinela.
+  - **57/57 tests pasan en total.**
 
 ### Siguiente paso (al retomar)
 
