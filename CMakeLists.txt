@@ -474,3 +474,9 @@ add_lifted_function_test(test_func_08037b90 tests/runtime/test_func_08037b90.c
 
 add_lifted_function_test(test_func_08048a58 tests/runtime/test_func_08048a58.c
     FUNCS 08048a58 0804cd2c 0804cdc0)
+
+add_lifted_function_test(test_func_080272ec tests/runtime/test_func_080272ec.c
+    FUNCS 080272ec 0804cd2c 0804cdc0)
+
+add_lifted_function_test(test_func_0801155c tests/runtime/test_func_0801155c.c
+    FUNCS 0801155c 080272d0 080272ec 0804cd2c 0804cdc0)
