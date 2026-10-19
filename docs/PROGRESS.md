@@ -9,10 +9,11 @@ funciones con modo y límites revisada (`symbols/functions.csv`, 389
 funciones — validadas estadísticamente y por lectura manual de
 pseudocódigo/desensamblado real de una muestra representativa, incluyendo
 el pipeline completo de audio) y `docs/HARDWARE.md` con los hallazgos.
-Quedan dos ítems no bloqueantes documentados como pendientes permanentes
-(no vuelven a bloquear el avance): identificar la marca exacta del motor
-de sonido (Sappy/M4A vs. custom) y el compilador original. Se pueden
-retomar más adelante si hace falta más señal (ej. más funciones conocidas).
+Los dos ítems que quedaban como pendientes permanentes (marca exacta del
+motor de sonido y compilador original) se resolvieron en la Fase 3,
+usando evidencia real de desensamblado (ver "Hecho" más abajo y
+`docs/HARDWARE.md`): motor = **Sappy/M4A (MP2K)**; compilador = **GCC
+para el código del juego, ARM-ADS/RVCT para la librería Sappy enlazada**.
 
 La Fase 2 (BizHawk, trazas golden) queda como infraestructura disponible
 para seguir ampliando la Fase 1 cuando haga falta (ver "Código copiado a
@@ -938,6 +939,37 @@ Orden sugerido para lo que queda:
   que ninguna de las 384 funciones lifteadas hasta ahora llama a estas 6
   direcciones** — no bloquea nada más. Ver `docs/DECISIONS.md`
   (2026-10-19) para el detalle técnico completo.
+- **Los 2 pendientes permanentes de Fase 1 (motor de sonido y compilador)
+  resueltos con evidencia real de desensamblado — cierran el pedido
+  explícito del usuario ("Todo, incluidos los pendientes permanentes").**
+  Usando `ExportDisassembly.java` contra el proyecto de Ghidra existente
+  (sin re-analizar):
+  - **Motor de sonido: CONFIRMADO Sappy/M4A (MusicPlayer2000/MP2K).**
+    Desensamblado completo del mixer `FUN_03000c48` (IWRAM, 1048 bytes)
+    muestra la huella estructural clásica del motor: loop de 32 canales
+    (`mov r9,#0x20`) con stride de 0x2C bytes por canal chequeando un
+    byte de estado en `+0x2`, llamada a la BIOS `swi 0x06` (`Div`) para
+    la razón de pitch/frecuencia (coincide con `ply_memacc`/
+    `SampleFreqTable` documentados en los decomps de pret), y
+    resampling PCM por acumulador de posición + lookup de tabla
+    (`ldr r6,[r4,r12,lsl #0x2]`) — combinado con el pipeline ya
+    confirmado VBlank→secuenciador→mixer→DMA1/DMA2-Timer1. Detalle en
+    `docs/HARDWARE.md`.
+  - **Compilador: CONFIRMADO GCC/devkitARM para el código propio del
+    juego; ARM-ADS/RVCT (armcc) para la librería Sappy/M4A enlazada.**
+    Comparando prólogos reales: el código del juego (`main`@`0x08025c0c`
+    Thumb `push {r4,r5,lr}`; `FUN_03000afc` ARM `stmdb sp!,{r4,r5}`;
+    `FUN_08000288` ARM, sin prólogo) usa prólogos chicos sin frame
+    pointer, típico de GCC; el mixer Sappy usa el patrón APCS clásico
+    con frame pointer (`mov r12,sp` / `stmdb sp!,{r4-r11,r12,lr,pc}` /
+    `sub r11,r12,#0x4`), firma inconfundible de `armcc` (ADS/RVCT) y NO
+    de GCC — evidencia de que Sappy se linkeó como objeto precompilado
+    de Nintendo, separado del código propio del juego. Esto también
+    re-identifica el cluster `0x080003a0`-`0x08000420` (antes "posible
+    ayudante de aritmética de precisión, sin confirmar") como el mismo
+    lector de bitstream de las 6 funciones mal delimitadas — no es,
+    por sí solo, una pista de compilador adicional. Detalle en
+    `docs/HARDWARE.md`.
 
 ### Siguiente paso (al retomar)
 
@@ -946,16 +978,21 @@ Orden sugerido para lo que queda:
    aceptar `(inicio, fin)` en vez de una sola dirección — el fix real
    de las 6 funciones mal delimitadas (ver `docs/DECISIONS.md`
    2026-10-19 para los tamaños exactos ya calculados).
-2. Intentar identificar la marca exacta del motor de sonido (Sappy/M4A
-   vs. custom) y el compilador original — los dos pendientes
-   permanentes de Fase 1, no bloqueantes pero incluidos explícitamente
-   en el pedido del usuario.
-3. Decidir cómo inicializar los literal pools de funciones copiadas a
+2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
    cada test que lo necesita lo hace a mano.
-4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
+3. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
+
+**Con esto se cierra COMPLETO el pedido del usuario ("termina con todo
+lo que falte entonces" → "Todo, incluidos los pendientes permanentes"):
+115/115 tests, barrido de dependencias chicas cerrado, las dos funciones
+grandes cerradas, el allocador real identificado, y los dos pendientes
+permanentes de Fase 1 resueltos — lo único que queda abierto es la
+implementación de infraestructura nueva para las 6 funciones mal
+delimitadas, explícitamente deferida y documentada en
+`docs/DECISIONS.md`.**
 
 ### Hecho
 

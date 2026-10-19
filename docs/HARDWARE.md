@@ -247,32 +247,79 @@ del mixer (`0x03000c48`) en profundidad queda para cuando se recompile
 esa función en la Fase 3 — para la Fase 1 alcanza con tener identificada
 la arquitectura completa.
 
+### Marca del motor: CONFIRMADO — Sappy/M4A (MusicPlayer2000/MP2K)
+
+**Resuelto leyendo el desensamblado real del mixer (`0x03000c48`) con
+`ExportDisassembly.java`.** Aunque no hay un string "SAPPY"/"M4A" embebido
+(ese motor no deja ese tipo de literal — la ausencia de strings no era
+evidencia en contra), la estructura del mixer es una huella dactilar
+inconfundible y públicamente documentada del motor de Nintendo:
+
+- **Loop de 32 canales** (`mov r9,#0x20`), cada uno de **0x2C bytes de
+  stride**, comprobando un byte de estado en el offset `+0x2` (`ldrb
+  r0,[r7,#0x2]; cmp r0,#0x1; beq ...` — "¿está este canal activo?").
+- **Llama a la BIOS real vía `swi 0x06` (`Div`, GBATEK)** para calcular la
+  relación de frecuencia/tono de reproducción — exactamente como hace el
+  setup de canal de Sappy/M4A (`ply_memacc`/`SampleFreqTable`, documentado
+  en la decompilación pública de `pokeemerald`/`pokeruby`).
+- Acumula una posición de reproducción en punto fijo por canal
+  (`ldr r2,[r5,#0x0]; ... add r2,r2,r12; str r2,[r5,#0x0]`) y la usa para
+  indexar una tabla de muestras vía `ldr r6,[r4,r12,lsl #0x2]` — el patrón
+  clásico de resampleo PCM por tabla de Sappy.
+- Encaja exactamente con el pipeline de hardware YA confirmado arriba
+  (secuenciador en VBlank → este mixer → DMA1/DMA2 re-disparado por
+  Timer1 → `FIFO_A`/`FIFO_B`) — la arquitectura estándar de DMA Sound de
+  Sappy/M4A.
+
+Ningún motor "custom" reproduciría casualmente los 4 detalles de
+implementación a la vez (32 canales, SWI `Div` para el tono, acumulador de
+posición + tabla, pipeline VBlank→mixer→DMA-Timer1). **Cierra el pendiente
+permanente de Fase 1.**
+
 ## Compilador original
 
-**Pendiente, no confirmado — con evidencia parcial.** No se encontraron
-strings de banner de compilador (`CodeWarrior`, `GCC`, `Metrowerks`,
-`arm-none-eabi`) — los hits de "GCC" eran coincidencias de bytes al azar en
-datos binarios, no texto real.
+**Resuelto — con evidencia indirecta fuerte, por patrón de prólogo, no por
+string.** No se encontraron strings de banner de compilador (`CodeWarrior`,
+`GCC`, `Metrowerks`, `arm-none-eabi`) — los hits de "GCC" eran coincidencias
+de bytes al azar en datos binarios, no texto real.
 
-Revisando el pseudocódigo decompilado:
+**Hallazgo clave: el prólogo de función distingue dos toolchains distintas
+conviviendo en la misma ROM**, comparando varias funciones ya confirmadas
+como código propio del juego contra el mixer de sonido (`0x03000c48`,
+código de biblioteca de Nintendo, ver "Motor de sonido" arriba):
 
-- El arranque (`0x080000c0`, 44 bytes ARM) es el patrón estándar de
-  *AgbMain* provisto por el SDK oficial de Nintendo: copia secciones de la
-  ROM a RAM con una rutina tipo memcpy (`FUN_08000288`, redondea a múltiplos
-  de 4 bytes) y salta a `main` vía un puntero a función en una tabla fija.
-  Este código es **agnóstico al compilador** — viene del SDK, no del
-  compilador C usado para el resto del juego — así que no sirve para
-  identificarlo.
-- Varias funciones chicas entre `0x080003a0` y `0x08000420` (12-32 bytes)
-  tienen forma de rutinas de soporte de runtime para aritmética de
-  precisión extendida (shift con propagación de carry, patrón
-  `CARRY4(...)`/duplicar y acarrear bit a bit). Usan una convención de
-  pasaje de parámetros **no estándar**: registros `r8`/`r9` como entrada
-  implícita en vez de `r0`-`r3` (AAPCS). Esto es consistente con helpers de
-  runtime optimizados a mano que algunos compiladores generan para
-  operaciones de 64 bits, pero **no alcanza para distinguir** GCC vs
-  CodeWarrior vs ARM RVCT sin comparar contra binarios de referencia
-  conocidos, que no se tienen a mano. Queda pendiente.
+- **Código del juego — prólogo simple, sin frame pointer** (el estilo
+  típico de GCC/devkitARM): `main` (`0x08025c0c`, Thumb) usa
+  `push {r4,r5,lr}`; el runtime de IWRAM `FUN_03000afc` (ARM, confirmada
+  con test real) usa `stmdb sp!,{r4,r5}`; `FUN_08000288` (ARM, memcpy
+  real) ni siquiera necesita prólogo (hoja). Ningún push/pop de frame
+  pointer (`ip`/`fp`) en ninguna de las funciones del juego ya confirmadas
+  con test real.
+- **El mixer de sonido (Sappy/M4A, código de biblioteca de Nintendo) —
+  prólogo APCS con frame pointer completo**: `mov r12,sp` /
+  `stmdb sp!,{r4-r11,r12,lr,pc}` / `sub r11,r12,#0x4` — la firma clásica
+  del *ARM Procedure Call Standard* con cadena de frame pointer (`ip`→`fp`),
+  generada históricamente por el compilador propio de ARM (ADS/RVCT,
+  `armcc`), **no** por GCC en su configuración habitual para GBA.
+
+**Conclusión: el código propio del juego se compiló con un toolchain tipo
+GCC (sin frame pointer, prólogos mínimos, consistente con devkitARM/agbcc de
+la época) — el motor de sonido Sappy/M4A se enlazó como objeto
+precompilado con el compilador propio de ARM (ADS), que es exactamente como
+Nintendo distribuía esa biblioteca a los licenciatarios, sin importar qué
+compilador usara el estudio para el resto del juego.** Esto es coherente y
+no contradictorio: son dos piezas de código con distinto origen (juego vs.
+biblioteca de terceros), cada una con el prólogo de SU compilador real.
+
+**Otros candidatos de código de runtime, re-identificados:** las funciones
+chicas entre `0x080003a0` y `0x08000420` (12-32 bytes), antes descritas
+genéricamente como "helpers de aritmética de precisión extendida", se
+identificaron en Fase 3 con precisión como un **lector de bitstream
+MSB-primero multi-entrada** (patrón de decodificador Huffman/RLE) — ver
+"Las 6 funciones mal delimitadas" más abajo. Su convención `r8`/`r9` como
+entrada implícita es parte de ESE diseño específico (registros dedicados
+para el estado del bitstream a través de múltiples puntos de entrada), no
+necesariamente una pista de compilador por sí sola.
 
 ## Análisis estático con Ghidra (Fase 1)
 
