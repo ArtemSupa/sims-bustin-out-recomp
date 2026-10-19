@@ -635,6 +635,20 @@ reutilizable, no es exclusivo de una fase).
   espalda y la "guarda" coincidía con el buffer siguiente — se
   reescribió rellenando todo el rango con un centinela.
   - **57/57 tests pasan en total.**
+- **`FUN_0804cd2c` (58ª función): CONFIRMADA — es la rutina de
+  división entera CON SIGNO del runtime del compilador.** Hasta
+  ahora solo estaba stubeada como "paso del tween" para probar
+  `FUN_0800d17c`. El ARM7TDMI no tiene instrucción de división en
+  hardware, así que esto es un helper de runtime clásico (división
+  binaria larga, signo por XOR antes de tomar valores absolutos,
+  truncamiento hacia cero). Si el divisor es `0`, llama a
+  `FUN_0804cdc0` — otro no-op real de 2 bytes — y retorna `0`.
+  Confirma que el "paso del tween" es literalmente
+  `distancia_restante / frames_restantes`. Probados 12 casos. **Bug
+  real de TEST (error aritmético mío, no de código):** calculé mal a
+  mano `123456/17` (esperaba 7261, es 7262) — corregido el valor
+  esperado.
+  - **58/58 tests pasan en total.**
 
 ### Siguiente paso (al retomar)
 

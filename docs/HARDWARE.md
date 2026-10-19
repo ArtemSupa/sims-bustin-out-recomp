@@ -881,8 +881,12 @@ de "tween" (interpolación hacia un objetivo en N frames).** Campos de
 la entrada: posición actual X/Y en `+0x24`/`+0x28`, objetivo X/Y en
 `+0x34`/`+0x38`, contador de frames restantes (16 bits) en `+0x3c`.
 Por cada eje: `delta = objetivo - actual`; llama a `FUN_0804cd2c(delta,
-contador)` (sin investigar, se stubea) que devuelve un "paso"; suma el
-paso a la posición actual; decrementa el contador en 1. Después copia
+contador)` que devuelve un "paso"; suma el paso a la posición actual;
+decrementa el contador en 1. **`FUN_0804cd2c` CONFIRMADA por
+separado** (ver sección dedicada más abajo): es la rutina de
+**división entera con signo** del runtime del compilador — el "paso"
+es literalmente `delta / contador` (distancia restante repartida en
+los frames que quedan), truncado hacia cero. Después copia
 la posición actual recién actualizada a `+0x1c`/`+0x20` (probablemente
 la posición "visible"/renderizada, separada de la posición "lógica" en
 `+0x24`/`+0x28` — permitiría que el renderizado interpole
@@ -910,6 +914,36 @@ funciona como índice hacia una tabla combinada con máscaras `0xF0`/
 `0x7`/shifts (líneas ~1260-1400 del `.c` generado) — tiene toda la
 forma de un cálculo de índice de sprite/tile combinando múltiples
 componentes de animación.
+
+### `FUN_0804cd2c` — CONFIRMADA: es la rutina de división entera con signo del runtime
+
+Hasta ahora solo estaba stubeada como "paso del tween" para probar
+`FUN_0800d17c`, sin leer su cuerpo. Investigada por separado: **es la
+rutina de división entera CON SIGNO del runtime del compilador**
+(`r0=dividendo`, `r1=divisor`, retorna el cociente) — el ARM7TDMI de
+la GBA no tiene instrucción de división en hardware, así que el
+compilador linkea esta rutina de software. Implementación clásica de
+"división binaria larga": alinea el divisor desplazándolo a la
+izquierda hasta acercarlo a la magnitud del dividendo, resta-y-
+desplaza acumulando el cociente bit a bit, con el signo del resultado
+calculado por XOR de los signos originales ANTES de tomar valores
+absolutos (truncamiento hacia CERO, no hacia `-infinito` — igual que
+la división con signo de C).
+
+- Si `divisor == 0`: llama a `FUN_0804cdc0` — que resultó ser otro
+  no-op REAL de 2 bytes (`bx lr`, mismo patrón que `FUN_0804c8c4`/
+  `FUN_0804c8ec` ya confirmados esta sesión) — y retorna `0` (sin
+  crash ni trap real en este build).
+
+Confirma que el "paso del tween" de `FUN_0800d17c` es literalmente
+`distancia_restante / frames_restantes` — un uso típico de división
+entera, no un cálculo especial. Probados 12 casos (positivo/positivo,
+negativo/positivo y combinaciones, división exacta, divisor mayor que
+el dividendo, números grandes, y división por cero). **Bug real de
+TEST (error aritmético mío, no de código):** calculé a mano
+`123456/17 = 7261`, pero el resultado correcto es `7262` (verificado:
+`17*7262=123454`, resto `2`) — corregido el valor esperado tras
+revisar la cuenta, no el código generado.
 
 ## Pendiente para Fase 1
 

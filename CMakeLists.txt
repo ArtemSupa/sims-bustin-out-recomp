@@ -308,3 +308,6 @@ add_lifted_function_test(test_func_08027a48 tests/runtime/test_func_08027a48.c
 
 add_lifted_function_test(test_func_0801f0e4 tests/runtime/test_func_0801f0e4.c
     FUNCS 0801f0e4)
+
+add_lifted_function_test(test_func_0804cd2c tests/runtime/test_func_0804cd2c.c
+    FUNCS 0804cd2c 0804cdc0)
