@@ -649,6 +649,20 @@ reutilizable, no es exclusivo de una fase).
   mano `123456/17` (esperaba 7261, es 7262) — corregido el valor
   esperado.
   - **58/58 tests pasan en total.**
+- **`FUN_0800d4f0` (59ª función): CONFIRMADA — NO es parte del tween,
+  es un mecanismo DISTINTO de movimiento a velocidad constante por
+  eje.** Era la función que `FUN_0800d17c` dispara al terminar un
+  tween, hasta ahora solo stubeada. Opera sobre el MISMO array de
+  108 bytes/entrada que el tween (`0x03002EF8`), con un acumulador
+  de fase de punto fijo por eje (X: `+0x60/+0x64/+0x68`, Y:
+  `+0x62/+0x66/+0x6a`, simétricos): suma velocidad a la fase
+  (truncada a 16 bits), extrae el byte alto sin signo como "pasos
+  enteros", lo multiplica por una dirección con signo, y suma el
+  resultado a la posición (`+0x1c`/`+0x20`, los mismos campos que el
+  tween). Probados 5 escenarios (ambos ejes en 0, solo X, solo Y con
+  dirección negativa, ambos juntos, y un caso de desborde de 16 bits
+  en el acumulador de fase) — pasaron todos en el primer intento.
+  - **59/59 tests pasan en total.**
 
 ### Siguiente paso (al retomar)
 

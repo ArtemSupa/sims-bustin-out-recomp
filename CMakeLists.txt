@@ -311,3 +311,7 @@ add_lifted_function_test(test_func_0801f0e4 tests/runtime/test_func_0801f0e4.c
 
 add_lifted_function_test(test_func_0804cd2c tests/runtime/test_func_0804cd2c.c
     FUNCS 0804cd2c 0804cdc0)
+
+add_lifted_function_test(test_func_0800d4f0 tests/runtime/test_func_0800d4f0.c
+    FUNCS 0800d4f0
+    EXTRA_SOURCES tests/runtime/stub_func_0800d4f0_deps.c)

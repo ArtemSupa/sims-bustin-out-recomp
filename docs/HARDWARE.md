@@ -894,11 +894,18 @@ suavemente), y fija el bit `0x40` de `flags`.
 
 **Hallazgo real de polaridad, encontrado y corregido durante el test:**
 ese mismo bit `0x40` recién fijado es lo que **DISPARA** (no lo que
-salta) una llamada inmediata a `FUN_0800d4f0(índice)` (sin investigar,
-se stubea) — la primera versión del test asumió la polaridad inversa
-(que bit `0x40` set significaba "ya hecho, saltar"), falló, y se
-corrigió la aserción después de releer el p-code con cuidado. El
-código generado estaba bien desde el principio.
+salta) una llamada inmediata a `FUN_0800d4f0(índice)` — la primera
+versión del test asumió la polaridad inversa (que bit `0x40` set
+significaba "ya hecho, saltar"), falló, y se corrigió la aserción
+después de releer el p-code con cuidado. El código generado estaba
+bien desde el principio.
+
+**`FUN_0800d4f0` CONFIRMADA por separado (ver sección dedicada más
+abajo): NO es parte del tween.** Es un mecanismo DISTINTO de
+movimiento a velocidad constante por eje (acumulador de fase de punto
+fijo), sobre el MISMO array/entrada — que el tween dispara al
+terminar, probablemente para encadenar una animación secundaria
+(órbita/wobble) una vez que el "sim" llega a su destino.
 
 **NO probadas (confirmadas como NO alcanzadas por el camino de test,
 pero NO verificadas línea por línea):** las sub-ramas de bit1/bit2/bit3
@@ -944,6 +951,49 @@ TEST (error aritmético mío, no de código):** calculé a mano
 `123456/17 = 7261`, pero el resultado correcto es `7262` (verificado:
 `17*7262=123454`, resto `2`) — corregido el valor esperado tras
 revisar la cuenta, no el código generado.
+
+### `FUN_0800d4f0` — CONFIRMADO: movimiento a velocidad constante por eje (NO es el tween)
+
+Es la función que `FUN_0800d17c` dispara cuando el bit `0x40` de
+`flags` se fija al terminar un "tween" (ver sección de arriba). Hasta
+ahora solo estaba stubeada. Investigada de punta a punta: **opera
+sobre el MISMO array de 108 bytes/entrada en `0x03002EF8`** (mismo
+`r0=índice` que recibe `FUN_0800d17c`, offset `índice*0x6c` —
+confirmado leyendo el literal pool real con Python), pero toca campos
+DISTINTOS a los del tween — es un mecanismo separado de movimiento a
+velocidad constante, con acumulador de fase de punto fijo clásico,
+simétrico por eje:
+
+| Eje | Velocidad (16b) | Acumulador de fase (16b) | Dirección con signo (16b) | Posición (32b) | Dependencia |
+|---|---|---|---|---|---|
+| X | `+0x64` | `+0x60` | `+0x68` | `+0x1c` | `FUN_0802725c` |
+| Y | `+0x66` | `+0x62` | `+0x6a` | `+0x20` | `FUN_08027218` |
+
+Para cada eje, si el campo de velocidad es `0`, no hace nada. Si no:
+
+1. `fase += velocidad` (16 bits, el resultado se guarda truncado a 16
+   bits de vuelta en el acumulador — overflow real de hardware, se
+   confirmó con test que el truncamiento ocurre ANTES de extraer el
+   paso, no después).
+2. `paso = (fase_truncada >> 8) & 0xFF` — el BYTE ALTO del
+   acumulador, SIN signo (0-255) — la cantidad de "pasos enteros"
+   acumulados desde la última vez (permite velocidades fraccionarias
+   de menos de 1 unidad por frame, típico de animación de punto fijo
+   8.8).
+3. Llama a `FUN_0802725c`/`FUN_08027218` (sin investigar) con
+   `r0=paso` — el caller asume que el registro `r0` sobrevive intacto
+   a la llamada (nunca vuelve a leer `paso` de memoria), así que
+   cualquier investigación futura de esas dos funciones debe
+   confirmar que no clobberean `r0`.
+4. `posición += paso * dirección` — la dirección (con signo) es lo
+   que le da sentido/magnitud al movimiento; el `paso` extraído en el
+   punto 2 es siempre positivo o cero.
+
+Ambos ejes son completamente independientes entre sí (probado con los
+4 combos: ninguno activo, solo X, solo Y, ambos a la vez) y
+comparten los mismos campos de posición (`+0x1c`/`+0x20`) que ya usa
+el tween — compatible con una animación secundaria (órbita/wobble)
+que arranca justo cuando el tween llega a destino.
 
 ## Pendiente para Fase 1
 
