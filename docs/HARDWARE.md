@@ -56,6 +56,25 @@ compila dentro del binario cuando el juego usa el driver de EEPROM. Se
 descartaron SRAM y Flash: no aparece ninguna string `SRAM`/`FLASH` en la ROM.
 (Hallazgo del script `tools/analysis/scan_rom_strings.py`.)
 
+**Formato de sector y checksum confirmados (Fase 3, tests funcionales
+reales).** El buffer de guardado en RAM vive en `0x03005d90` (IWRAM).
+`FUN_08037f54` "formatea" los primeros 16 bytes: copia una plantilla
+REAL de la ROM en `0x0806a17c` (bytes ASCII tipo `"ASIE0000"` seguidos
+de `0xFF80,0,0,0`) vía memcpy real, calcula un checksum de
+complemento-a-16-bits sobre las 8 halfwords del bloque, y lo escribe
+en el último halfword (offset `0xE`) — después de esto, la suma de
+las 8 halfwords da 0 módulo 65536. `FUN_08037f94` es la VALIDACIÓN
+inversa: llama a `FUN_08037fec` (sin investigar, probable carga desde
+el chip EEPROM), recalcula el mismo checksum (si no da 0, sector
+inválido) y compara 8 bytes del buffer contra la misma plantilla de
+ROM byte a byte (gotcha "LS" de nuevo, límite 7 → 8 comparaciones) —
+si checksum válido Y firma coincide, retorna 1; si no, 0.
+`FUN_08037b90` recorre 4 slots (`0x03005da4`, stride 40 bytes) del
+mismo buffer, leyendo un byte-flag por slot en `0x03005d90+0xB4+i`
+para decidir si memset-earlos (flag==0) o procesarlos vía
+`FUN_0801bb68` (flag!=0, sin investigar). Ver `docs/PROGRESS.md` para
+el detalle de los tests.
+
 ## Motor de sonido
 
 **Pendiente de identificar la marca (M4A/Sappy vs. otro), pero ya hay

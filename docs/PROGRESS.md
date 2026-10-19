@@ -802,6 +802,38 @@ reutilizable, no es exclusivo de una fase).
     `FUN_08011a74` (114B), `FUN_080278e4` (154B), `FUN_08024d18` (56B),
     `FUN_08047084` (50B), `FUN_0803804c` (32B), `FUN_0804ccb0` (62B).
 
+- **Tercer lote, 8 funciones más confirmadas (106/106 tests), todas
+  del barrido "todo lo que falte".** `FUN_0801ad2c` (resuelve offsets
+  relativos de 16 bits guardados en una tabla REAL de la ROM
+  `0x08052e08` hacia punteros absolutos en un struct destino en
+  `0x03001980`, con stride doble `i*40 + j*20` — probado con los datos
+  reales de la ROM, sin fabricar fixtures). `FUN_08027b20` (arma una
+  entrada de 16 bytes de un sub-allocator en `0x03001dc0`: reserva un
+  header de 16 bytes y calcula la región libre restante, limpia el
+  header, e incrementa un contador global en `0x03001dd0` que NO está
+  indexado — vive justo después del slot 0). `FUN_08041258` (secuencia
+  fija de 7 llamadas a dependencias nuevas sin investigar, con
+  argumentos derivados de memoria real). `FUN_0802d0b8` (sin
+  parámetros: arma un **doble buffer sombra de OAM** con la plantilla
+  real de la ROM, 128 iteraciones — el número exacto de sprites de
+  hardware — y dispara un DMA3 real hacia OAM, `0x07000000`).
+  **Hallazgo real importante: `FUN_08037f54`/`FUN_08037f94` son el par
+  formato/validación de un sector de 16 bytes del buffer de guardado
+  en `0x03005d90`**, usando una plantilla+firma REAL de la ROM en
+  `0x0806a17c` (bytes ASCII tipo "ASIE0000") y un checksum de
+  complemento-a-16-bits sobre 8 halfwords — probado reusando la
+  función de formato real como setup del validador, con 3 casos
+  (válido, firma corrupta con checksum compensado para aislar esa
+  rama, checksum corrupto). `FUN_0803bfc4` (inicializa 2 pools de
+  recursos llamando a 2 dependencias de alloc ya stubeadas). `FUN_08037b90`
+  recorre los 4 slots del mismo buffer de guardado, decidiendo por
+  slot si procesarlo o limpiarlo según un byte-flag — **hallazgo real:
+  contiene un "loop interno" que lee el retorno de una dependencia sin
+  investigar pero JAMÁS itera de verdad (su contador arranca en 0),
+  así que ambas ramas convergen al mismo destino sin importar el
+  valor de retorno** — confirmado forzando distintos retornos del
+  stub y verificando que el control de flujo no cambia.
+
 ### Siguiente paso (al retomar)
 
 El usuario pidió explícitamente ("termina con todo lo que falte
@@ -809,16 +841,14 @@ entonces" → "Todo, incluidos los pendientes permanentes") cerrar TODO
 lo que el proyecto tiene documentado como pendiente en cualquier fase.
 Orden sugerido para lo que queda:
 
-1. Investigar o stubear las 7 dependencias transitivas nuevas de este
-   lote (ver arriba) y las que sigan apareciendo.
-2. Seguir con el resto de las ~27 funciones chicas sin tocar del
-   barrido original de "todo lo que falte": `08000618`(562B),
-   `0801155c`(208B), `0801ad2c`(90B), `08027b20`(64B), `0802d0b8`(98B),
-   `08037b90`(114B), `08037f54`(54B), `08037f94`(74B), `0803bfc4`(82B),
-   `08041258`(62B), `08048a58`(148B), `08027864`(120B) y
-   `080278e4`(154B, ya referenciada arriba) — además de los 3
-   wrappers deferidos (`080119b0`, `08026908`, `0802c6b0`) que dependen
-   de esas dos últimas.
+1. Investigar o stubear las dependencias transitivas nuevas que van
+   apareciendo (`FUN_08037e9c`, `FUN_08037e6c`, `FUN_0801bb68` de este
+   lote, más las 7 del lote anterior).
+2. Seguir con el resto de las funciones chicas sin tocar del barrido
+   original de "todo lo que falte": `08000618`(562B), `0801155c`(208B),
+   `08048a58`(148B), `08027864`(120B) y `080278e4`(154B, ya referenciada
+   arriba) — además de los 3 wrappers deferidos (`080119b0`,
+   `08026908`, `0802c6b0`) que dependen de esas dos últimas.
 3. Corregir a mano los límites de las 6 funciones mal delimitadas en
    `symbols/` (probablemente fusionarlas en una función con varios
    puntos de entrada).
