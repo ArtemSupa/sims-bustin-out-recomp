@@ -700,6 +700,21 @@ reutilizable, no es exclusivo de una fase).
   - **67/67 tests pasan en total. Con esto, NO queda ninguna
     sub-rama de `FUN_0800d17c` sin investigar o sin test** (las 3
     que quedaban deferidas desde la sesión anterior).
+- **El camino "multi-pad" (`>=2`) de `FUN_0801f168`, CONFIRMADO con
+  test funcional real (68ª función) — cierra el último pendiente de
+  esa función.** Resuelve una duda documentada desde antes: los
+  "slots" A y C NO son valores únicos, son arrays de 4 entradas de
+  16 bits cada uno. El array A se actualiza completo cada frame (4
+  vueltas de loop, mismo gotcha "LS" de ARM) desde una fuente cruda
+  nueva (`0x03004268`, sin investigar quién la puebla); el array C
+  usa `REG_KEYINPUT^0x3FF` pero solo toca la entrada que indica el
+  byte selector (`0x03004111`), dejando las otras 3 intactas. El
+  contador de inactividad depende solo de `A[selector]`, nunca de C.
+  Confirmado ejecutando el código real con un arnés a lo largo de
+  varios frames — el primer intento asumió que C era un valor único
+  compartido (como en el camino simple) y se contradijo con los
+  resultados; se corrigió releyendo el p-code con cuidado.
+  - **68/68 tests pasan en total.**
 
 ### Siguiente paso (al retomar)
 

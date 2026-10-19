@@ -745,7 +745,7 @@ un test — son candidatos fuertes, no hechos verificados):**
 | Función(es) | Registros tocados | Hipótesis |
 |---|---|---|
 | `FUN_0801f8a8` (llamada por `main`) | `IME`, `DISPSTAT` | **CONFIRMADO con test funcional** (`tests/runtime/test_func_0801f8a8.c`): pone `IME=1` PRIMERO, después habilita `VBlank`+`Timer1` en `IE` (`0x11`) y el bit de IRQ en `DISPSTAT` (`0x08`) — orden inverso al "canónico" del AGB SDK (normalmente `DISPSTAT`/`IE` antes de `IME`, para no activar interrupciones a medio configurar); fidelidad al p-code real, no se "corrigió" el orden |
-| `FUN_0801f168` (llamada cada vuelta por `FUN_08027cac`) | `KEYINPUT` (dos veces) | **CONFIRMADO con test funcional** (ver detalle abajo): lectura de pad, dos caminos probados (deshabilitado + simple), el camino multi-pad (GCN Link) queda pendiente |
+| `FUN_0801f168` (llamada cada vuelta por `FUN_08027cac`) | `KEYINPUT` (dos veces) | **CONFIRMADO con test funcional, los 3 caminos: deshabilitado, simple y multi-pad** (ver detalle abajo) |
 | `FUN_080393d4` | `BLDCNT`, `BLDY` | **CONFIRMADO con test funcional:** `SetFade(bldcnt_bits, bldy_value)` — `BLDCNT=(r0&0xFFFF)\|0x80`, `BLDY=r1&0xFFFF` clampeado a máximo 16 |
 | `FUN_08039e78` | (instala punteros, no toca I/O directo) | **CONFIRMADO con test funcional:** mismo patrón de "instalar dos punteros" que `FUN_0802ce7c`/`FUN_08016a48`, no es en sí una función de blend — el hit de I/O venía de un cómputo muerto (mismo no-op `FUN_0804c8c4` de por medio) |
 | `FUN_08039588` (sin probar todavía, mismo patrón que `FUN_080393d4`) | `BLDCNT`, `BLDY` | Candidato fuerte a ser otro `SetFade`, sin confirmar |
@@ -815,10 +815,50 @@ instrucción por instrucción:
         clásico contador de "frames sin input" (auto-scroll de menú,
         animación idle, etc.).
 
-**No probado:** el camino multi-pad (`>= 2`), ni qué escribe
-`0x03004111`/`0x03004110` para activarlo, ni el significado real de
-que los slots A y C puedan divergir (¿doble-buffer de un frame?
-¿historial para distintos tipos de detección de "doble click"?).
+**ACTUALIZACIÓN: camino multi-pad (`>= 2`) — CONFIRMADO con test
+funcional real.** Resuelve de paso la duda anterior sobre si
+`0x03004220` era un array: **SÍ lo es, de 4 entradas de 16 bits —
+y lo mismo pasa con `0x03004238`/`0x03004248`/`0x03004250`/
+`0x03004218`** (los slots A y C son arrays de 4, no valores únicos;
+el camino "simple" de arriba solo toca la entrada `0`, por eso
+parecían valores sueltos).
+
+- **Array A** (actual `0x03004220`, anterior `0x03004270`, pressed
+  `0x03004228`, released `0x03004230`): un loop de **4 vueltas**
+  (mismo gotcha "LS" de ARM) procesa las 4 entradas SIEMPRE, sin
+  importar el selector. El "down" de cada entrada viene de un array
+  NUEVO, crudo, en `0x03004268` — sin XOR ni transformación (se
+  asume ya activo-alto; qué lo puebla sigue sin investigarse,
+  probablemente el receptor del link de GameCube). Misma fórmula
+  clásica `pressed=D&(D^prev)` / `released=prev&(D^prev)` por
+  entrada.
+- **Array C** (actual `0x03004238`, anterior `0x03004248`, pressed
+  `0x03004250`, released `0x03004218`): el "down" viene de
+  `REG_KEYINPUT ^ 0x3FF` (igual que el camino simple), pero **solo
+  se actualiza la entrada en el índice que indica el byte selector**
+  (`*(0x03004111)`) — las otras 3 entradas quedan intactas ese
+  frame. Esto resuelve la duda anterior: NO es que A y C puedan
+  "divergir" de forma rara — C es un array selector-indexado por
+  diseño, mientras A se actualiza completo cada frame.
+- **Contador de inactividad** (`0x03004240`): depende
+  EXCLUSIVAMENTE de `A[selector] & 0x3FF` — confirmado que mover
+  botones de `REG_KEYINPUT` (que solo afecta C) NO cambia el
+  contador, solo lo hace actividad en la fuente seleccionada del
+  array A.
+
+Confirmado EJECUTANDO el código real con un arnés descartable a lo
+largo de varias llamadas consecutivas (no hay fórmula de referencia
+externa contra la cual verificar esta lógica de combinación de
+fuentes de pad — es puramente específica del juego). **Primer
+intento del arnés llevó a una contradicción** (asumí que el array C
+era un solo valor compartido, como parecía en el camino simple) —
+se resolvió releyendo el p-code con cuidado y confirmando que C
+también es un array de 4, indexado por el selector.
+
+**Sigue sin investigar:** qué popula el array crudo `0x03004268` y
+qué escribe `0x03004110`/`0x03004111` para activar este camino
+(candidatos: el cluster de comunicación serie / GCN Link ya
+identificado en la tabla de arriba).
 
 ### `FUN_0801f0e4` — CONFIRMADO: limpia TODO el bloque de estado del pad
 
