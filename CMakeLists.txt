@@ -402,3 +402,43 @@ add_lifted_function_test(test_func_08035188 tests/runtime/test_func_08035188.c
 
 add_lifted_function_test(test_func_08035128 tests/runtime/test_func_08035128.c
     FUNCS 08035128 0803513c 08035164 08035188)
+
+add_lifted_function_test(test_func_0801f004 tests/runtime/test_func_0801f004.c
+    FUNCS 0801f004)
+
+add_lifted_function_test(test_func_0803807c tests/runtime/test_func_0803807c.c
+    FUNCS 0803807c)
+
+add_lifted_function_test(test_func_080458d0 tests/runtime/test_func_080458d0.c
+    FUNCS 080458d0)
+
+add_lifted_function_test(test_func_0804ccf0 tests/runtime/test_func_0804ccf0.c
+    FUNCS 0804ccf0
+    RECORD_DISPATCH)
+
+add_lifted_function_test(test_func_0800dda4 tests/runtime/test_func_0800dda4.c
+    FUNCS 0800dda4
+    EXTRA_SOURCES tests/runtime/stub_func_0800ddcc.c)
+
+add_lifted_function_test(test_func_0800d600 tests/runtime/test_func_0800d600.c
+    FUNCS 0800d600 0800dda4
+    EXTRA_SOURCES tests/runtime/stub_func_0800ddcc.c)
+
+add_lifted_function_test(test_func_08011a48 tests/runtime/test_func_08011a48.c
+    FUNCS 08011a48
+    EXTRA_SOURCES tests/runtime/stub_func_08011a74.c)
+
+add_lifted_function_test(test_func_08044fc0 tests/runtime/test_func_08044fc0.c
+    FUNCS 08044fc0 0801f004)
+
+add_lifted_function_test(test_func_0802ead8 tests/runtime/test_func_0802ead8.c
+    FUNCS 0802ead8
+    EXTRA_SOURCES tests/runtime/stub_func_080278e4.c tests/runtime/stub_func_08024d18.c)
+
+add_lifted_function_test(test_func_08046ef0 tests/runtime/test_func_08046ef0.c
+    FUNCS 08046ef0 08027ab4
+    EXTRA_SOURCES tests/runtime/stub_func_08047084.c)
+
+add_lifted_function_test(test_func_0803801c tests/runtime/test_func_0803801c.c
+    FUNCS 0803801c 0803807c
+    EXTRA_SOURCES tests/runtime/stub_func_0803804c.c tests/runtime/stub_func_0804ccb0.c)

@@ -973,6 +973,104 @@ reescribió rellenando TODO el rango (8 buffers + los 2 huecos reales
 entre ellos) con un centinela y verificando que solo las 32 words de
 los 8 buffers queden en 0, con los huecos intactos.
 
+## Dependencias chicas confirmadas — barrido de "todo lo que falte"
+
+Tras cerrar las últimas funciones grandes de Fase 3, el usuario pidió
+explícitamente cerrar TODO lo pendiente del proyecto ("termina con
+todo lo que falte entonces" → "Todo, incluidos los pendientes
+permanentes"). Esta sección documenta los hallazgos de direcciones e
+idioms de las dependencias chicas confirmadas en ese barrido (ver
+`docs/PROGRESS.md` para la narrativa completa y los bugs de test).
+
+**Primer lote (18 funciones, 87/87 tests):**
+- `FUN_0803c58c` (8B): limpia `*(0x03002170)`.
+- `FUN_08027dd0`/`FUN_08027dc0`: init de un slot rotativo en
+  `0x03004390` — `word0=0x80|r0`, `word1=r1`, `word2=r2`, resto 0.
+- `FUN_0801178c`/`FUN_08011bf8`: memset de 8/0x14 bytes vía la
+  `FUN_08027a48` real (memset confirmada).
+- `FUN_08011a20` (limpia `0x03003164` + 12 vueltas sobre
+  `0x030032F0`, stride 8, llamando a `FUN_0801178c`) /
+  `FUN_08011bd0` (limpia `0x03003350` + 12 vueltas sobre
+  `0x03003170`, stride 0x14, llamando a `FUN_08011bf8`) /
+  `FUN_080117bc` (trampolín de ambas + limpia `0x03003160`).
+- `FUN_0801f314`: limpia 4 words desde `0x03004258`.
+- `FUN_08037c74`: memset de 2040 bytes en `*(0x03005D90)+0x10` vía
+  `FUN_08027a48` real.
+- `FUN_0801f998`: **`SetVCountIRQ(line)`** real del AGB SDK
+  (`REG_IE|=4`, `REG_DISPSTAT=(prev|0x20)|(line<<8)`). `FUN_08046fb0`
+  es su llamador (limpia `0x03007388` primero).
+- `FUN_0801f944`: **`SetCallback2(puntero)`**, idéntica idiom a
+  `FUN_0801f8ec` ya confirmada, sobre `struct+0x08` de
+  `*(0x03004280)`: puntero no-nulo se instala tal cual, cero instala
+  el default `FUN_0801fab0` (`0x0801FAB1`).
+- `FUN_0802d130`: limpia 1 byte + un array de 32 bytes.
+- `FUN_0803513c`/`FUN_08035164`/`FUN_08035188`: el **`ClearGpuMemory`**
+  real del arranque del AGB SDK — 3 DMA3 de fuente fija que limpian
+  VRAM (`0x06000000`), OAM (`0x07000000`) y Palette RAM (`0x05000000`)
+  respectivamente, con `DMA3SAD/DAD/CNT` verificados exactos
+  (`0x8100C000`/`0x85000100`/`0x81000200`). `FUN_08035128` las
+  encadena — cierra la última dependencia stubeada de `FUN_080350a4`
+  (una de las 29 funciones de `main`).
+
+**Segundo lote (11 funciones, 98/98 tests):**
+- `FUN_0801f004` (22B): **"BeginRead(buffer)"** — dado un puntero a un
+  buffer con prefijo de longitud (patrón de streams del AGB SDK), arma
+  un iterador de 3 punteros en `0x03001b94` (actual=buffer),
+  `0x03001b9c` (siguiente=buffer+4, salta el prefijo) y `0x03001b98`
+  (fin=buffer+`*buffer`). Retorna 0.
+- `FUN_0803807c` (10B): copia 16 bits de `0x03005d80` a
+  `REG_DISPSTAT` (`0x04000004`) — un "ApplySavedDispstat".
+- `FUN_080458d0` (40B): inicializa la entrada `índice` (stride 16
+  bytes) del array en `0x03002200`: `word0=índice`, `word1=0`, byte en
+  offset+8 con bit0x1 limpio (preserva el resto), `word3(+0xC)=0`.
+- `FUN_0804ccf0` (2B): el trampolín genérico `bx r0` /
+  `dispatch_call()` — ya aparecía como dependencia de varios handlers
+  (VCount, HBlank); ahora tiene su propio test dedicado.
+- `FUN_0800dda4` (34B): llama 4 veces (gotcha "LS", límite 3→4) a
+  `FUN_0800ddcc` (56B, sin investigar) ignorando su propio parámetro, y
+  después inicializa una cabecera de struct en `0x03002ef0`:
+  `word0=2`, halfword en `+4=0`.
+- `FUN_0800d600` (36B): trunca su parámetro a 16 bits (idiom
+  LSL#16+LSR#16), llama a la `FUN_0800dda4` real, y completa la MISMA
+  cabecera `0x03002ef0` con OR (`word0|=2`, halfword en
+  `+4|=(param&0xFFFF)|0x40`) — confirma que ambas funciones comparten
+  la misma estructura de cabecera.
+- `FUN_08011a48` (38B): recorre las 12 entradas (gotcha "LS", límite
+  `0xb`→12) del array `0x030032F0` — EL MISMO array que usa
+  `FUN_08011a20` — y llama a `FUN_08011a74` (114B, sin investigar)
+  para cada entrada con bit0x1 puesto en su byte0.
+- `FUN_08044fc0` (42B): guarda un "modo" byte en `0x030021f8`, hace
+  lookup en una tabla REAL de punteros de la ROM en `0x08D7419C`
+  (`tabla[modo]`), llama a la `FUN_0801f004` real sobre el puntero
+  encontrado (BeginRead), y fija `0x030021f9` en `0x20` si modo==2 o
+  `0x2c` si no.
+- `FUN_0802ead8` (42B): combina los retornos de dos dependencias sin
+  investigar (`FUN_080278e4` 154B con r0=0x8000; `FUN_08024d18` 56B
+  con r1=0x80, r2=0x100 — r0 queda con basura de la llamada anterior,
+  NO es un argumento real) guardándolos en `0x03001e30`/`0x03001e34`
+  respectivamente, y limpia 8 bytes en `0x03005868`.
+- `FUN_08046ef0` (44B): escribe un contador en `0x03002250+0x2`,
+  **espera activa** mientras `*(0x03002250)!=0` (el loop lee el valor
+  UNA sola vez antes de entrar — depende de que una IRQ externa lo
+  limpie, igual que los loops de `FUN_0803d850`), llama a
+  `FUN_08047084` (50B, sin investigar), hace un `memcpy` real
+  (`FUN_08027ab4` ya confirmada) de `count*16` bytes a `0x03002304`, y
+  **vuelve a poner el mismo flag de espera en 1**
+  (`0x03002304 - 0xB4 == 0x03002250` — confirma que ambos literales
+  apuntan a la misma cabecera de struct: offset 0 = flag
+  ocupado/listo, offset 2 = contador).
+- `FUN_0803801c` (46B): llama a `FUN_0803804c` (32B, sin investigar)
+  una vez con `(r0,r1,r2)`; si `count(r1)>0`, itera `count` veces
+  llamando a `FUN_0804ccb0` (62B, sin investigar) con `((uint16_t)r0_i,
+  r2_i)` incrementando `r0` de 1 en 1 y `r2` de 8 en 8; siempre cierra
+  llamando a la `FUN_0803807c` real.
+
+**Dependencias transitivas descubiertas en este barrido, todavía sin
+investigar (stubeadas con doble de prueba que solo registra
+llamada+argumentos):** `FUN_0800ddcc` (56B), `FUN_08011a74` (114B),
+`FUN_080278e4` (154B), `FUN_08024d18` (56B), `FUN_08047084` (50B),
+`FUN_0803804c` (32B), `FUN_0804ccb0` (62B).
+
 ## `FUN_0800d17c` — la función más grande de Fase 3: update de hasta 4 "sims"
 
 **CONFIRMADO con test funcional parcial** (`tests/runtime/

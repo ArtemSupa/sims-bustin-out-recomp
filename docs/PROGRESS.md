@@ -736,41 +736,102 @@ reutilizable, no es exclusivo de una fase).
   código generado.
   - **69/69 tests pasan en total. Con esto, NO queda ninguna función
     grande pendiente en Fase 3.**
+- **Primer lote de 18 dependencias chicas confirmadas (87/87 tests),
+  parte del pedido explícito del usuario de "terminar con todo lo que
+  falte" (incluye los pendientes permanentes).** `FUN_0803c58c` (limpia
+  un flag de 4 bytes), `FUN_08027dd0`/`FUN_08027dc0` (init de un slot
+  rotativo con flag `0x80|índice`), `FUN_0801178c`/`FUN_08011bf8`
+  (memset de 8/0x14 bytes vía la `FUN_08027a48` real), `FUN_08011a20`/
+  `FUN_08011bd0` (loops de 12 vueltas — gotcha "LS" de nuevo, límite
+  `0xb`→12 — sobre los arrays `0x030032F0`/`0x03003170`), `FUN_080117bc`
+  (trampolín de las dos anteriores), `FUN_0801f314` (limpia 4 words en
+  `0x03004258`), `FUN_08037c74` (memset de 2040 bytes vía `08027a48`
+  real), `FUN_0801f998` (`SetVCountIRQ` confirmada) + `FUN_08046fb0`
+  (su llamador), `FUN_0801f944` (`SetCallback2`, misma idiom que
+  `FUN_0801f8ec` — **bug real de test corregido**: el primer intento
+  asumió `r0` booleano en vez de puntero de callback, con los dos
+  resultados exactamente intercambiados), `FUN_0802d130` (limpia 33
+  bytes), y `FUN_0803513c`/`FUN_08035164`/`FUN_08035188`/`FUN_08035128`
+  (el `ClearGpuMemory` real del arranque: 3 DMA3 de fuente fija que
+  limpian VRAM+OAM+Palette RAM, con los registros `DMA3SAD/DAD/CNT`
+  verificados exactos — cierra la última dependencia que quedaba
+  stubeada de `FUN_080350a4`, una de las 29 funciones de `main`).
+- **Segundo lote, 11 funciones más confirmadas (98/98 tests).**
+  `FUN_0801f004` ("BeginRead(buffer)": arma un iterador de 3 punteros —
+  actual/siguiente/fin — sobre un buffer con prefijo de longitud en
+  `0x03001b94/98/9c`), `FUN_0803807c` (copia 16 bits de `0x03005d80` a
+  `REG_DISPSTAT`, un "ApplySavedDispstat"), `FUN_080458d0` (inicializa
+  una entrada de 16 bytes de un array en `0x03002200`: word0=índice,
+  word1=0, limpia bit0x1 de un byte, word3=0), `FUN_0804ccf0` (el
+  trampolín genérico `bx r0`/`dispatch_call` — ya se usaba como
+  dependencia de varios handlers, ahora tiene su propio test),
+  `FUN_0800dda4` (llama 4x — gotcha "LS" otra vez, límite 3→4 — a
+  `FUN_0800ddcc` sin investigar, e inicializa una cabecera en
+  `0x03002ef0`) y `FUN_0800d600` (trunca su parámetro a 16 bits, llama
+  a la `FUN_0800dda4` real, y completa esa MISMA cabecera con OR —
+  confirma que ambas comparten struct), `FUN_08011a48` (recorre las 12
+  entradas del array `0x030032F0` — el mismo de `FUN_08011a20` — y
+  llama a `FUN_08011a74` sin investigar para cada entrada con bit0x1
+  activo), `FUN_08044fc0` (guarda un "modo" byte, hace lookup en una
+  tabla REAL de la ROM en `0x08D7419C` y llama a la `FUN_0801f004` real
+  sobre el puntero encontrado, y fija un byte final según el modo),
+  `FUN_0802ead8` (combina los retornos de dos dependencias sin
+  investigar — `FUN_080278e4`/`FUN_08024d18` — y limpia 8 bytes en
+  `0x03005868`), `FUN_08046ef0` (espera activa sobre un flag en
+  `0x03002250`, llama a `FUN_08047084` sin investigar, hace un
+  `memcpy` real de `count*16` bytes a `0x03002304` vía la `FUN_08027ab4`
+  ya confirmada, y **vuelve a poner el MISMO flag de espera en 1** —
+  `0x03002304-0xB4 == 0x03002250`, confirma que ambos literales
+  apuntan a la misma cabecera de struct), y `FUN_0803801c` (itera
+  `count` veces llamando a `FUN_0804ccb0` sin investigar, y siempre
+  cierra llamando a la `FUN_0803807c` real).
+  - **Dos bugs reales de TEST encontrados y corregidos:** en
+    `FUN_0802ead8`, el stub de `FUN_08024d18` registraba `r0` como si
+    fuera un argumento real, pero el pcode nunca reasigna `r0` antes de
+    esa llamada — queda con el valor de retorno que dejó la llamada
+    anterior a `FUN_080278e4` (reutilización de registro, no un
+    argumento) — corregido para registrar `r1`/`r2`, los que sí se
+    arman explícitamente. En `FUN_08046ef0`, el primer intento preseteó
+    el flag de espera activa en 0 y LUEGO lo volvió a escribir en
+    `0xFFFF` pensando que `dest-0xB4` era una dirección distinta a
+    `0x03002250` — como es la MISMA dirección, eso deshacía el preset y
+    **colgó el proceso de prueba** (detectado con `timeout` antes de
+    asumir que era un bug real del código generado).
+  - Quedan sin investigar (stubeadas, nuevas dependencias
+    transitivas descubiertas en este lote): `FUN_0800ddcc` (56B),
+    `FUN_08011a74` (114B), `FUN_080278e4` (154B), `FUN_08024d18` (56B),
+    `FUN_08047084` (50B), `FUN_0803804c` (32B), `FUN_0804ccb0` (62B).
 
 ### Siguiente paso (al retomar)
 
-1. Corregir a mano los límites de las 6 funciones mal delimitadas en
-   `symbols/` (probablemente fusionarlas en una función con varios puntos
-   de entrada) cuando haga falta liftearlas de verdad.
-2. Decidir cómo inicializar los literal pools de funciones copiadas a
+El usuario pidió explícitamente ("termina con todo lo que falte
+entonces" → "Todo, incluidos los pendientes permanentes") cerrar TODO
+lo que el proyecto tiene documentado como pendiente en cualquier fase.
+Orden sugerido para lo que queda:
+
+1. Investigar o stubear las 7 dependencias transitivas nuevas de este
+   lote (ver arriba) y las que sigan apareciendo.
+2. Seguir con el resto de las ~27 funciones chicas sin tocar del
+   barrido original de "todo lo que falte": `08000618`(562B),
+   `0801155c`(208B), `0801ad2c`(90B), `08027b20`(64B), `0802d0b8`(98B),
+   `08037b90`(114B), `08037f54`(54B), `08037f94`(74B), `0803bfc4`(82B),
+   `08041258`(62B), `08048a58`(148B), `08027864`(120B) y
+   `080278e4`(154B, ya referenciada arriba) — además de los 3
+   wrappers deferidos (`080119b0`, `08026908`, `0802c6b0`) que dependen
+   de esas dos últimas.
+3. Corregir a mano los límites de las 6 funciones mal delimitadas en
+   `symbols/` (probablemente fusionarlas en una función con varios
+   puntos de entrada).
+4. Intentar identificar la marca exacta del motor de sonido (Sappy/M4A
+   vs. custom) y el compilador original — los dos pendientes
+   permanentes de Fase 1, no bloqueantes pero incluidos explícitamente
+   en el pedido del usuario.
+5. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
    cada test que lo necesita lo hace a mano.
-3. Seguir escribiendo tests funcionales reales para más de las 384
-   funciones que ya compilan (42 hechas al cierre de esta sesión) — con
-   28 de las 29 funciones de `main` ya cubiertas, el tramo natural
-   siguiente es: (a) `FUN_0801f168` (el candidato a lectura de pad, 342
-   bytes, loop de 3 fuentes — la última de las 29 sin probar), (b) los
-   7+1 subsistemas sin nombrar que llama `FUN_08027cac`, o (c) las
-   funciones del menú principal.
-4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
+6. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
-5. ~~Investigar qué inicializa el PUNTERO que vive en `0x03004280`~~
-   **RESUELTO.** `FUN_0801f854` lo instala (`*(0x03004280)=0x030042D0`)
-   y de paso dispara las dos transferencias DMA3 reales que pueblan
-   `_user_irq_handler` y la tabla de sub-handlers de IRQ en `0x03004290`
-   — cierra también ese pendiente histórico de Fase 1. Ver
-   `docs/HARDWARE.md`, "Código copiado a IWRAM en runtime". Sigue sin
-   rastrear cómo se arman los buffers de 24 bytes en `+0xD0/+0xF0/+0x110`
-   del mismo struct.
-6. ~~Identificar qué representa el valor de retorno de `FUN_08027e20`~~
-   **RESUELTO** (dirty flag por comparación, ver más arriba) ~~y los
-   7+1 subsistemas que llama sin nombrar~~ **RESUELTO: los 7+1 ya
-   tienen test funcional real.** Próximo tramo natural: las
-   dependencias todavía sin investigar que quedaron stubeadas (ej.
-   `FUN_0803d850`, `FUN_0803a41c`, `FUN_0800d4f0`, las 3 sub-ramas de
-   `FUN_0800d17c`), el camino multi-pad de `FUN_0801f168`, o las
-   funciones del menú principal.
 
 ### Hecho
 
