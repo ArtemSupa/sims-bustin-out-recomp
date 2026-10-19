@@ -663,6 +663,18 @@ reutilizable, no es exclusivo de una fase).
   dirección negativa, ambos juntos, y un caso de desborde de 16 bits
   en el acumulador de fase) — pasaron todos en el primer intento.
   - **59/59 tests pasan en total.**
+- **Kit de trigonometría/vectores en punto fijo (60ª a 65ª función),
+  las 6 dependencias que usan las 3 sub-ramas sin probar de
+  `FUN_0800d17c` (bits 1/2/3): `FUN_08027218` (seno Q16),
+  `FUN_0802725c` (coseno Q16), `FUN_080272a8` (seno Q8, wrapper de
+  la anterior con `>>8` aritmético), `FUN_080272bc` (coseno Q8,
+  idem), `FUN_080272d0` (multiplicación Q8 con signo, truncada hacia
+  cero), `FUN_080273a0` (suma de vectores 2D de 32 bits).** Todas
+  confirmadas contra la fórmula de referencia (seno/coseno via
+  `<math.h>` en el propio test, multiplicación/suma via aritmética
+  directa) — 26 ángulos probados para cada tabla trigonométrica, con
+  coincidencia exacta. Las 6 pasaron en el primer intento.
+  - **65/65 tests pasan en total.**
 
 ### Siguiente paso (al retomar)
 

@@ -952,6 +952,45 @@ TEST (error aritmético mío, no de código):** calculé a mano
 `17*7262=123454`, resto `2`) — corregido el valor esperado tras
 revisar la cuenta, no el código generado.
 
+### Kit de trigonometría/vectores en punto fijo — CONFIRMADO, usado por las sub-ramas de `FUN_0800d17c`
+
+Las 3 sub-ramas sin probar de `FUN_0800d17c` (bits 1/2/3 de `flags`,
+ver sección dedicada más abajo) dependen de 6 funciones chicas que
+forman un kit de trigonometría/vectores en punto fijo, todas
+confirmadas con test real:
+
+- **`FUN_08027218` (60 bytes): tabla de SENO Q16.** Recibe un ángulo
+  como byte con signo (-128..127 = círculo completo en 256 pasos,
+  convención clásica de GBA) y retorna
+  `trunc(sin(ángulo·2π/256)·65536)` — truncado hacia CERO, no floor.
+  Internamente usa una tabla real en ROM (`0x8057860`) con plegado de
+  cuadrante. Confirmado empíricamente contra la fórmula de referencia
+  para 26 ángulos (los 4 cuadrantes + negativos) — coincidencia
+  exacta en los 26 casos.
+- **`FUN_0802725c` (68 bytes): tabla de COSENO Q16**, misma
+  convención de ángulo, misma fórmula con `cos()`, mismo truncamiento
+  hacia cero. Confirmado igual.
+- **`FUN_080272a8` (89 bytes): `FUN_08027218` reducido a Q8`** —
+  llama al seno Q16 y hace `>>8` ARITMÉTICO (floor, no trunc —
+  distinto del truncamiento de la tabla misma) sobre el resultado.
+- **`FUN_080272bc` (89 bytes): análoga a `FUN_080272a8` pero con
+  `FUN_0802725c` (coseno Q8)**.
+- **`FUN_080272d0` (148 bytes): multiplicación Q8 con signo.** Recibe
+  dos valores de 16 bits con signo, multiplica (producto de 32 bits)
+  y divide por 256 con TRUNCAMIENTO hacia cero (usa el truco de sumar
+  `0xFF` antes del shift aritmético solo si el producto es negativo,
+  convirtiendo floor en truncamiento). Confirmado: `-100*100/256`
+  trunca a `-39`, no `-40` (que daría floor).
+- **`FUN_080273a0` (59 bytes): suma de vectores 2D de 32 bits.**
+  Recibe 3 punteros (A, B, dest) a pares de words, escribe
+  `dest = A + B` componente a componente. 100% auto-contenida.
+
+Este kit confirma que las sub-ramas de `FUN_0800d17c` implementan
+algún tipo de movimiento orbital/circular en punto fijo (posición +
+`radio · (sin/cos del ángulo)`, con velocidad angular acumulada —
+patrón ya visto en `FUN_0800d4f0` pero aplicado con un vector de
+dirección rotante en vez de uno fijo).
+
 ### `FUN_0800d4f0` — CONFIRMADO: movimiento a velocidad constante por eje (NO es el tween)
 
 Es la función que `FUN_0800d17c` dispara cuando el bit `0x40` de
