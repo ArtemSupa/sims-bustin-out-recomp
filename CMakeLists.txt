@@ -348,3 +348,57 @@ add_lifted_function_test(test_func_0801f168_multipad tests/runtime/test_func_080
 add_lifted_function_test(test_func_0803d850 tests/runtime/test_func_0803d850.c
     FUNCS 0803d850
     EXTRA_SOURCES tests/runtime/stub_func_0803a1a4.c)
+
+add_lifted_function_test(test_func_0803c58c tests/runtime/test_func_0803c58c.c
+    FUNCS 0803c58c)
+
+add_lifted_function_test(test_func_08027dd0 tests/runtime/test_func_08027dd0.c
+    FUNCS 08027dd0)
+
+add_lifted_function_test(test_func_08027dc0 tests/runtime/test_func_08027dc0.c
+    FUNCS 08027dc0 08027dd0)
+
+add_lifted_function_test(test_func_0801178c tests/runtime/test_func_0801178c.c
+    FUNCS 0801178c 08027a48)
+
+add_lifted_function_test(test_func_08011bf8 tests/runtime/test_func_08011bf8.c
+    FUNCS 08011bf8 08027a48)
+
+add_lifted_function_test(test_func_08011a20 tests/runtime/test_func_08011a20.c
+    FUNCS 08011a20 0801178c 08027a48)
+
+add_lifted_function_test(test_func_08011bd0 tests/runtime/test_func_08011bd0.c
+    FUNCS 08011bd0 08011bf8 08027a48)
+
+add_lifted_function_test(test_func_080117bc tests/runtime/test_func_080117bc.c
+    FUNCS 080117bc 08011a20 08011bd0 0801178c 08011bf8 08027a48)
+
+add_lifted_function_test(test_func_0801f314 tests/runtime/test_func_0801f314.c
+    FUNCS 0801f314)
+
+add_lifted_function_test(test_func_08037c74 tests/runtime/test_func_08037c74.c
+    FUNCS 08037c74 08027a48)
+
+add_lifted_function_test(test_func_0801f998 tests/runtime/test_func_0801f998.c
+    FUNCS 0801f998)
+
+add_lifted_function_test(test_func_08046fb0 tests/runtime/test_func_08046fb0.c
+    FUNCS 08046fb0 0801f998)
+
+add_lifted_function_test(test_func_0801f944 tests/runtime/test_func_0801f944.c
+    FUNCS 0801f944)
+
+add_lifted_function_test(test_func_0802d130 tests/runtime/test_func_0802d130.c
+    FUNCS 0802d130)
+
+add_lifted_function_test(test_func_0803513c tests/runtime/test_func_0803513c.c
+    FUNCS 0803513c)
+
+add_lifted_function_test(test_func_08035164 tests/runtime/test_func_08035164.c
+    FUNCS 08035164)
+
+add_lifted_function_test(test_func_08035188 tests/runtime/test_func_08035188.c
+    FUNCS 08035188)
+
+add_lifted_function_test(test_func_08035128 tests/runtime/test_func_08035128.c
+    FUNCS 08035128 0803513c 08035164 08035188)
