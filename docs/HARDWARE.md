@@ -580,9 +580,10 @@ en una sesión posterior — ver sus secciones dedicadas más abajo.
 Llamada SIN condición al principio de cada vuelta "pesada" de
 `FUN_08027cac` (ver tabla de I/O más abajo). Si el bit5 (`0x20`) del
 flag compartido `0x03004310` NO está puesto, no hace nada. Si está
-puesto, llama a `FUN_0803d850` (328 bytes, sin investigar) y usa SOLO
-el byte bajo de su retorno (patrón `<<24` luego `>>24` sin signo, el
-mismo idioma de truncamiento ya documentado para `FUN_08001168`):
+puesto, llama a `FUN_0803d850` (328 bytes, **CONFIRMADA por
+separado, ver sección dedicada más abajo**) y usa SOLO el byte bajo
+de su retorno (patrón `<<24` luego `>>24` sin signo, el mismo idioma
+de truncamiento ya documentado para `FUN_08001168`):
 
 - Si byte bajo `!= 1`: rama "link no activo" — llama a `FUN_0803a41c`
   (82 bytes) con un argumento leído de un slot de stack (`sp+4`) que
@@ -653,6 +654,84 @@ código generado.
 La tabla de 13 punteros y los 3 literales de la rama de fallback se
 leyeron con Python directo de `rom/baserom.gba` — ningún valor
 inventado. Probadas ambas ramas con test funcional real.
+
+### `FUN_0803d850` — CONFIRMADA: es el manejador del protocolo Joybus (link GBA↔GameCube)
+
+La dependencia de `FUN_0803d6c0` que quedaba como la última función
+grande pendiente de toda la Fase 3 (328 bytes, ~738 líneas de C
+generado). Confirmado que **implementa el protocolo Joybus** (el
+link cable GBA↔GameCube) por las direcciones reales:
+`REG_JOYCNT` (`0x400010E`), `REG_SIOCNT` (`0x4000128`),
+`REG_SIODATA8` (`0x400012A`), y los números mágicos de handshake
+`0xC0DE`/`0xBEEF` — todos literales confirmados leyendo
+`rom/baserom.gba` con Python, no inventados. No recibe argumentos.
+
+**Estado compartido:** un flag de 32 bits en `0x03007334` (el MISMO
+"addrB" ya confirmado en `FUN_0803d6c0`) con bits
+`0x8`/`0x10`/`0x20`/`0x40`/`0x200`/`0x8000`; una posición de
+referencia ("último checkpoint sincronizado") en `0x03002188`; la
+posición actual en `*(*(0x03004280))+0x1c` (el MISMO campo de
+posición X usado en `FUN_0800d17c`/`FUN_0800d4f0`); el struct
+`addrC` en `0x03002CB0` (ya conocido); un contador de ciclos de
+handshake en `0x03007354`; y una dependencia sin investigar,
+`FUN_0803a1a4` (128 bytes).
+
+**Máquina de estados (resumen; ver el `.c` generado para el detalle
+completo de cada paso):**
+
+1. Si bit `0x40` está LIMPIO: calcula `delta = posición_actual -
+   0x03002188`. Si `delta > 300` (lejos): pone bit `0x8000` y
+   retorna `1` de inmediato. Si `delta <= 300` (cerca): entra a un
+   **loop de espera activa** hasta que bit `0x40` se ponga — presumiblemente
+   vía una IRQ del hardware de link, fuera de este código.
+2. Con bit `0x40` puesto: si bit `0x10` también está puesto, salta
+   directo al paso 4. Si no: entra a un loop de espera esperando bit
+   `0x20`. Con bit `0x20` limpio: si `addrC.word0 == -1`, pone bits
+   `0x8` y `0x20`; si además `addrC.byte5 == 0`, manda `0xC0DE` por
+   `SIODATA8` y arranca la transferencia (`SIOCNT|=0x80`,
+   `JOYCNT=0xC0`). Después recalcula `delta` con la misma lógica del
+   paso 1.
+3. Con bit `0x10` puesto: limpia bits `0x10` Y `0x20`. Si bit `0x200`
+   está limpio, REINICIA toda la función desde el paso 1 (otro loop
+   de espera activa). Si está puesto, sigue al paso 4.
+4. Llama a `FUN_0803a1a4` (sin investigar). Limpia bits `0x40` y
+   `0x200`. Incrementa el contador de ciclos. Si `addrC.byte5 == 0`:
+   manda `0xBEEF` por `SIODATA8` y arranca otra transferencia.
+   Guarda la posición actual en `0x03002188` (nuevo checkpoint).
+   Retorna `0`.
+
+**Tres loops de espera activa dependen de que algo externo (una IRQ
+del link) cambie un bit — no se pueden probar en un test aislado sin
+inventar comportamiento, así que se dejaron sin probar
+deliberadamente** (documentado, no forzado): paso 1 con `delta<=300`,
+paso 2 con bit `0x20` limpio sin `addrC.word0==-1`, y paso 3 con bit
+`0x200` limpio. Todos los caminos que SÍ terminan sin depender de una
+IRQ están confirmados con test real.
+
+**Tres gotchas de TEST reales encontrados y corregidos, los tres por
+la misma causa (asumí la polaridad de un chequeo `ZR` sin verificar
+el sentido exacto del salto antes de probar):**
+
+1. El chequeo de `delta` tiene la polaridad invertida de lo que
+   parece natural: `delta<=300` (cerca) es el que ENTRA al loop de
+   espera; `delta>300` (lejos) es el que retorna de inmediato con
+   bit `0x8000`. El primer intento de probar esto con `delta=0`
+   **colgó el proceso de prueba** (loop infinito real) — se detectó
+   con un arnés que usaba `timeout` antes de asumir que era un bug
+   de verdad, y se corrigió la hipótesis (no el código).
+2. El chequeo de `addrC.byte5` para disparar el envío de
+   `0xC0DE`/`0xBEEF` también está invertido: `byte5==0` es el que SÍ
+   manda el handshake, no `byte5!=0`.
+3. El chequeo de bit `0x20` para entrar al bloque de envío de
+   `0xC0DE` también está invertido: bit `0x20` PUESTO es el que
+   SALTEA el bloque (ya se mandó, no reenviar); bit `0x20` LIMPIO es
+   el que entra.
+
+Los tres se encontraron ejecutando el código real con un arnés
+descartable (con `timeout` para detectar cuelgues sin bloquear la
+sesión) **antes** de escribir las aserciones del test real — nunca
+se tocó el código generado, siempre se corrigió la hipótesis
+repitiendo la prueba con la polaridad correcta.
 
 ### `FUN_08027ab4` — CONFIRMADO: es un `memcpy` real, optimizado
 

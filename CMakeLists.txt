@@ -344,3 +344,7 @@ add_lifted_function_test(test_func_0800d17c_bit2 tests/runtime/test_func_0800d17
 
 add_lifted_function_test(test_func_0801f168_multipad tests/runtime/test_func_0801f168_multipad.c
     FUNCS 0801f168 0801f0e4)
+
+add_lifted_function_test(test_func_0803d850 tests/runtime/test_func_0803d850.c
+    FUNCS 0803d850
+    EXTRA_SOURCES tests/runtime/stub_func_0803a1a4.c)

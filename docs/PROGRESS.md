@@ -715,6 +715,27 @@ reutilizable, no es exclusivo de una fase).
   compartido (como en el camino simple) y se contradijo con los
   resultados; se corrigió releyendo el p-code con cuidado.
   - **68/68 tests pasan en total.**
+- **`FUN_0803d850` (69ª función): CONFIRMADA — es el manejador del
+  protocolo Joybus (link GBA↔GameCube), la última función grande
+  pendiente de toda la Fase 3.** 328 bytes (~738 líneas de C
+  generado). Confirmado por direcciones reales de `REG_JOYCNT`/
+  `REG_SIOCNT`/`REG_SIODATA8` y los números mágicos de handshake
+  `0xC0DE`/`0xBEEF`. Es una máquina de estados con 3 loops de espera
+  activa que dependen de una IRQ externa (no probados
+  deliberadamente, no se pueden simular sin inventar comportamiento)
+  y varios caminos que SÍ terminan sin esperar (probados todos).
+  **Tres bugs reales de TEST encontrados y corregidos, los tres por
+  la misma causa (asumí la polaridad de un chequeo `ZR` sin
+  verificar el salto exacto):** el chequeo de distancia (`delta<=300`
+  entra al loop, no `>300` como parecía natural — el primer intento
+  **colgó el proceso de prueba**, detectado con un arnés con
+  `timeout` antes de asumir que era un bug real), el chequeo de
+  `addrC.byte5` para disparar el handshake, y el chequeo de bit
+  `0x20` para entrar al bloque de envío. Los tres se corrigieron
+  repitiendo la prueba con la polaridad correcta, nunca tocando el
+  código generado.
+  - **69/69 tests pasan en total. Con esto, NO queda ninguna función
+    grande pendiente en Fase 3.**
 
 ### Siguiente paso (al retomar)
 
