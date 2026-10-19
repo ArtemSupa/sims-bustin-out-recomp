@@ -675,6 +675,31 @@ reutilizable, no es exclusivo de una fase).
   directa) — 26 ángulos probados para cada tabla trigonométrica, con
   coincidencia exacta. Las 6 pasaron en el primer intento.
   - **65/65 tests pasan en total.**
+- **Las 3 sub-ramas sin probar de `FUN_0800d17c` (bits 1/2/3 de
+  `flags`), CONFIRMADAS con test funcional real (66ª y 67ª
+  función).** El usuario pidió explícitamente seguir con "las 3
+  sub-ramas completas". Mapeado el control de flujo completo por
+  labels antes de tocar cada rama: los 4 bits de `flags` son
+  chequeos INDEPENDIENTES en secuencia (no mutuamente excluyentes).
+  - **bit1+bit3 implementan `ObjAffineSet`** (algoritmo clásico del
+    SDK de GBA: matriz de rotación 2x2 de sprite afín, usando el kit
+    de trig ya confirmado + la fórmula estándar de centro de
+    rotación con las constantes reales de pantalla GBA 240×160,
+    confirmadas exactas en el p-code). bit1 dispara bit3 en la
+    misma llamada (como el tween dispara `FUN_0800d4f0`). Fórmula
+    completa derivada leyendo cada instrucción a mano, sin
+    atajos — pasó en el primer intento.
+  - **bit2 es un acumulador con clamp entre dos límites** según el
+    signo del paso. Confirmado empíricamente (arnés descartable
+    ejecutando el código real) en vez de derivar cada comparación —
+    no hay fórmula de referencia contra la cual verificar un clamp
+    ad-hoc como este.
+  - Confirmado que `FUN_0800d4f0` NO se llama en ninguno de los 3
+    caminos (solo lo dispara el tween, bit0). `FUN_080273a0` resultó
+    ser del tween, no de bit1/3.
+  - **67/67 tests pasan en total. Con esto, NO queda ninguna
+    sub-rama de `FUN_0800d17c` sin investigar o sin test** (las 3
+    que quedaban deferidas desde la sesión anterior).
 
 ### Siguiente paso (al retomar)
 

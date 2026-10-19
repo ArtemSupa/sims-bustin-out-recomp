@@ -907,20 +907,55 @@ fijo), sobre el MISMO array/entrada — que el tween dispara al
 terminar, probablemente para encadenar una animación secundaria
 (órbita/wobble) una vez que el "sim" llega a su destino.
 
-**NO probadas (confirmadas como NO alcanzadas por el camino de test,
-pero NO verificadas línea por línea):** las sub-ramas de bit1/bit2/bit3
-de `flags`, que activan bloques considerablemente más grandes
-(cientos de líneas cada uno) con aritmética de clamping sobre tablas
-de 16 bits con signo y 4 dependencias más: `FUN_080272a8`,
-`FUN_080272bc`, `FUN_080272d0` (llamadas repetidamente, con la forma de
-helpers trigonométricos/de interpolación — posiblemente
-seno/coseno/atan2 de punto fijo) y `FUN_080273a0`. También sin
-investigar: `FUN_0800d4f0` (la que SÍ se confirma que se llama, pero
-cuyo cuerpo no se investigó) y el propósito real del campo que
-funciona como índice hacia una tabla combinada con máscaras `0xF0`/
-`0x7`/shifts (líneas ~1260-1400 del `.c` generado) — tiene toda la
-forma de un cálculo de índice de sprite/tile combinando múltiples
-componentes de animación.
+**ACTUALIZACIÓN: bits 1, 2 y 3 de `flags` — CONFIRMADOS con test
+funcional real (ver detalle completo más abajo).** El `flags` de
+cada entrada NO es un selector mutuamente excluyente — los 4 bits
+son chequeos INDEPENDIENTES en secuencia dentro de la misma llamada,
+y bit1 dispara bit3 en el mismo frame en que se activa (igual que el
+tween, bit0, dispara `FUN_0800d4f0` vía bit `0x40`).
+
+- **bit1 (`0x2`) + bit3 (`0x8`): implementan `ObjAffineSet`, el
+  algoritmo clásico del SDK de GBA para la matriz de rotación 2x2 de
+  un sprite afín.** bit1 solo acumula una fase (`entry+0x46 +=
+  entry+0x48`) y dispara bit3 con un `OR` (sin `goto`, sigue
+  ejecutando en la misma llamada). bit3 extrae el ángulo del byte
+  alto de esa fase, calcula seno/coseno Q8 vía el kit de trig ya
+  confirmado (`FUN_080272a8`/`FUN_080272bc`/`FUN_080272d0`), escribe
+  la matriz `PA/PB/PC/PD = (cos·r, sen·r, -sen·r, cos·r)` en
+  `entry+0x4e/0x50/0x52/0x54`, y calcula el centro de rotación
+  compensado con la fórmula estándar de pantalla GBA — las
+  constantes `0xF0<<7` (=240, ancho real de pantalla) y `0xA0<<7`
+  (=160, alto real) aparecen EXACTAS en el p-code, confirmando que
+  esto es matemática de posicionamiento de sprite en pantalla, no
+  una coincidencia numérica — escrito en `entry+0x58/0x5c`. Al
+  terminar, `flags` pierde el bit3 y gana el bit `0x10` (fuera del
+  rango `&0xF` que decide si la entrada sigue "activa" — no
+  investigado qué lee ese bit después). `FUN_080273a0` (suma de
+  vectores) resultó ser del camino del TWEEN (bit0), no de bit1/3.
+  Fórmula completa derivada leyendo cada instrucción (no empírica).
+- **bit2 (`0x4`): acumulador de 16 bits con clamp entre dos límites
+  según el signo del paso.** `entry+0x3e += entry+0x40` (el "paso",
+  con signo); si el paso es positivo y el resultado supera el techo
+  `entry+0x44`, se ajusta exacto al techo; si el paso es negativo y
+  el resultado cae bajo el piso `entry+0x42`, se ajusta exacto al
+  piso. Confirmado EMPÍRICAMENTE (se corrió el código real con un
+  arnés descartable variando los valores de entrada, en vez de
+  derivar cada comparación a mano — no hay fórmula textbook contra
+  la cual verificar un clamp así, así que ejecutar el código real es
+  la fuente de verdad legítima aquí). **Sin verificar:** el código
+  usa también `entry+0x46`/`entry+0x48`, probablemente para el caso
+  de un paso tan grande que cruce más de un límite en una sola
+  llamada — no se probó (los pasos usados en el test cruzan como
+  mucho un límite).
+- **`FUN_0800d4f0` NO se llama en ninguno de los 3 caminos de bit1/2/3**
+  probados (se confirmó linkeando un stub con contador que revelaría
+  una llamada inesperada) — queda confirmado que solo lo dispara el
+  tween (bit0) vía el bit `0x40`, ya documentado arriba.
+- **Pendiente real (menor):** el campo que funciona como índice hacia
+  una tabla combinada con máscaras `0xF0`/`0x7`/shifts, mencionado en
+  una lectura anterior incompleta, resultó ser simplemente el cálculo
+  del centro de rotación arriba (constantes de pantalla, no un índice
+  de sprite/tile como se especuló inicialmente) — pendiente cerrado.
 
 ### `FUN_0804cd2c` — CONFIRMADA: es la rutina de división entera con signo del runtime
 

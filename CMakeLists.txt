@@ -333,3 +333,11 @@ add_lifted_function_test(test_func_080272d0 tests/runtime/test_func_080272d0.c
 
 add_lifted_function_test(test_func_080273a0 tests/runtime/test_func_080273a0.c
     FUNCS 080273a0)
+
+add_lifted_function_test(test_func_0800d17c_bit1_bit3 tests/runtime/test_func_0800d17c_bit1_bit3.c
+    FUNCS 0800d17c 080272a8 080272bc 080272d0 08027218 0802725c
+    EXTRA_SOURCES tests/runtime/stub_func_0800d4f0_only.c)
+
+add_lifted_function_test(test_func_0800d17c_bit2 tests/runtime/test_func_0800d17c_bit2.c
+    FUNCS 0800d17c 080272a8 080272bc 080272d0 08027218 0802725c
+    EXTRA_SOURCES tests/runtime/stub_func_0800d4f0_only.c)
