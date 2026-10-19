@@ -198,58 +198,84 @@ static uint8_t *resolve(uint32_t addr, int *read_only) {
     return NULL;
 }
 
-uint8_t mem_read8(uint32_t addr) {
+/* Resuelve byte a byte (no de a bloques de 2/4) a proposito: el pliegue
+ * de VRAM (ver resolve()) puede caer justo en medio de un acceso de 16/32
+ * bits, y cada byte individual puede necesitar un offset DISTINTO dentro
+ * de g_vram -- resolver el bloque entero de una sola vez arriesgaba leer/
+ * escribir fuera del buffer real en ese borde. */
+static uint8_t read_byte(uint32_t addr) {
     int read_only;
     uint8_t *p = resolve(addr, &read_only);
     return p ? *p : 0;
 }
 
+uint8_t mem_read8(uint32_t addr) {
+    return read_byte(addr);
+}
+
 uint16_t mem_read16(uint32_t addr) {
-    int read_only;
     addr &= ~UINT32_C(1);
-    uint8_t *p = resolve(addr, &read_only);
-    if (!p) {
-        return 0;
-    }
-    return (uint16_t)(p[0] | (p[1] << 8));
+    uint16_t lo = read_byte(addr);
+    uint16_t hi = read_byte(addr + 1);
+    return (uint16_t)(lo | (hi << 8));
 }
 
 uint32_t mem_read32(uint32_t addr) {
-    int read_only;
     addr &= ~UINT32_C(3);
-    uint8_t *p = resolve(addr, &read_only);
-    if (!p) {
-        return 0;
-    }
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    uint32_t b0 = read_byte(addr);
+    uint32_t b1 = read_byte(addr + 1);
+    uint32_t b2 = read_byte(addr + 2);
+    uint32_t b3 = read_byte(addr + 3);
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
 }
 
-void mem_write8(uint32_t addr, uint8_t value) {
+/* IF (0x04000202, 16 bits): registro de interrupciones pendientes --
+ * escribir un 1 en un bit lo LIMPIA (ack), no lo pone en 1 (GBATEK,
+ * "Interrupt Control"). Es el unico registro de I/O con semantica de
+ * escritura especial que hace falta hasta ahora (ver src/runtime/irq.c,
+ * segundo subsistema de la Fase 4). */
+#define REG_IF_LO UINT32_C(0x04000202)
+#define REG_IF_HI UINT32_C(0x04000203)
+
+static void write_byte(uint32_t addr, uint8_t value) {
     int read_only;
     uint8_t *p = resolve(addr, &read_only);
-    if (p && !read_only) {
+    if (!p || read_only) {
+        return;
+    }
+    if (addr == REG_IF_LO || addr == REG_IF_HI) {
+        *p = (uint8_t)(*p & ~value);
+    } else {
         *p = value;
     }
 }
 
-void mem_write16(uint32_t addr, uint16_t value) {
+void mem_write8(uint32_t addr, uint8_t value) {
+    write_byte(addr, value);
+}
+
+void bus_raise_if(uint16_t mask) {
     int read_only;
-    addr &= ~UINT32_C(1);
-    uint8_t *p = resolve(addr, &read_only);
-    if (p && !read_only) {
-        p[0] = (uint8_t)(value & 0xFF);
-        p[1] = (uint8_t)(value >> 8);
+    uint8_t *lo = resolve(REG_IF_LO, &read_only);
+    uint8_t *hi = resolve(REG_IF_HI, &read_only);
+    if (lo) {
+        *lo = (uint8_t)(*lo | (mask & 0xFF));
+    }
+    if (hi) {
+        *hi = (uint8_t)(*hi | (mask >> 8));
     }
 }
 
+void mem_write16(uint32_t addr, uint16_t value) {
+    addr &= ~UINT32_C(1);
+    write_byte(addr, (uint8_t)(value & 0xFF));
+    write_byte(addr + 1, (uint8_t)(value >> 8));
+}
+
 void mem_write32(uint32_t addr, uint32_t value) {
-    int read_only;
     addr &= ~UINT32_C(3);
-    uint8_t *p = resolve(addr, &read_only);
-    if (p && !read_only) {
-        p[0] = (uint8_t)(value & 0xFF);
-        p[1] = (uint8_t)((value >> 8) & 0xFF);
-        p[2] = (uint8_t)((value >> 16) & 0xFF);
-        p[3] = (uint8_t)((value >> 24) & 0xFF);
-    }
+    write_byte(addr, (uint8_t)(value & 0xFF));
+    write_byte(addr + 1, (uint8_t)((value >> 8) & 0xFF));
+    write_byte(addr + 2, (uint8_t)((value >> 16) & 0xFF));
+    write_byte(addr + 3, (uint8_t)((value >> 24) & 0xFF));
 }

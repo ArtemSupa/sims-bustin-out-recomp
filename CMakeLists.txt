@@ -13,6 +13,11 @@ add_executable(sims_recomp
     src/main.c
     src/runtime/bus.c
 )
+# src/runtime/irq.c todavia no se linkea aca: irq_service() llama a
+# func_03001ba0 (una funcion lifteada de generated/, que no se commitea),
+# y sims_recomp todavia no tiene un main loop que dispare IRQs de verdad
+# (eso es trabajo de la Fase 5). Se prueba de forma aislada en test_irq
+# (mas abajo), que SI linkea generated/func_03001ba0.c a proposito.
 
 target_include_directories(sims_recomp PRIVATE src)
 
@@ -51,6 +56,46 @@ else()
     target_compile_options(test_bus PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME bus COMMAND test_bus)
+
+# Test del controlador de IRQ (src/runtime/irq.c): a diferencia de
+# add_lifted_function_test() (que siempre linkea el doble de prueba
+# tests/runtime/mem_test_double.c), este test necesita el bus REAL
+# (src/runtime/bus.c) + el dispatcher REAL (src/runtime/dispatch.c) para
+# ejercitar la cadena completa irq_service() -> _user_irq_handler ->
+# dispatch_call() -> VCount real. Igual que add_lifted_function_test(), se
+# omite con un aviso si generated/ todavia no tiene las funciones que
+# hacen falta (correr tools/lifter/lift.py para generarlas).
+set(IRQ_TEST_FUNCS 03001ba0 0801fa28 0804ccf0)
+set(IRQ_TEST_SOURCES "")
+set(IRQ_TEST_ALL_EXIST TRUE)
+foreach(FUNC_ADDR ${IRQ_TEST_FUNCS})
+    set(GEN_FILE "${CMAKE_SOURCE_DIR}/generated/func_${FUNC_ADDR}.c")
+    if(NOT EXISTS "${GEN_FILE}")
+        set(IRQ_TEST_ALL_EXIST FALSE)
+        message(STATUS "generated/func_${FUNC_ADDR}.c no existe -- correr "
+            "'python tools/lifter/lift.py --function ${FUNC_ADDR}' para "
+            "generarlo y habilitar el test irq")
+    endif()
+    list(APPEND IRQ_TEST_SOURCES "${GEN_FILE}")
+endforeach()
+if(IRQ_TEST_ALL_EXIST)
+    add_executable(test_irq
+        tests/runtime/test_irq.c
+        src/runtime/bus.c
+        src/runtime/irq.c
+        src/runtime/dispatch.c
+        ${IRQ_TEST_SOURCES}
+    )
+    target_include_directories(test_irq PRIVATE src/runtime)
+    target_compile_definitions(test_irq PRIVATE
+        ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+    if(MSVC)
+        target_compile_options(test_irq PRIVATE /W4)
+    else()
+        target_compile_options(test_irq PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME irq COMMAND test_irq)
+endif()
 
 # Tests de funciones lifteadas: generated/ nunca se commitea (contiene
 # codigo derivado de la ROM, ver CLAUDE.md principio 5), asi que cada uno

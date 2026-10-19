@@ -876,3 +876,47 @@ mucho más grande de lo necesario (CLAUDE.md principio 3). Se puede retomar
 más adelante si hace falta que esos tests reflejen el bus real (ej. cuando
 un subsistema empiece a interceptar I/O de verdad y algún test lifteado
 necesite ese comportamiento).
+
+## 2026-10-19 — Controlador de IRQ: "levantar" una interrupción no puede
+## usar la misma API que un `mem_write16` del juego
+
+**Bug real encontrado escribiendo el primer test** (no de diseño previo,
+se detectó al fallar el test antes de confiar en el código): `irq_raise()`
+intentó marcar un bit de IF (0x04000202) haciendo
+`mem_write16(IF, leido | mask)` — pero `mem_write16` hacia esa dirección
+YA implementa la semántica real de "escribir 1 limpia el bit" (ver la
+entrada de arranque de Fase 4 en este mismo archivo), así que la llamada
+terminaba LIMPIANDO el bit que se quería levantar en vez de ponerlo en 1.
+El test falló con `IF==0` donde se esperaba `0x4`, antes de asumir que el
+bug estaba en otro lado.
+
+**Causa real:** son dos mecanismos de hardware físicamente distintos que
+comparten la misma dirección de memoria. Una escritura de la CPU a IF
+(`mem_write16`, lo que hace código de juego lifteado) es un *acknowledge*:
+limpia los bits que se escriben en 1. Un periférico real (PPU en VBlank,
+un timer desbordando, etc.) *levanta* su propio bit por una vía de
+hardware separada que no pasa por esa lógica de ack. No se puede
+representar ambos con la misma función de la API pública del bus.
+
+**Decisión:** `bus_raise_if(uint16_t mask)`, nueva función en
+`bus.h`/`bus.c`, hace el OR directo sobre los bytes de IF sin pasar por
+`write_byte()` (que sigue aplicando el ack solo a escrituras que SÍ pasan
+por `mem_write8/16/32`). `irq_raise()` (`src/runtime/irq.c`) llama a esta
+función nueva, nunca a `mem_write16`. Solo el código de hardware del
+runtime (periféricos) puede llamar a `bus_raise_if()` — código de juego
+lifteado nunca la llama (no existe ninguna instrucción ARM/Thumb real que
+se traduzca a esto, es una función interna del runtime, no del bus
+expuesto al código recompilado).
+
+**Efecto colateral bueno, encontrado al mismo tiempo:** al escribir
+`bus_raise_if()` se notó que `mem_read16`/`mem_read32`/`mem_write16`/
+`mem_write32` resolvían el bloque completo de 2/4 bytes con un solo
+`resolve()`, indexando `p[0..3]` — esto es incorrecto en el borde exacto
+del pliegue de VRAM (ver arranque de Fase 4 arriba): un acceso de 16/32
+bits que cruza ese borde necesita un offset *distinto* para cada byte
+dentro de `g_vram`, no uno solo para los 4. Se corrigió resolviendo byte a
+byte (`read_byte()`/`write_byte()` internos) en vez de por bloque — más
+lento, pero correcto en el borde; no se encontró con un test que fallara
+(es un caso de borde que ningún test ejercita todavía), se corrigió por
+inspección al escribir el código nuevo, antes de que se convirtiera en un
+bug real silencioso.

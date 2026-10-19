@@ -1609,4 +1609,71 @@ direccionamiento rápido en esos tests; el bus real nunca aborta, un
 juego recompilado tiene que poder seguir corriendo). Migrarlos es una
 tarea aparte, no decidida todavía.
 
-**Siguiente paso:** IRQ y VBlank (segundo subsistema del orden sugerido).
+## Controlador de IRQ (segundo subsistema)
+
+Implementado en `src/runtime/irq.c`/`irq.h`. Registros reales (GBATEK
+"Interrupt Control"): `IE` (`0x04000200`, habilitador por tipo), `IF`
+(`0x04000202`, pendientes — **escribir un 1 en un bit lo LIMPIA**, no lo
+pone en 1, implementado en `src/runtime/bus.c`), `IME` (`0x04000208`,
+habilitador maestro). Bits de IE/IF en el mismo orden que la tabla de 13
+sub-handlers ya identificada en Fase 1/3.
+
+**API:**
+- `irq_raise(mask)`: marca bits de IF como pendientes. Usa
+  `bus_raise_if()` (función nueva en el bus, NO `mem_write16`) porque un
+  periférico levantando su propio bit es un mecanismo distinto de una
+  escritura de la CPU — ver `docs/DECISIONS.md` (2026-10-19) para el bug
+  real que esto evitó.
+- `irq_pending()`: `IME && (IE & IF) != 0`.
+- `irq_service(cpu)`: si hay algo pendiente, llama directo a
+  `func_03001ba0` (`_user_irq_handler`, ya lifteada y probada en Fase 3)
+  — ESA función ya decide la prioridad entre los 13 tipos, indexa la
+  tabla real de sub-handlers, y hace el ack de IF; no se reimplementa
+  nada de esa lógica en `irq.c`.
+
+**No hace falta simular el banco de registros IRQ del ARM7TDMI** (modo de
+CPU, `spsr_irq`, etc.): en hardware real, la BIOS (HLE pendiente, no
+shippeada) hace ese trabajo en su propio vector de excepción y después
+llama a `_user_irq_handler` como una subrutina NORMAL (`mov lr,pc; bx r0`
+desde modo System, convención estándar del AGB SDK) — por eso
+`_user_irq_handler` termina con un `bx lr` común, no con una instrucción
+de retorno de excepción. `irq_service()` llamándola directo con el `cpu`
+actual es fiel a esa convención.
+
+**Test real** (`tests/runtime/test_irq.c`): ejercita la cadena COMPLETA
+por el bus real — `irq_raise(VCOUNT)` → `irq_pending()` → `irq_service()`
+→ `func_03001ba0` → `dispatch_call()` real → `func_0801fa28` (VCount, ya
+confirmada) → ack real de IF. Mismo escenario que
+`tests/runtime/test_func_03001ba0.c` (Fase 3), pero ahora de punta a
+punta con el bus real, no el doble de prueba.
+
+**`FUN_0801f680` (el handler REAL de VBlank, 342 bytes): investigado
+pero DEFERIDO — resultó mucho más grande y complejo de lo esperado.**
+No es un simple handler de hardware: gestiona contadores/timers de hasta
+2 "sims" (offsets `+0x1c`/`+0x2c` de un struct, comparados contra el
+límite `0x3b`), un flag de efectos (`OR 0x40` sobre un byte en `+6`),
+llama a **8 subsistemas sin investigar** (`FUN_0800a788`, `FUN_0800d3b0`,
+`FUN_080117e4`, `FUN_08011834`, `FUN_08046f84`, `FUN_080486b8`,
+`FUN_0804c874`, más el trampolín `FUN_0804ccf0`), y termina escribiendo
+un par de registros de 16 bits cuyo significado depende de constantes de
+ROM sin decodificar todavía. Es claramente lógica de **juego** (gestión
+de simulación), no infraestructura de **hardware** — encaja mejor como
+tarea futura (posiblemente junto al paso "PPU", ya que varias de sus
+dependencias tocan registros de video) que como parte del controlador de
+IRQ en sí. El camino de prueba de este subsistema usa VCount (ya
+confirmada de punta a punta) como vehículo — mismo criterio que otras
+funciones grandes deferidas en Fase 3 (`FUN_0801f168`, `FUN_0800d17c`):
+no se fuerza un test de menor confianza, se documenta el hallazgo y se
+sigue.
+
+**Deferido a propósito, con su paso correspondiente más adelante:**
+- Disparo automático y periódico de VBlank/HBlank/VCount-match atado al
+  timing real de scanline (~59.73 fps) — no existe ningún contador de
+  ciclos/scanlines todavía; es trabajo del paso "PPU" (el que realmente
+  necesita ese contador para dibujar). `irq_raise()` es la primitiva que
+  ese contador va a llamar cuando exista.
+- `DISPSTAT` (`0x04000004`, banderas de VBlank/HBlank/VCount-match +
+  habilitadores de IRQ por tipo) — sus banderas de estado dependen del
+  mismo contador de scanline inexistente; se implementa junto con el PPU.
+
+**Siguiente paso:** DMA (tercer subsistema del orden sugerido).

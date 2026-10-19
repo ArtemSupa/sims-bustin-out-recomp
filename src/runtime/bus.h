@@ -29,4 +29,14 @@ int bus_init(const char *rom_path);
  * valido para un bus_init() posterior (ej. entre tests). */
 void bus_shutdown(void);
 
+/* Marca bits de IF (0x04000202) como pendientes -- usada SOLO por
+ * periféricos de hardware (PPU/timers/DMA/etc., ver src/runtime/irq.c),
+ * nunca por código de juego lifteado. Es un mecanismo distinto de un
+ * mem_write16(IF, ...) normal: una escritura de la CPU a IF siempre
+ * LIMPIA bits (ack, ver bus.c), mientras que un periférico real levanta
+ * su propio bit por una vía de hardware separada que no pasa por esa
+ * lógica de ack -- de ahí la función aparte en vez de reusar
+ * mem_write16() con otra semántica según quién llama. */
+void bus_raise_if(uint16_t mask);
+
 #endif /* RECOMP_BUS_H */

@@ -27,12 +27,43 @@ timers → BIOS (SWI) → PPU → input → guardado → audio.
     Migrar esos ~120 tests al bus real queda como tarea aparte, no
     decidida todavía.
 
+- **Controlador de IRQ implementado** (`src/runtime/irq.c`/`irq.h`:
+  `irq_raise()`/`irq_pending()`/`irq_service()`). `IE`/`IME` son
+  almacenamiento plano; `IF` tiene la semántica real de hardware
+  (escribir 1 limpia el bit) implementada en `bus.c`. `irq_service()`
+  reusa directo `func_03001ba0` (`_user_irq_handler`, ya lifteada y
+  probada en Fase 3) — no reimplementa la prioridad de los 13 tipos ni
+  el indexado de la tabla de sub-handlers, eso ya existe y funciona.
+  **Bug real encontrado y corregido:** `irq_raise()` casi usa
+  `mem_write16()` para marcar el bit de IF, pero esa función YA implementa
+  el ack (limpia en vez de poner en 1) — se agregó `bus_raise_if()`,
+  una primitiva de bus aparte para que los periféricos levanten su
+  propio bit sin pasar por la lógica de ack (ver `docs/DECISIONS.md`).
+  **Test real end-to-end** (`tests/runtime/test_irq.c`): por el bus
+  real, dispara la cadena completa `irq_raise`→`irq_service`→
+  `_user_irq_handler`→`dispatch_call` real→VCount real→ack real de IF.
+  123/123 tests en total.
+  - **`FUN_0801f680` (el handler REAL de VBlank): investigado pero
+    DEFERIDO — mucho más grande de lo esperado (342 bytes, gestión de
+    "sims"/timers + 8 subsistemas sin investigar, claramente lógica de
+    juego, no infraestructura de hardware).** El test de integración
+    usa el camino de VCount (ya confirmado de punta a punta) como
+    vehículo — alcanza para probar el controlador de IRQ en sí, que es
+    el alcance real de esta tarea. Detalle completo en
+    `docs/HARDWARE.md`.
+  - Disparo automático de VBlank/HBlank/VCount atado al timing real de
+    scanline, y `DISPSTAT`: deferidos a propósito al paso "PPU" (no
+    existe ningún contador de ciclos/scanlines todavía).
+
 ### Siguiente paso (al retomar)
 
-1. IRQ y VBlank (segundo subsistema del orden sugerido).
+1. DMA (tercer subsistema del orden sugerido).
 2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM (ver el hallazgo en `docs/DECISIONS.md`) — relevante para cuando
    el runtime real tenga que reproducir el copy-to-IWRAM del arranque.
+3. Candidata para una sesión dedicada aparte (no bloquea nada de lo de
+   arriba): decodificar `FUN_0801f680` (el handler real de VBlank) y sus
+   8 dependencias.
 
 ## Fase 3 — Lifter (CERRADA, 2026-10-19)
 
