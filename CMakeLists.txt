@@ -505,3 +505,27 @@ add_lifted_function_test(test_func_08026908 tests/runtime/test_func_08026908.c
 add_lifted_function_test(test_func_0802c6b0 tests/runtime/test_func_0802c6b0.c
     FUNCS 0802c6b0 08027864
     EXTRA_SOURCES tests/runtime/stub_func_08027864_deps.c)
+
+# Las 6 funciones mal delimitadas (lector de bitstream Elias-gamma con
+# multiples entradas y cola compartida, ver docs/DECISIONS.md
+# 2026-10-19): se generan con
+# "python tools/lifter/lift.py --function <dir> --range-end <dir_fin>"
+# en vez del flujo normal (requieren ExportPcodeRange.java, no
+# Function de Ghidra -- ver tools/lifter/lift.py --help).
+add_lifted_function_test(test_func_08000334 tests/runtime/test_func_08000334.c
+    FUNCS 08000334)
+
+add_lifted_function_test(test_func_080003ac tests/runtime/test_func_080003ac.c
+    FUNCS 080003ac)
+
+add_lifted_function_test(test_func_080003c8 tests/runtime/test_func_080003c8.c
+    FUNCS 080003c8)
+
+add_lifted_function_test(test_func_030033b8 tests/runtime/test_func_030033b8.c
+    FUNCS 030033b8)
+
+add_lifted_function_test(test_func_03003430 tests/runtime/test_func_03003430.c
+    FUNCS 03003430)
+
+add_lifted_function_test(test_func_0300344c tests/runtime/test_func_0300344c.c
+    FUNCS 0300344c)

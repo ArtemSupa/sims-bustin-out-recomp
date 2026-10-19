@@ -64,7 +64,30 @@ def export_pcode(func_addr_hex: str, ghidra_dir: Path, out_path: Path) -> None:
         raise RuntimeError(f"Ghidra no pudo exportar el p-code de {func_addr_hex}")
 
 
-def lift_function(func_addr_hex: str, ghidra_dir: Path) -> Path:
+def export_pcode_range(start_hex: str, end_hex: str, ghidra_dir: Path, out_path: Path) -> None:
+    """Como export_pcode(), pero pide el p-code de un RANGO de
+    direcciones (ExportPcodeRange.java) en vez de depender de un objeto
+    Function de Ghidra. Necesario para rutinas con multiples puntos de
+    entrada y una cola de instrucciones compartida que se solapa con
+    otra funcion ya delimitada -- ver docs/DECISIONS.md (2026-10-19)."""
+    analyzer = ghidra_dir / "support" / ("analyzeHeadless.bat" if sys.platform.startswith("win") else "analyzeHeadless")
+    if not analyzer.exists():
+        raise FileNotFoundError(f"No se encontró {analyzer}")
+
+    cmd = [
+        str(analyzer), str(PROJECT_DIR), PROJECT_NAME,
+        "-process", "baserom.gba", "-noanalysis",
+        "-postScript", "ExportPcodeRange.java", start_hex, end_hex, str(out_path),
+        "-scriptPath", str(SCRIPT_DIR),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0 or not out_path.exists():
+        print(result.stdout, file=sys.stderr)
+        print(result.stderr, file=sys.stderr)
+        raise RuntimeError(f"Ghidra no pudo exportar el p-code del rango {start_hex}-{end_hex}")
+
+
+def lift_function(func_addr_hex: str, ghidra_dir: Path, range_end_hex: str | None = None) -> Path:
     func_addr = int(func_addr_hex, 16)
     known_funcs = load_known_functions()
     if func_addr not in known_funcs:
@@ -72,7 +95,10 @@ def lift_function(func_addr_hex: str, ghidra_dir: Path) -> Path:
 
     with tempfile.TemporaryDirectory(prefix="lift_") as tmpdir:
         pcode_path = Path(tmpdir) / "pcode.txt"
-        export_pcode(func_addr_hex, ghidra_dir, pcode_path)
+        if range_end_hex is not None:
+            export_pcode_range(func_addr_hex, range_end_hex, ghidra_dir, pcode_path)
+        else:
+            export_pcode(func_addr_hex, ghidra_dir, pcode_path)
         instructions = parse_pcode_file(str(pcode_path))
 
     lifter = FunctionLifter(func_addr, instructions, known_funcs)
@@ -88,12 +114,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--function", required=True, help="Dirección hex de la función a liftear (ej. 08000288)")
     parser.add_argument("--ghidra-dir", default=None)
+    parser.add_argument("--range-end", default=None,
+                         help="Dirección hex donde termina el rango real (exclusiva/el primer byte que ya no es parte de la rutina). "
+                              "Exporta p-code por RANGO en vez de por Function de Ghidra -- usar solo para las rutinas de "
+                              "entrada múltiple con cola compartida documentadas en docs/DECISIONS.md (2026-10-19).")
     args = parser.parse_args()
 
     ghidra_dir = Path(args.ghidra_dir) if args.ghidra_dir else default_ghidra_dir()
 
     try:
-        out_path = lift_function(args.function, ghidra_dir)
+        out_path = lift_function(args.function, ghidra_dir, range_end_hex=args.range_end)
     except UnsupportedOpcodeError as e:
         print(f"ERROR: opcode de p-code sin soporte: {e}", file=sys.stderr)
         return 1

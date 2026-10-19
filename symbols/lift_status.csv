@@ -10,19 +10,19 @@ address,status,detail
 03000c48,ok,
 03001080,ok,
 03001ba0,ok,
-030033b8,limites_mal_puestos,"CBRANCH en 030033cc salta a 0x03003478, fuera de los limites de esta funcion (0x030033b8)"
+030033b8,ok,
 03003424,ok,
-03003430,limites_mal_puestos,"CBRANCH en 03003434 salta a 0x03003468, fuera de los limites de esta funcion (0x03003430)"
-0300344c,limites_mal_puestos,"CBRANCH en 03003450 salta a 0x03003468, fuera de los limites de esta funcion (0x0300344c)"
+03003430,ok,
+0300344c,ok,
 03003464,ok,
 08000000,ok,
 080000c0,ok,
 080000ec,ok,
 08000288,ok,
-08000334,limites_mal_puestos,"CBRANCH en 08000348 salta a 0x080003f4, fuera de los limites de esta funcion (0x08000334)"
+08000334,ok,
 080003a0,ok,
-080003ac,limites_mal_puestos,"CBRANCH en 080003b0 salta a 0x080003e4, fuera de los limites de esta funcion (0x080003ac)"
-080003c8,limites_mal_puestos,"CBRANCH en 080003cc salta a 0x080003e4, fuera de los limites de esta funcion (0x080003c8)"
+080003ac,ok,
+080003c8,ok,
 080003e0,ok,
 08000618,ok,
 080008a0,ok,

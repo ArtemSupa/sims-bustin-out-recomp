@@ -26,7 +26,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from codegen import FunctionLifter, MalformedFunctionBoundaryError, UnsupportedOpcodeError  # noqa: E402
-from pcode_parser import parse_pcode_file_multi  # noqa: E402
+from pcode_parser import parse_pcode_file, parse_pcode_file_multi  # noqa: E402
+from lift import export_pcode_range  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = Path(__file__).resolve().parent / "ghidra_scripts"
@@ -34,6 +35,23 @@ PROJECT_DIR = ROOT / "build" / "ghidra"
 PROJECT_NAME = "sims_bustin_out"
 FUNCTIONS_CSV = ROOT / "symbols" / "functions.csv"
 GENERATED_DIR = ROOT / "generated"
+
+# Las 6 funciones mal delimitadas (lector de bitstream Elias-gamma con
+# multiples entradas y una cola de instrucciones compartida que se
+# SOLAPA con FUN_080003e0, ya bien delimitada): Function.getBody() de
+# Ghidra no puede representar ese solape (OverlappingFunctionException,
+# confirmado empiricamente), asi que para estas 6 direcciones se pide
+# el p-code por RANGO (ExportPcodeRange.java) en vez de por el Function
+# de cada una. Tamanos reales y el porque de cada rango en
+# docs/DECISIONS.md (2026-10-19).
+RANGE_OVERRIDES: dict[int, int] = {
+    0x08000334: 0x080003fc,
+    0x080003ac: 0x080003fc,
+    0x080003c8: 0x080003fc,
+    0x030033b8: 0x03003480,
+    0x03003430: 0x03003480,
+    0x0300344c: 0x03003480,
+}
 
 
 def default_ghidra_dir() -> Path:
@@ -83,6 +101,14 @@ def main() -> int:
         export_all_pcode(ghidra_dir, pcode_path)
         print("Parseando...")
         all_instructions = parse_pcode_file_multi(str(pcode_path))
+
+        if RANGE_OVERRIDES:
+            print(f"Exportando p-code por rango para {len(RANGE_OVERRIDES)} "
+                  "función(es) con límites mal puestos (ver docs/DECISIONS.md)...")
+            for addr, range_end in RANGE_OVERRIDES.items():
+                range_path = Path(tmpdir) / f"range_{addr:08x}.txt"
+                export_pcode_range(f"{addr:08x}", f"{range_end:08x}", ghidra_dir, range_path)
+                all_instructions[addr] = parse_pcode_file(str(range_path))
 
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)
 

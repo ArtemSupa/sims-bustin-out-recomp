@@ -77,11 +77,11 @@ el detalle de los tests.
 
 ## Motor de sonido
 
-**Pendiente de identificar la marca (M4A/Sappy vs. otro), pero ya hay
-evidencia directa de acceso a hardware de sonido.** No se encontraron
-strings "SAPPY"/"M4A"/"MP2K" en la ROM (los hits iniciales de "M4A" eran
-ruido de bytes al azar, no texto real; esa ausencia no descarta Sappy/M4A,
-ese motor no suele dejar un literal reconocible).
+**La marca del motor quedó CONFIRMADA más abajo (Sappy/M4A) — esta sección
+documenta cómo se llegó a la evidencia de hardware primero.** No se
+encontraron strings "SAPPY"/"M4A"/"MP2K" en la ROM (los hits iniciales de
+"M4A" eran ruido de bytes al azar, no texto real; esa ausencia no descarta
+Sappy/M4A, ese motor no suele dejar un literal reconocible).
 
 El primer pase estático (247 funciones, solo ROM) no tenía ninguna
 referencia a registros de sonido/timers/DMA — el driver no estaba entre el
@@ -202,10 +202,11 @@ Timer1 desborda, y el handler "re-dispara" las transmisiones DMA1→`FIFO_A`
 de enable (bit 15) de `DMA1CNT_H`/`DMA2CNT_H` — el único mecanismo que
 tiene el GBA para reproducir audio digital, y el que usa prácticamente
 cualquier motor de sonido de GBA (Sappy/M4A incluido). **Confirma que el
-juego reproduce audio digital vía Timer1+DMA1/DMA2**; identificar si es
-específicamente la marca Sappy/M4A (vs. un driver custom) sigue pendiente,
-pero ya no es necesario para seguir avanzando con el runtime de audio en
-Fase 4 — el mecanismo de hardware es lo que hay que emular.
+juego reproduce audio digital vía Timer1+DMA1/DMA2**; la marca específica
+(Sappy/M4A) se confirmó más abajo con la huella estructural del mixer —
+no hacía falta para avanzar con el runtime de audio en Fase 4 (el
+mecanismo de hardware es lo que hay que emular), pero quedó resuelta de
+todas formas.
 
 Con esta técnica (IWRAM real + desensamblado real), `symbols/functions.csv`
 pasó de 247 a **389 funciones** (16 nuevas en IWRAM, incluyendo el handler
@@ -1470,51 +1471,84 @@ comparten los mismos campos de posición (`+0x1c`/`+0x20`) que ya usa
 el tween — compatible con una animación secundaria (órbita/wobble)
 que arranca justo cuando el tween llega a destino.
 
-## Las 6 funciones mal delimitadas — bitstream reader multi-entrada (deferido)
+## Las 6 funciones mal delimitadas — bitstream reader multi-entrada (RESUELTO)
 
-`symbols/lift_status.csv` marca 6 direcciones como `limites_mal_puestos`:
+`symbols/lift_status.csv` marcaba 6 direcciones como `limites_mal_puestos`:
 `0x08000334`/`0x080003ac`/`0x080003c8` en ROM y sus 3 copias idénticas en
 IWRAM (`0x030033b8`/`0x03003430`/`0x0300344c` — mismo offset relativo entre
 sí, confirma que es una copia directa, consistente con "código copiado a
 IWRAM en runtime"). Investigado a fondo con
 `tools/analysis/ghidra_scripts/ExportRawRange.java` (desensamblado crudo por
-rango de direcciones, nueva herramienta).
+rango de direcciones).
 
 **Es una rutina de lectura de bitstream MSB-primero con múltiples puntos de
 entrada y una "cola" compartida** — el patrón clásico de un decodificador
-Huffman/RLE hecho a mano en ensamblador para ahorrar tamaño: extrae bits de
-a uno con el truco `adds r8,r8,r8` / `ldreq r8,[r0],#4` / `adceqs
-r8,r8,r8` (desplaza; si el registro llega a cero recarga 32 bits nuevos
-desde `[r0]` con auto-incremento; sigue desplazando con acarreo — el acarreo
-final es el bit extraído), y salta condicionalmente hacia código que
-pertenece a otras 2 funciones YA bien delimitadas (`FUN_080003e0`, 32 bytes;
-`FUN_080003a0`, 12 bytes) — es decir, los cuerpos reales de `FUN_08000334`/
-`FUN_080003ac`/`FUN_080003c8` se SOLAPAN con `FUN_080003e0`.
+hecho a mano en ensamblador para ahorrar tamaño: extrae bits de a uno con el
+truco `adds r8,r8,r8` / `ldreq r8,[r0],#4` / `adceqs r8,r8,r8` (desplaza; si
+el registro llega a cero recarga 32 bits nuevos desde `[r0]` con
+auto-incremento; sigue desplazando con acarreo — el acarreo final es el bit
+extraído), y salta condicionalmente hacia código que pertenece a otras 2
+funciones YA bien delimitadas (`FUN_080003e0`, 32 bytes; `FUN_080003a0`, 12
+bytes) — es decir, los cuerpos reales de `FUN_08000334`/`FUN_080003ac`/
+`FUN_080003c8` se SOLAPAN con `FUN_080003e0`.
 
-**Confirmado que ninguna de las 384 funciones lifteadas hasta ahora llama a
+**Decodificado por completo, instrucción por instrucción (confirmado con
+tests reales, no solo leído):** es un decodificador de prefijo tipo
+Elias-gamma. `FUN_08000334` (entrada principal) lee hasta 7 bits de un
+prefijo unario (cuenta "1"s seguidos antes de un "0"); si encuentra el "0"
+en el bit `j+1` (`j`=0..6), salta a la cola compartida (dentro del cuerpo de
+`FUN_080003e0`) que lee `j` bits más, uno por uno, acumulándolos en `r5` con
+`adc r5,r5,r5` — el valor final es `(1<<j)|bits_extra`, el patrón
+Elias-gamma clásico. Si los 7 bits son todos "1" (nunca aparece el "0"),
+salta en cambio a `FUN_080003ac`, que lee los 7 bits restantes DE GOLPE
+directo del buffer (sin bit a bit) y los combina con `or r5,r3,r5,lsl r9`.
+`FUN_080003c8` es casi idéntica a `FUN_080003ac` pero SOBREESCRIBE `r5` en
+vez de combinarlo con OR (variante de "lectura cruda" sin acumular sobre un
+valor previo). Ambas tienen además un camino de "fallback" real (`beq` hacia
+la cola compartida) para cuando el buffer no alcanza para los bits pedidos
+de una sola vez — ese camino SÍ puede disparar una recarga real de memoria,
+probado explícitamente en los tests.
+
+**Confirmado que ninguna de las 384 funciones "normales" lifteadas llama a
 ninguna de estas 6 direcciones** — código de biblioteca (probablemente
-descompresión Huffman/RLE del AGB SDK) enlazado pero no referenciado por el
-grafo de llamadas conocido.
+descompresión del AGB SDK) enlazado pero no referenciado por el grafo de
+llamadas conocido hasta ahora.
 
-**Se probó empíricamente extender el cuerpo de la función en Ghidra para
-cubrir el rango compartido — Ghidra lo rechaza con
-`OverlappingFunctionException`.** Esto descarta un simple cambio de tamaño en
-`symbols/functions.csv`: el exportador de P-code actual pide
-`Function.getBody()`, que no puede solaparse con otra función. Ver
-`docs/DECISIONS.md` (2026-10-19) para el detalle completo y el camino
-correcto identificado (`ExportPcodeRange.java`, P-code por rango de
-direcciones en vez de por `Function`) — requiere extender `lift.py`, se deja
-como tarea de infraestructura concreta para cuando se retome, no bloquea
-nada de lo demás.
+**El fix real: P-code por RANGO de direcciones en vez de por `Function` de
+Ghidra.** Se probó empíricamente extender el cuerpo de la función en Ghidra
+para cubrir el rango compartido — Ghidra lo rechaza con
+`OverlappingFunctionException` (confirmado con un script de un solo uso).
+Eso descartó un simple cambio de tamaño en `symbols/functions.csv` (el
+exportador de P-code pedía `Function.getBody()`, que no puede solaparse con
+otra función). Implementado:
+`tools/lifter/ghidra_scripts/ExportPcodeRange.java` (mismo formato de salida
+que `ExportPcode.java`, pero pide instrucciones por `AddressSet` en vez de
+por `Function` — nunca crea ni modifica ningún objeto `Function`, así que
+el solape deja de ser un problema). `tools/lifter/lift.py` ahora acepta
+`--range-end <dirección>` para liftear así cualquier función puntual, y
+`tools/lifter/lift_all.py` tiene una tabla `RANGE_OVERRIDES` con las 6
+direcciones (y su rango real, calculado leyendo el desensamblado exacto:
+las 3 de ROM terminan en `0x080003fc` — el `bx lr` real de `FUN_080003e0`,
+NO `0x08000400`, que ya es el principio de OTRA rutina sin catalogar
+todavía; las 3 de IWRAM en `0x03003480`, el mismo offset relativo) para que
+el barrido masivo también las resuelva así. `symbols/functions.csv` NO se
+tocó — los overrides de rango son un detalle del lifter, no de Ghidra.
+
+**390/390 funciones (100%) traducen a C sin error — cumple el criterio de
+salida de la Fase 3 del CLAUDE.md.** 6 tests reales nuevos (uno por
+dirección) verifican las 3 funciones de ROM en sus caminos reales (prefijo
+vacío, prefijo con bits extra, prefijo saturado + lectura de golpe, y el
+fallback con recarga real de memoria) y confirman que las 3 copias de IWRAM
+se comportan idéntico. Detalle completo del fix en `docs/DECISIONS.md`
+(2026-10-19, actualizado).
 
 ## Pendiente para Fase 1
 
-- Motor de sonido: pipeline de hardware completo confirmado (VBlank →
-  secuenciador IWRAM → mixer IWRAM → DMA Sound vía Timer1+DMA1/DMA2, ver
-  "Motor de sonido" arriba). Falta identificar si es específicamente
-  Sappy/M4A o un driver custom — no es bloqueante.
-- Compilador original: por patrón de código, no por string (sin evidencia
-  todavía).
+- ~~Motor de sonido: marca exacta~~ **RESUELTO — Sappy/M4A (MP2K)**, ver
+  "Marca del motor" arriba.
+- ~~Compilador original~~ **RESUELTO — GCC/devkitARM para el código del
+  juego, ARM-ADS/RVCT para la librería Sappy/M4A enlazada**, ver
+  "Compilador original" arriba.
 - ~~Handlers de `Timer0`, `Timer3|Serial`, `VCount` y `HBlank` de la tabla
   de interrupciones~~ **RESUELTO.** Los 13 slots de `0x03004290` se
   re-volcaron de una traza fresca y se cruzaron contra el bit de IE/IF

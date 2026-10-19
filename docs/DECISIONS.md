@@ -694,8 +694,61 @@ etc.).
   repo antes de tener la ROM real habría obligado a adivinarlo o a pedírselo
   al usuario fuera de flujo.
 
+## 2026-10-19 — Las 6 funciones mal delimitadas: RESUELTO, lifting por rango
+## de direcciones implementado (actualización del mismo día)
+
+**Implementado el camino identificado abajo.** `ExportPcodeRange.java`
+(nuevo, en `tools/lifter/ghidra_scripts/`) exporta P-code pidiendo
+instrucciones por `AddressSet` arbitrario (igual patrón que
+`ExportRawRange.java`), sin pasar nunca por un objeto `Function` de
+Ghidra — así el `OverlappingFunctionException` deja de aplicar, porque
+nunca se intenta crear ni modificar ninguna `Function`.
+
+`tools/lifter/lift.py` gana una opción `--range-end <dirección_hex>`:
+cuando se pasa, usa `export_pcode_range()` (nueva función) en vez de
+`export_pcode()`, pero reusa el mismo `FunctionLifter`/`codegen.py` sin
+ningún cambio — el p-code de un rango se parsea exactamente igual que
+el de una función (mismo formato de texto), así que no hizo falta
+tocar `pcode_parser.py` ni `codegen.py` en absoluto.
+
+`tools/lifter/lift_all.py` (el barrido masivo) gana una tabla
+`RANGE_OVERRIDES` con las 6 direcciones y su rango real: para esas 6,
+en vez de usar el p-code que ya trae `ExportAllPcode.java` (atado a
+`Function.getBody()`, por eso seguía fallando ahí), hace una llamada
+extra y puntual a `export_pcode_range()` por cada una. Con esto,
+`symbols/lift_status.csv` pasó de 384/390 a **390/390 (100%)** —
+`symbols/functions.csv` NO se tocó, los overrides de rango viven solo
+en `lift_all.py`.
+
+**Direcciones de fin de rango reales, confirmadas con
+`ExportRawRange.java`** (no las que se habían estimado antes de
+desensamblar, que asumían que terminaban en `0x08000400`): las 3 de ROM
+terminan en `0x080003fc` (el `bx lr` real de `FUN_080003e0` — `0x400`
+ya es el primer byte de OTRA rutina sin catalogar, que además hace
+`blne 0x080003c8`/`blne 0x080003ac` como llamadas reales a dos de estas
+6 funciones, confirmando que sí se usan desde algún lugar del juego
+aunque todavía no esté lifteado ese llamador). Las 3 copias de IWRAM
+terminan en `0x03003480` (mismo offset relativo).
+
+**Las 6 funciones quedaron decodificadas por completo** (no solo
+"compilan", tienen test funcional real cada una): es un decodificador
+de prefijo tipo Elias-gamma (prefijo unario de hasta 7 bits + bits
+extra, con un camino rápido de "leer N bits de golpe" para cuando el
+prefijo satura). Detalle completo, con el ensamblador real línea por
+línea, en `docs/HARDWARE.md` ("Las 6 funciones mal delimitadas —
+RESUELTO") y en los comentarios de cabecera de
+`tests/runtime/test_func_08000334.c`/`test_func_080003ac.c`/
+`test_func_080003c8.c`.
+
+**Con esto, la Fase 3 cumple su criterio de salida del CLAUDE.md al
+pie de la letra: el 100% de las funciones conocidas traduce a C que
+compila.**
+
+---
+
 ## 2026-10-19 — Las 6 funciones mal delimitadas: deferidas, requieren nueva
-## capacidad de lifting (no es un fix de `symbols/`)
+## capacidad de lifting (no es un fix de `symbols/`) [entrada original,
+## ver la actualización arriba]
 
 **Contexto:** `symbols/lift_status.csv` marca 6 direcciones (3 en ROM:
 `0x08000334`/`0x080003ac`/`0x080003c8`, y sus 3 copias idénticas en IWRAM:

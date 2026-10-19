@@ -2,7 +2,21 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
-## Fase actual: Fase 3 — Lifter (arrancando)
+## Fase actual: Fase 3 — Lifter (CERRADA, 2026-10-19)
+
+**Criterio de salida cumplido al pie de la letra: el lifter traduce el
+100% de las funciones conocidas (390/390, `symbols/lift_status.csv`) a C
+que compila.** Las últimas 6 (el lector de bitstream multi-entrada con
+cola compartida, ver abajo) se resolvieron implementando
+`ExportPcodeRange.java` + `--range-end` en `lift.py`/`lift_all.py` —
+p-code por rango de direcciones en vez de por `Function` de Ghidra,
+evitando el `OverlappingFunctionException` que bloqueaba el enfoque
+anterior. 120 funciones tienen además test funcional real (no solo
+"compila"), incluyendo las 6 recién cerradas (121 tests en total con
+`test_pcode_ops`). Avanzar a Fase 4 (Runtime) es el siguiente paso
+natural; seguir sumando tests funcionales a las ~270 funciones
+restantes que todavía solo "compilan" sigue siendo válido en paralelo
+pero ya no es requisito de fase.
 
 **Fase 1 cerrada (2026-10-17).** Criterio de salida cumplido: lista de
 funciones con modo y límites revisada (`symbols/functions.csv`, 389
@@ -971,28 +985,56 @@ Orden sugerido para lo que queda:
     por sí solo, una pista de compilador adicional. Detalle en
     `docs/HARDWARE.md`.
 
+- **Las 6 funciones mal delimitadas: RESUELTO de verdad (no solo
+  documentado) — implementado el lifting por rango de direcciones.**
+  `tools/lifter/ghidra_scripts/ExportPcodeRange.java` (nuevo) exporta
+  P-code pidiendo instrucciones por `AddressSet`, no por `Function` de
+  Ghidra — nunca crea ni modifica ningún objeto `Function`, así que el
+  `OverlappingFunctionException` deja de aplicar. `lift.py` gana
+  `--range-end <dirección>`; `lift_all.py` gana una tabla
+  `RANGE_OVERRIDES` con las 6 direcciones para que el barrido masivo
+  también las resuelva así. `symbols/functions.csv` NO se tocó.
+  **Direcciones de fin reales** (confirmadas desensamblando, no las que
+  se habían estimado antes): ROM termina en `0x080003fc` (no
+  `0x08000400`, que ya es el principio de otra rutina sin catalogar
+  que además LLAMA a 2 de estas 6 funciones, `blne 0x080003c8`/
+  `blne 0x080003ac` — confirma que sí se usan desde algún lugar del
+  juego); IWRAM termina en `0x03003480`.
+  **Las 6 quedaron decodificadas por completo, con test funcional real
+  cada una** (no solo "compila"): es un decodificador de prefijo tipo
+  Elias-gamma — prefijo unario de hasta 7 bits (cuenta "1"s seguidos
+  antes de un "0") seguido de bits extra leídos uno por uno y
+  acumulados con `adc r5,r5,r5`, con un camino rápido de "leer N bits
+  de golpe" (`FUN_080003ac`/`FUN_080003c8`, casi idénticas salvo que
+  una combina con OR sobre `r5` y la otra lo sobreescribe) para cuando
+  el prefijo satura las 7 iteraciones, y un fallback real a lectura
+  bit a bit (con recarga de memoria genuina) cuando el buffer no
+  alcanza. **390/390 funciones (100%) traducen a C sin error.**
+
+**Con esto se cierra COMPLETO el pedido del usuario ("termina con todo
+lo que falte entonces" → "Todo, incluidos los pendientes permanentes")
+Y el criterio de salida formal de la Fase 3 del CLAUDE.md: 121 tests
+(120 funciones con test real + `test_pcode_ops`), 390/390 funciones
+traducen a C que compila, barrido de dependencias chicas cerrado, las
+dos funciones grandes cerradas, el allocador real identificado, los dos
+pendientes permanentes de Fase 1 resueltos, y las 6 funciones mal
+delimitadas lifteadas y probadas de verdad — ya no queda NADA abierto
+de la Fase 3. Fase 3 CERRADA, 2026-10-19.**
+
 ### Siguiente paso (al retomar)
 
-1. Implementar `ExportPcodeRange.java` (P-code por rango de
-   direcciones, no por `Function` de Ghidra) + extender `lift.py` para
-   aceptar `(inicio, fin)` en vez de una sola dirección — el fix real
-   de las 6 funciones mal delimitadas (ver `docs/DECISIONS.md`
-   2026-10-19 para los tamaños exactos ya calculados).
+1. Empezar la Fase 4 (Runtime): orden sugerido por el CLAUDE.md — bus
+   de memoria → IRQ y VBlank → DMA → timers → BIOS (SWI) → PPU → input
+   → guardado → audio.
 2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
    cada test que lo necesita lo hace a mano.
 3. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
-
-**Con esto se cierra COMPLETO el pedido del usuario ("termina con todo
-lo que falte entonces" → "Todo, incluidos los pendientes permanentes"):
-115/115 tests, barrido de dependencias chicas cerrado, las dos funciones
-grandes cerradas, el allocador real identificado, y los dos pendientes
-permanentes de Fase 1 resueltos — lo único que queda abierto es la
-implementación de infraestructura nueva para las 6 funciones mal
-delimitadas, explícitamente deferida y documentada en
-`docs/DECISIONS.md`.**
+4. Seguir sumando tests funcionales reales a las ~270 funciones que
+   todavía solo "compilan" — ya no es requisito de fase, pero sigue
+   siendo valioso antes de apoyarse en ellas desde el runtime.
 
 ### Hecho
 
