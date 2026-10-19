@@ -480,3 +480,8 @@ add_lifted_function_test(test_func_080272ec tests/runtime/test_func_080272ec.c
 
 add_lifted_function_test(test_func_0801155c tests/runtime/test_func_0801155c.c
     FUNCS 0801155c 080272d0 080272ec 0804cd2c 0804cdc0)
+
+add_lifted_function_test(test_func_08000618 tests/runtime/test_func_08000618.c
+    FUNCS 08000618 0804cd14 0804cd18
+    RECORD_DISPATCH
+    EXTRA_SOURCES tests/runtime/stub_func_08000618_deps.c)
