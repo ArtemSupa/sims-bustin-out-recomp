@@ -895,17 +895,45 @@ Orden sugerido para lo que queda:
    original de "todo lo que falte": `08027864`(120B) y `080278e4`(154B)
    — además de los 3 wrappers deferidos (`080119b0`, `08026908`,
    `0802c6b0`) que dependen de esas dos últimas.
-3. Corregir a mano los límites de las 6 funciones mal delimitadas en
+- **`FUN_08027864`/`FUN_080278e4` confirmadas — hallazgo real importante:
+  son un allocador dinámico real (malloc/calloc).** Construido sobre el
+  mismo sub-pool ya confirmado de `FUN_08027b20` (arreglo en
+  `0x03001dc0`, contador en `0x03001dd0`) — cierra una duda abierta
+  desde Fase 1 sobre el "heap dinámico" que `FUN_08027830` ya conectaba
+  con la copia ROM→EWRAM, pero cuyo allocador propiamente dicho no
+  estaba identificado. `FUN_08027864` (120B) = malloc: redondea el
+  tamaño a múltiplo de 16, recorre los pools buscando un chunk con
+  espacio suficiente, lo divide si sobra espacio (empalmando el resto
+  en 2 listas enlazadas dobles intrusivas), lo marca como usado y
+  retorna el puntero útil (saltando un header de 16 bytes).
+  `FUN_080278e4` (154B) = calloc: misma lógica + `memset(0)` real del
+  bloque. Las 4 dependencias chicas de manejo de listas enlazadas
+  (20–42 bytes) quedan stubeadas — se probó la orquestación propia del
+  allocador, no su mecánica interna exacta.
+- **Los 3 wrappers deferidos (`FUN_080119b0`, `FUN_08026908`,
+  `FUN_0802c6b0`) confirmados — triviales ahora que el allocador real
+  existe.** Dos hacen `calloc(512)` y uno hace `malloc(440)` sin
+  limpiar.
+  - **115/115 tests pasan en total. Con esto se cierra COMPLETO todo
+    el barrido original de "todo lo que falte" pedido por el usuario**
+    (pasó de 69 funciones confirmadas al arranque de este tramo de la
+    sesión a 115) — **excepto** las 6 funciones mal delimitadas en
+    `symbols/` y los 2 pendientes permanentes de Fase 1 (motor de
+    sonido exacto, compilador), que siguen abiertos.
+
+### Siguiente paso (al retomar)
+
+1. Corregir a mano los límites de las 6 funciones mal delimitadas en
    `symbols/` (probablemente fusionarlas en una función con varios
    puntos de entrada).
-4. Intentar identificar la marca exacta del motor de sonido (Sappy/M4A
+2. Intentar identificar la marca exacta del motor de sonido (Sappy/M4A
    vs. custom) y el compilador original — los dos pendientes
    permanentes de Fase 1, no bloqueantes pero incluidos explícitamente
    en el pedido del usuario.
-5. Decidir cómo inicializar los literal pools de funciones copiadas a
+3. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM para la Fase 4 (ver el hallazgo en `docs/DECISIONS.md`) — hoy
    cada test que lo necesita lo hace a mano.
-6. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
+4. Automatizar la tabla de `dispatch.c` desde `symbols/functions.csv` en
    vez de mantenerla a mano (hoy es intencional, para no construir
    infraestructura antes de tener suficientes funciones lifteadas).
 

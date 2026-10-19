@@ -1163,6 +1163,51 @@ para esta función. Esas 4 llamadas quedan documentadas como no
 activables sin inventar un efecto secundario no verificado de una
 dependencia sin investigar (CLAUDE.md principio 2).
 
+## `FUN_08027864`/`FUN_080278e4` — el allocador dinámico real (malloc/calloc)
+
+Hallazgo real importante que cierra una duda abierta desde Fase 1:
+`FUN_08027830` ya conectaba la copia ROM→EWRAM del arranque con un
+`InitHeap`-like, pero el allocador propiamente dicho no estaba
+identificado. Son esta pareja, construida sobre el mismo sub-pool ya
+confirmado de `FUN_08027b20` (arreglo de categorías en `0x03001dc0`,
+contador de categorías inicializadas en `0x03001dd0`).
+
+**`FUN_08027864` (120B) = malloc(tamaño):**
+1. Redondea `tamaño` hacia arriba a múltiplo de 16.
+2. Recorre las categorías `0..contador-1`: el puntero libre actual de
+   cada una es `*(0x03001dc0 + 4 + índice*16)` (`entry[índice].word1`).
+   Si es 0, pasa a la siguiente categoría.
+3. Dentro de una categoría, recorre la cadena de chunks libres vía
+   `*(chunk+8)` (siguiente), preguntando a `FUN_08027b68(chunk, índice)`
+   (sin investigar) cuánto espacio libre queda desde ese chunk, hasta
+   encontrar uno suficiente.
+4. Si encuentra uno y sobra espacio (`tamaño < disponible`, split): arma
+   un "resto" en `chunk + tamaño + 0x10` y lo empalma en las 2 listas
+   enlazadas dobles intrusivas del nodo (`FUN_08027b88`/`FUN_08027b9c`,
+   offsets `+0x0/+0x4` y `+0x8/+0xc` del mismo nodo — dos cadenas
+   independientes, sin investigar su propósito exacto de cada una).
+5. En ambos casos (con o sin split): desempalma el chunk de la cadena
+   de su categoría (`FUN_08027c00`, sin investigar), marca
+   `chunk+0x8 = índice`, `chunk+0xc = -1` (sentinela "en uso"), y
+   retorna `chunk + 0x10` (el puntero útil, después del header de 16
+   bytes).
+6. Si ninguna categoría tiene espacio: retorna 0.
+
+**`FUN_080278e4` (154B) = calloc(tamaño):** idéntica lógica sobre el
+MISMO arreglo/contador, pero si la asignación tuvo éxito limpia a cero
+el bloque entero vía la `FUN_08027a48` real ya confirmada
+(`memset(puntero, 0, tamaño_redondeado)`).
+
+**3 wrappers triviales, antes deferidos, ahora confirmados:**
+`FUN_080119b0`/`FUN_08026908` (`calloc(512)` cada uno, guardando el
+puntero + un dato extra en un struct/global) y `FUN_0802c6b0`
+(`malloc(440)`, sin limpiar — la única de las 3 que usa `FUN_08027864`
+en vez de la variante calloc).
+
+Las 4 dependencias chicas de manejo de listas (20–42 bytes) quedan
+stubeadas — se confirmó la orquestación del allocador (búsqueda, split,
+retorno), no la mecánica interna exacta de cada lista.
+
 ## `FUN_0800d17c` — update de hasta 4 "sims"
 
 **CONFIRMADO con test funcional parcial** (`tests/runtime/
