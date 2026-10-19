@@ -920,3 +920,45 @@ lento, pero correcto en el borde; no se encontró con un test que fallara
 (es un caso de borde que ningún test ejercita todavía), se corrigió por
 inspección al escribir el código nuevo, antes de que se convirtiera en un
 bug real silencioso.
+
+## 2026-10-19 — Motor de DMA: separar `irq_service()` de `irq.c` para no
+## arrastrar `_user_irq_handler` a todo lo que use el bus
+
+**Contexto:** el motor de DMA (`src/runtime/dma.c`) necesita llamar a
+`irq_raise()` cuando un canal con el bit de IRQ habilitado termina su
+transferencia — pero `irq.c` (hasta ahora) tenía, en el MISMO archivo,
+`irq_service()`, que referencia `func_03001ba0` (una función lifteada de
+`generated/`, que no se commitea).
+
+**El problema:** el bus (`bus.c`) ahora llama a `dma_notify_cnt_write()`
+incondicionalmente desde `mem_write16`/`mem_write32` (ver la entrada de
+IRQ más arriba para el precedente de "el bus intercepta sus propias
+direcciones"). Eso significa que **cualquier ejecutable que linkee
+`bus.c` necesita además `dma.c`, y `dma.c` necesita `irq.c`** — pero al
+estar `irq_service()` en el mismo archivo que `irq_raise()`/
+`irq_pending()`, el linker exige resolver `func_03001ba0` para CUALQUIER
+ejecutable que linkee `irq.c`, aunque nunca llame a `irq_service()` (así
+es como linkea un objeto `.o` en C sin `--gc-sections` +
+`-ffunction-sections`: si se linkea el archivo, se tienen que resolver
+TODAS sus referencias externas, función por función no). Esto rompía
+`test_bus` (que no tiene ninguna razón para conocer `_user_irq_handler`)
+en cuanto `dma.c` entraba en escena.
+
+**Decisión:** mover `irq_service()` a un archivo nuevo,
+`src/runtime/irq_service.c`, dejando `irq.c` con SOLO `irq_raise()`/
+`irq_pending()` (lógica pura de registros, sin dependencias de
+`generated/`). `irq.h` no cambia (sigue declarando las 3 funciones
+juntas, es la interfaz pública del controlador). Con esto:
+- `bus.c`/`dma.c`/`irq.c`: se linkean en `sims_recomp`, `test_bus` y
+  `test_dma` sin arrastrar ninguna función lifteada.
+- `irq_service.c` + `dispatch.c` + `generated/func_03001ba0.c` (+ su
+  cadena): solo se linkean donde hace falta la cadena completa
+  (`test_irq`).
+
+**Alternativa descartada:** compilar con `-ffunction-sections` +
+`--gc-sections` para que el linker descarte funciones no usadas dentro
+de un mismo archivo. Soluciona el síntoma pero no la causa, agrega una
+dependencia de flags de build a todo el proyecto por un problema de
+organización de código, y oculta la señal real (que `irq_service()` es
+conceptualmente una pieza aparte, con una dependencia que las otras dos
+funciones no tienen) detrás de una opción de compilador.

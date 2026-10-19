@@ -55,9 +55,37 @@ timers → BIOS (SWI) → PPU → input → guardado → audio.
     scanline, y `DISPSTAT`: deferidos a propósito al paso "PPU" (no
     existe ningún contador de ciclos/scanlines todavía).
 
+- **Motor de DMA implementado** (`src/runtime/dma.c`/`dma.h`, 4
+  canales). **Anclado contra datos reales ya confirmados en Fase 3**
+  (`FUN_0803513c`/`08035164`/`08035188`, "ClearGpuMemory"): se
+  decodificaron a mano los 3 valores reales de `CNT`
+  (`0x8100C000`/`0x85000100`/`0x81000200`) y los 3 dieron EXACTO el
+  tamaño real de VRAM/OAM/Paleta con los bits de control coincidiendo
+  con GBATEK — el motor se escribió ya verificado contra esos 3 casos
+  antes de correr un solo test. `bus.c` dispara el motor desde
+  `mem_write16`/`mem_write32` cuando una escritura completa el `CNT` de
+  un canal en modo inmediato: mueve los datos de verdad, auto-limpia el
+  enable sin repeat, levanta IRQ si corresponde.
+  **Deferido a propósito:** modos de inicio no inmediatos
+  (VBlank/HBlank/Especial, sin driver de timing todavía), Game Pak DRQ,
+  "incrementar y recargar" en modo repeat.
+  **Problema de diseño evitado por inspección (no por un test que
+  fallara):** el auto-clear del enable no puede usar
+  `mem_write16`/`32` (re-entraría al motor) — se escribe directo con
+  `mem_write8` sobre el byte alto. Esto forzó separar `irq_service()` en
+  `src/runtime/irq_service.c` (aparte de `irq.c`), porque `bus.c` ahora
+  necesita `dma.c` necesita `irq_raise()` incondicionalmente, y
+  `irq_service()` es la única pieza que arrastra `_user_irq_handler` —
+  ver `docs/DECISIONS.md`.
+  **Test real** (`tests/runtime/test_dma.c`): escenario sintético +
+  **`FUN_0803513c` real ejecutándose por el bus real**, dejando los 96 KB
+  de VRAM genuinamente en cero (primera vez que una función lifteada que
+  dispara hardware tiene un efecto observable más allá de sus propios
+  registros). **124/124 tests en total.**
+
 ### Siguiente paso (al retomar)
 
-1. DMA (tercer subsistema del orden sugerido).
+1. Timers (cuarto subsistema del orden sugerido).
 2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM (ver el hallazgo en `docs/DECISIONS.md`) — relevante para cuando
    el runtime real tenga que reproducir el copy-to-IWRAM del arranque.

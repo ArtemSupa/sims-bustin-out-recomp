@@ -1676,4 +1676,73 @@ sigue.
   habilitadores de IRQ por tipo) — sus banderas de estado dependen del
   mismo contador de scanline inexistente; se implementa junto con el PPU.
 
-**Siguiente paso:** DMA (tercer subsistema del orden sugerido).
+## Motor de DMA (tercer subsistema)
+
+Implementado en `src/runtime/dma.c`/`dma.h`. 4 canales, direcciones
+reales (GBATEK "DMA Transfer Channels"), **anclado contra datos reales
+del juego ya confirmados en Fase 3** (`FUN_0803513c`/`08035164`/
+`08035188`, "ClearGpuMemory" — ver "Dependencias chicas confirmadas"
+más arriba): se decodificaron a mano los 3 valores de `CNT` reales
+(`0x8100C000`/`0x85000100`/`0x81000200`) y los 3 dieron exactamente el
+tamaño real de VRAM/OAM/Paleta (96 KB/1 KB/1 KB) con los bits de control
+de fuente fija/incremento y tamaño de 16/32 bits coincidiendo con lo
+documentado — triple verificación antes de escribir una sola línea del
+motor.
+
+**`bus.c` dispara el motor:** `mem_write16`/`mem_write32` llaman a
+`dma_notify_cnt_write(addr)` al final de cada escritura (sin importar la
+dirección — `dma.c` decide si le corresponde). Si la escritura completó
+el registro `CNT` de un canal (`CNT_H` de 16 bits, o `CNT_L`+`CNT_H`
+combinados de 32 bits — ambas formas existen en código real ya
+confirmado: la primera en el retrigger de DMA Sound de `FUN_03000004`,
+la segunda en `ClearGpuMemory`) **y** quedó habilitado **y** el modo de
+inicio es **inmediato** (`00`), ejecuta la transferencia ahí mismo:
+mueve `count` unidades de 16 o 32 bits de `SAD` a `DAD`, aplicando
+control de dirección (incrementar/decrementar/fijo) a cada extremo por
+separado, y al terminar: si el bit de *repeat* está apagado, apaga el
+bit de enable (auto-clear real de hardware); si el bit de IRQ está
+prendido, levanta el IRQ del canal correspondiente (`irq_raise()`).
+
+**Quirk real implementado:** el campo de cantidad de palabras es de 14
+bits para DMA0-2 (máximo `0x3FFF`, se interpreta como `0x4000` si lee
+0) y de 16 bits completos para DMA3 (`0xFFFF`, `0x10000` si lee 0) —
+documentado en GBATEK, no verificado de forma independiente contra este
+juego para los canales 0-2 (no hay un caso confirmado todavía que use
+`count=0`), pero es un hecho de hardware muy bien establecido.
+
+**Deferido a propósito:**
+- **Modos de inicio no inmediatos** (VBlank/HBlank/Especial): el canal
+  queda "armado" (bit de enable prendido en el registro) pero
+  `dma_notify_cnt_write()` no ejecuta nada — no existe todavía ningún
+  driver de timing real (contador de scanline para VBlank/HBlank, FIFO
+  de audio para Especial) que los dispare. Se agrega cuando le toque el
+  turno a esos subsistemas (PPU / audio).
+- **Game Pak DRQ** (bit 11, solo DMA3): no usado por este juego hasta
+  donde se investigó, sin implementar.
+- **"Incrementar y recargar"** (valor 3 del control de dirección de
+  destino, solo tiene sentido real en modo *repeat*): tratado igual que
+  incrementar simple — no hay todavía un caso de *repeat* real
+  confirmado para verificar el comportamiento exacto de recarga.
+
+**Bug de diseño evitado durante la implementación (no por un test que
+fallara, por inspección antes de confiar en el código):** el auto-clear
+del bit de enable al terminar una transferencia sin *repeat* NO puede
+hacerse con `mem_write16`/`mem_write32` (esas funciones vuelven a llamar
+a `dma_notify_cnt_write()` — habría re-entrado en la transferencia, un
+bucle infinito real si el canal además tuviera, por error de
+configuración, modo inmediato con *repeat* activado). Se escribe
+directo el byte alto de `CNT_H` con `mem_write8` (que el bus NO conecta
+al motor de DMA). Ver `docs/DECISIONS.md` (2026-10-19) para el detalle
+completo, incluida la separación de `irq_service()` en un archivo aparte
+que esto mismo forzó (para no arrastrar `_user_irq_handler` a cualquier
+ejecutable que solo necesite el bus).
+
+**Test real** (`tests/runtime/test_dma.c`): escenario sintético (4 words
+de 32 bits, incremento en ambos extremos, con IRQ) + fuente fija (3
+halfwords desde la misma dirección) + **`FUN_0803513c` real**
+(`ClearGpuMemory` de VRAM) ejecutándose por el bus real y dejando los
+96 KB de VRAM genuinamente en cero — la primera vez que una función
+lifteada que dispara una transferencia real de hardware tiene un efecto
+observable más allá de sus propios registros de CPU.
+
+**Siguiente paso:** timers (cuarto subsistema del orden sugerido).

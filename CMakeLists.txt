@@ -12,12 +12,17 @@ endif()
 add_executable(sims_recomp
     src/main.c
     src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/irq.c
 )
-# src/runtime/irq.c todavia no se linkea aca: irq_service() llama a
-# func_03001ba0 (una funcion lifteada de generated/, que no se commitea),
-# y sims_recomp todavia no tiene un main loop que dispare IRQs de verdad
-# (eso es trabajo de la Fase 5). Se prueba de forma aislada en test_irq
-# (mas abajo), que SI linkea generated/func_03001ba0.c a proposito.
+# src/runtime/irq_service.c todavia no se linkea aca: irq_service() llama
+# a func_03001ba0 (una funcion lifteada de generated/, que no se
+# commitea), y sims_recomp todavia no tiene un main loop que dispare IRQs
+# de verdad (eso es trabajo de la Fase 5). Se prueba de forma aislada en
+# test_irq (mas abajo), que SI linkea generated/func_03001ba0.c a
+# proposito. irq.c (irq_raise/irq_pending, sin esa dependencia) y dma.c
+# (que llama a irq_raise) SI se linkean -- bus.c los necesita siempre
+# (ver dma_notify_cnt_write() en mem_write16/32).
 
 target_include_directories(sims_recomp PRIVATE src)
 
@@ -46,6 +51,8 @@ add_test(NAME pcode_ops COMMAND test_pcode_ops)
 add_executable(test_bus
     tests/runtime/test_bus.c
     src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/irq.c
 )
 target_include_directories(test_bus PRIVATE src/runtime)
 target_compile_definitions(test_bus PRIVATE
@@ -82,7 +89,9 @@ if(IRQ_TEST_ALL_EXIST)
     add_executable(test_irq
         tests/runtime/test_irq.c
         src/runtime/bus.c
+        src/runtime/dma.c
         src/runtime/irq.c
+        src/runtime/irq_service.c
         src/runtime/dispatch.c
         ${IRQ_TEST_SOURCES}
     )
@@ -95,6 +104,33 @@ if(IRQ_TEST_ALL_EXIST)
         target_compile_options(test_irq PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME irq COMMAND test_irq)
+endif()
+
+# Test del motor de DMA (src/runtime/dma.c): reusa FUN_0803513c
+# ("ClearGpuMemory" de VRAM, ya lifteada y confirmada en Fase 3) por el
+# bus real para demostrar una transferencia DMA3 real de punta a punta.
+set(DMA_TEST_FUNC_FILE "${CMAKE_SOURCE_DIR}/generated/func_0803513c.c")
+if(EXISTS "${DMA_TEST_FUNC_FILE}")
+    add_executable(test_dma
+        tests/runtime/test_dma.c
+        src/runtime/bus.c
+        src/runtime/dma.c
+        src/runtime/irq.c
+        "${DMA_TEST_FUNC_FILE}"
+    )
+    target_include_directories(test_dma PRIVATE src/runtime)
+    target_compile_definitions(test_dma PRIVATE
+        ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+    if(MSVC)
+        target_compile_options(test_dma PRIVATE /W4)
+    else()
+        target_compile_options(test_dma PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME dma COMMAND test_dma)
+else()
+    message(STATUS "generated/func_0803513c.c no existe -- correr "
+        "'python tools/lifter/lift.py --function 0803513c' para "
+        "generarlo y habilitar el test dma")
 endif()
 
 # Tests de funciones lifteadas: generated/ nunca se commitea (contiene

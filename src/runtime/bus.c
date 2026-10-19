@@ -44,6 +44,7 @@
 #include <string.h>
 
 #include "bus.h"
+#include "dma.h"
 
 #define BIOS_BASE   UINT32_C(0x00000000)
 #define BIOS_SIZE   UINT32_C(0x00004000)
@@ -270,6 +271,7 @@ void mem_write16(uint32_t addr, uint16_t value) {
     addr &= ~UINT32_C(1);
     write_byte(addr, (uint8_t)(value & 0xFF));
     write_byte(addr + 1, (uint8_t)(value >> 8));
+    dma_notify_cnt_write(addr);
 }
 
 void mem_write32(uint32_t addr, uint32_t value) {
@@ -278,4 +280,5 @@ void mem_write32(uint32_t addr, uint32_t value) {
     write_byte(addr + 1, (uint8_t)((value >> 8) & 0xFF));
     write_byte(addr + 2, (uint8_t)((value >> 16) & 0xFF));
     write_byte(addr + 3, (uint8_t)((value >> 24) & 0xFF));
+    dma_notify_cnt_write(addr);
 }
