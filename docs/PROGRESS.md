@@ -920,12 +920,32 @@ Orden sugerido para lo que queda:
     sesión a 115) — **excepto** las 6 funciones mal delimitadas en
     `symbols/` y los 2 pendientes permanentes de Fase 1 (motor de
     sonido exacto, compilador), que siguen abiertos.
+- **Las 6 funciones mal delimitadas: investigadas a fondo, identificadas
+  con precisión, pero el fix real queda deferido — no es un cambio de
+  `symbols/`, es una capacidad nueva de lifting.** Son una rutina de
+  lectura de bitstream MSB-primero con múltiples puntos de entrada y
+  una "cola" compartida (patrón clásico de decodificador Huffman/RLE
+  hecho a mano en ensamblador) — sus cuerpos reales se SOLAPAN con otra
+  función ya bien delimitada (`FUN_080003e0`). Se probó empíricamente
+  extender el cuerpo de la función en Ghidra para cubrir el rango
+  compartido: Ghidra lo rechaza con `OverlappingFunctionException`
+  (confirmado con un script de un solo uso, no commiteado). El camino
+  correcto — exportar P-code por rango de direcciones en vez de por
+  `Function` de Ghidra, igual que ya hace
+  `tools/analysis/ghidra_scripts/ExportRawRange.java` (nueva, SÍ
+  commiteada) para desensamblado — requiere extender `lift.py`, una
+  tarea de infraestructura real, no un ajuste de una línea. **Confirmado
+  que ninguna de las 384 funciones lifteadas hasta ahora llama a estas 6
+  direcciones** — no bloquea nada más. Ver `docs/DECISIONS.md`
+  (2026-10-19) para el detalle técnico completo.
 
 ### Siguiente paso (al retomar)
 
-1. Corregir a mano los límites de las 6 funciones mal delimitadas en
-   `symbols/` (probablemente fusionarlas en una función con varios
-   puntos de entrada).
+1. Implementar `ExportPcodeRange.java` (P-code por rango de
+   direcciones, no por `Function` de Ghidra) + extender `lift.py` para
+   aceptar `(inicio, fin)` en vez de una sola dirección — el fix real
+   de las 6 funciones mal delimitadas (ver `docs/DECISIONS.md`
+   2026-10-19 para los tamaños exactos ya calculados).
 2. Intentar identificar la marca exacta del motor de sonido (Sappy/M4A
    vs. custom) y el compilador original — los dos pendientes
    permanentes de Fase 1, no bloqueantes pero incluidos explícitamente

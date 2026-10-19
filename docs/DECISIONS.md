@@ -693,3 +693,72 @@ etc.).
   explícitamente commitear datos derivados de la ROM, y un hash fijo en el
   repo antes de tener la ROM real habría obligado a adivinarlo o a pedírselo
   al usuario fuera de flujo.
+
+## 2026-10-19 — Las 6 funciones mal delimitadas: deferidas, requieren nueva
+## capacidad de lifting (no es un fix de `symbols/`)
+
+**Contexto:** `symbols/lift_status.csv` marca 6 direcciones (3 en ROM:
+`0x08000334`/`0x080003ac`/`0x080003c8`, y sus 3 copias idénticas en IWRAM:
+`0x030033b8`/`0x03003430`/`0x0300344c`) como `limites_mal_puestos` — un
+`CBRANCH` salta fuera del cuerpo de la función. Se investigó a fondo con
+`tools/analysis/ghidra_scripts/ExportRawRange.java` (desensamblado crudo de
+un rango de direcciones, sin depender de los límites de función de Ghidra —
+nueva herramienta, commiteada).
+
+**Hallazgo real:** es una rutina de lectura de bitstream MSB-primero con
+múltiples puntos de entrada y una "cola" compartida (patrón clásico de
+compresión Huffman/RLE hecho a mano en ensamblador para GBA): extrae bits de
+a uno usando el truco `adds r8,r8,r8` / `ldreq r8,[r0],#4` / `adceqs
+r8,r8,r8` (desplazar, recargar 32 bits nuevos cuando el registro llega a
+cero, seguir desplazando con acarreo), y salta condicionalmente (`bcc`/`beq`)
+hacia código que pertenece a OTRAS 2 funciones ya catalogadas por separado
+(`FUN_080003e0`, 32 bytes, y `FUN_080003a0`, 12 bytes — estas 2 SÍ están bien
+delimitadas, no aparecen en la lista de errores). Osea: `FUN_08000334`,
+`FUN_080003ac` y `FUN_080003c8` comparten físicamente parte del código de
+`FUN_080003e0` como "cola" de su propio flujo — sus cuerpos REALES se
+solapan.
+
+**Confirmado que NINGUNA de las 384 funciones lifteadas hasta ahora llama a
+ninguna de estas 6 direcciones** (`grep` sobre `generated/*.c` sin
+resultados) — es código de biblioteca (probablemente de
+descompresión/Huffman del AGB SDK) enlazado en la ROM pero no referenciado
+por el grafo de llamadas conocido hasta ahora.
+
+**Decisión: NO editar `symbols/functions.csv` todavía.** Se probó
+empíricamente extender el cuerpo de `FUN_08000334` para que cubra el rango
+compartido con un script de un solo uso
+(`Function.setBody()` sobre el `AddressSet` combinado) — Ghidra lo rechaza
+con `OverlappingFunctionException: no permite que dos funciones reclamen la
+misma dirección`. Esto descarta la opción obvia ("agrandar el tamaño en el
+CSV") de raíz: el modelo de "función" de Ghidra (y por herencia, el de nuestro
+`ExportPcode.java`/`lift.py` actual, que pide P-code por `Function.getBody()`)
+asume cuerpos sin solapar, y este caso real los necesita.
+
+**Camino correcto identificado para cuando se retome:** exportar P-code por
+**rango de direcciones** (no por `Function`), igual que
+`ExportRawRange.java` ya hace para desensamblado — un `ExportPcodeRange.java`
+que tome un `AddressSet` arbitrario en vez de depender de
+`FunctionManager.getFunctionAt()`. Esto permite lifter una función con una
+copia completa de la "cola" compartida sin que Ghidra se queje (nunca se
+crea un objeto `Function` solapado, solo se piden instrucciones/P-code de un
+rango). Requiere además extender `lift.py`/`codegen.py` para aceptar un
+`(dirección_inicio, dirección_fin)` en vez de solo una dirección. Tamaños
+reales ya calculados por si se implementa: `08000334`→204B,
+`080003ac`→84B, `080003c8`→56B (los tres terminan en `0x08000400`, el inicio
+de la siguiente función real); mismo patrón para las 3 copias en IWRAM.
+
+**Alternativas descartadas:**
+- *Fusionar las 3 en una sola función con labels internos, sin exponer las 2
+  del medio como funciones separadas*: rompería la llamada real externa
+  encontrada en el desensamblado (`0x08000400` hace `blne 0x080003c8` y
+  `blne 0x080003ac` como subrutinas independientes) — necesitaríamos que el
+  lifter soporte "llamar a una etiqueta interna de otra función ya lifteada",
+  más invasivo que exportar P-code por rango.
+- *Forzar el tamaño en `symbols/functions.csv` sin tocar Ghidra*: el
+  exportador de P-code actual (`ExportPcode.java`) sigue pidiendo
+  `Function.getBody()`, así que un tamaño más grande en el CSV no cambiaría
+  nada hasta que Ghidra tenga una función con ESE cuerpo — y ya confirmamos
+  que Ghidra lo rechaza.
+- *Ignorar el hallazgo y dejar las 6 sin lifter*: es la situación actual; se
+  documenta en vez de forzar un arreglo a medias, porque ninguna función
+  conocida las llama todavía (no bloquea nada de lo demás).

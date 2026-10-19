@@ -1423,6 +1423,43 @@ comparten los mismos campos de posición (`+0x1c`/`+0x20`) que ya usa
 el tween — compatible con una animación secundaria (órbita/wobble)
 que arranca justo cuando el tween llega a destino.
 
+## Las 6 funciones mal delimitadas — bitstream reader multi-entrada (deferido)
+
+`symbols/lift_status.csv` marca 6 direcciones como `limites_mal_puestos`:
+`0x08000334`/`0x080003ac`/`0x080003c8` en ROM y sus 3 copias idénticas en
+IWRAM (`0x030033b8`/`0x03003430`/`0x0300344c` — mismo offset relativo entre
+sí, confirma que es una copia directa, consistente con "código copiado a
+IWRAM en runtime"). Investigado a fondo con
+`tools/analysis/ghidra_scripts/ExportRawRange.java` (desensamblado crudo por
+rango de direcciones, nueva herramienta).
+
+**Es una rutina de lectura de bitstream MSB-primero con múltiples puntos de
+entrada y una "cola" compartida** — el patrón clásico de un decodificador
+Huffman/RLE hecho a mano en ensamblador para ahorrar tamaño: extrae bits de
+a uno con el truco `adds r8,r8,r8` / `ldreq r8,[r0],#4` / `adceqs
+r8,r8,r8` (desplaza; si el registro llega a cero recarga 32 bits nuevos
+desde `[r0]` con auto-incremento; sigue desplazando con acarreo — el acarreo
+final es el bit extraído), y salta condicionalmente hacia código que
+pertenece a otras 2 funciones YA bien delimitadas (`FUN_080003e0`, 32 bytes;
+`FUN_080003a0`, 12 bytes) — es decir, los cuerpos reales de `FUN_08000334`/
+`FUN_080003ac`/`FUN_080003c8` se SOLAPAN con `FUN_080003e0`.
+
+**Confirmado que ninguna de las 384 funciones lifteadas hasta ahora llama a
+ninguna de estas 6 direcciones** — código de biblioteca (probablemente
+descompresión Huffman/RLE del AGB SDK) enlazado pero no referenciado por el
+grafo de llamadas conocido.
+
+**Se probó empíricamente extender el cuerpo de la función en Ghidra para
+cubrir el rango compartido — Ghidra lo rechaza con
+`OverlappingFunctionException`.** Esto descarta un simple cambio de tamaño en
+`symbols/functions.csv`: el exportador de P-code actual pide
+`Function.getBody()`, que no puede solaparse con otra función. Ver
+`docs/DECISIONS.md` (2026-10-19) para el detalle completo y el camino
+correcto identificado (`ExportPcodeRange.java`, P-code por rango de
+direcciones en vez de por `Function`) — requiere extender `lift.py`, se deja
+como tarea de infraestructura concreta para cuando se retome, no bloquea
+nada de lo demás.
+
 ## Pendiente para Fase 1
 
 - Motor de sonido: pipeline de hardware completo confirmado (VBlank →
