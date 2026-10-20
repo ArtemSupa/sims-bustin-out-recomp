@@ -17,6 +17,7 @@ add_executable(sims_recomp
     src/runtime/timer.c
     src/runtime/ppu.c
     src/runtime/bg_render.c
+    src/runtime/obj_render.c
 )
 # src/runtime/irq_service.c todavia no se linkea aca: irq_service() llama
 # a func_03001ba0 (una funcion lifteada de generated/, que no se
@@ -220,6 +221,24 @@ else()
     target_compile_options(test_bg_render PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME bg_render COMMAND test_bg_render)
+
+add_executable(test_obj_render
+    tests/runtime/test_obj_render.c
+    src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+    src/runtime/obj_render.c
+)
+target_include_directories(test_obj_render PRIVATE src/runtime)
+target_compile_definitions(test_obj_render PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_obj_render PRIVATE /W4)
+else()
+    target_compile_options(test_obj_render PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME obj_render COMMAND test_obj_render)
 
 # Tests de funciones lifteadas: generated/ nunca se commitea (contiene
 # codigo derivado de la ROM, ver CLAUDE.md principio 5), asi que cada uno

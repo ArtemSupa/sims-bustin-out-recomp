@@ -2039,11 +2039,55 @@ por cuadrante (incluido el 64x64 completo, los 4 bloques).
 
 **128/128 tests en total.**
 
-**Siguiente paso:** compositado multi-capa (combinar BG0-3 por
-prioridad) y/o sprites (OAM) — ambos bloques grandes por sí solos.
-Candidatas para sesión aparte, no bloquean nada de lo de arriba:
-decodificar `FUN_0801f680` (el handler real de VBlank) y sus 8
-dependencias; investigar el código sin catalogar donde probablemente
-vive la configuración real de `DISPCNT` (el hueco `0x08000400`-
-`0x08000618`, o el SWI huérfano en `0x0804be06`, ambos encontrados
-esta fase).
+## Renderizador de sprites / OAM (continuación del sexto subsistema)
+
+Implementado en `src/runtime/obj_render.c`/`obj_render.h`. Mismo motivo
+que fondos para probar con datos sintéticos (sin llamador real
+confirmado — no se encontró `DISPCNT`).
+
+**Verificado contra documentación real antes de implementar** (no
+memoria sin chequear — ver `docs/DECISIONS.md` 2026-10-19 para el
+detalle de las 3 fuentes consultadas): el direccionamiento de tiles de
+sprites **siempre usa "granos" de 32 bytes, incluso en 8bpp**
+(`dirección = 0x06010000 + número_de_tile * 32`, nunca `*64` — al
+revés que los fondos, que SÍ escalan el paso según la profundidad de
+color). Un tile 8bpp (64 bytes) ocupa 2 granos, por eso el número de
+tile debe ser PAR en ese modo. También se corrigió una suposición
+inicial equivocada: los bits de flip horizontal/vertical de `attr1`
+son **9 y 10** (no 12/13) — esos mismos 5 bits (9-13) son el índice de
+grupo de parámetros afines cuando el sprite está en modo rotación/
+escala. Paleta de OBJ en `0x05000200`-`0x050003FF` (mitad ALTA de
+Paleta RAM), independiente de la de fondos.
+
+**`obj_render_sprite(obj_index, framebuffer)`** renderiza UN sprite
+(OAM, índice 0-127) sobre un framebuffer ya existente — los píxeles
+transparentes (índice de paleta 0) NO se tocan, para poder componer
+varios sprites llamando la función varias veces sin que uno le borre
+lo transparente al otro. Soporta las 3 formas × 4 tamaños reales
+(8x8 hasta 64x64, tabla completa de GBATEK), 4bpp/8bpp, flip H/V sobre
+el sprite COMPLETO (no tile por tile), mapeo 1D y 2D de tiles
+(`DISPCNT` bit6), y recorte real contra el borde de pantalla
+(coordenadas X/Y de 9/8 bits con signo real, para sprites parcialmente
+fuera de pantalla).
+
+**Deferido a propósito:** sprites afines (rotación/escala), mosaico,
+modo semi-transparente/ventana OBJ, compositado de prioridad entre
+sprites y con fondos (mismo bloque grande que el compositado
+multi-capa de fondos).
+
+**Test real** (`tests/runtime/test_obj_render.c`): sprite simple con
+transparencia real, sprite deshabilitado (no dibuja nada), flip H+V
+sobre un sprite de 16x16, sprite 8bpp, recorte contra el borde con X
+negativa, mapeo 1D vs 2D real (confirmando que ambos dan direcciones
+DISTINTAS para el mismo tile lógico, como corresponde), y composición
+de 2 sprites sin pisarse.
+
+**129/129 tests en total.**
+
+**Siguiente paso:** compositado multi-capa (combinar BG0-3 y sprites
+por prioridad) — el bloque grande que falta para tener una imagen
+final completa. Candidatas para sesión aparte, no bloquean nada de lo
+de arriba: decodificar `FUN_0801f680` (el handler real de VBlank) y
+sus 8 dependencias; investigar el código sin catalogar donde
+probablemente vive la configuración real de `DISPCNT` (el hueco
+`0x08000400`-`0x08000618`, o el SWI huérfano en `0x0804be06`).

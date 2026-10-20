@@ -1214,3 +1214,50 @@ scroll con wraparound real. Los modos afines (1/2) quedan fuera.
 real válido (blanco) — no hay ambigüedad mientras se prueba una capa
 aislada (como en estos tests), pero un futuro compositor multi-capa
 necesita un canal de transparencia separado, no reusar este sentinel.
+
+## 2026-10-19 — Sprites: verificar contra documentación real en vez de
+## memoria sin chequear (quirk real no obvio)
+
+**Contexto:** al diseñar el renderizador de sprites (OBJ), antes de
+escribir una sola línea, surgió un detalle de hardware genuino que no
+convenía adivinar: ¿el número de tile de un sprite en modo 256 colores
+(8bpp) se direcciona igual que en los fondos (escalando el tamaño del
+"paso" según la profundidad de color, 32 bytes en 4bpp vs 64 en 8bpp,
+como ya se implementó en `bg_render.c`) o de otra forma?
+
+**Se verificó contra la documentación real (`WebSearch`/`WebFetch`,
+gbatek.htm vía mirror + gbadev.net/gbadoc/sprites.html +
+gbadev.net/tonc/objbg.html) en vez de confiar en memoria sin
+comprobar** — resultado real, confirmado por 2 fuentes independientes:
+**los sprites SIEMPRE direccionan sus tiles en "granos" de 32 bytes,
+incluso en 8bpp** (al revés que los fondos). Un tile de 256 colores
+(64 bytes) ocupa 2 granos consecutivos, así que el número de tile debe
+ser PAR en ese modo — pero la fórmula de dirección sigue siendo
+`OBJ_VRAM_BASE + numero_de_tile * 32`, nunca `* 64`. Si se hubiera
+usado la misma fórmula que los fondos (plausible por simetría, pero
+incorrecta) todos los sprites de 8bpp habrían quedado leyendo memoria
+equivocada — un bug real evitado por chequear la fuente antes de
+implementar, no por un test que fallara después.
+
+**También se confirmó (mismas fuentes) un detalle que la memoria
+tenía mal inicialmente:** los bits de flip horizontal/vertical de
+`attr1` son **9 y 10** (no 12/13, como se había asumido al empezar a
+diseñar) — y esos mismos bits (9-13, 5 bits) forman el índice de grupo
+de parámetros afines cuando el sprite está en modo rotación/escala.
+Se corrigió ANTES de escribir código, no después.
+
+**Paleta de OBJ separada de la de fondos:** `0x05000200`-`0x050003FF`
+(la mitad ALTA de Paleta RAM) es exclusiva de sprites — la mitad baja
+(`0x05000000`) es de fondos. Dos paletas de 256 colores independientes,
+no una compartida.
+
+**Decisión de alcance, mismo criterio que `bg_render.c`:** implementado
+`obj_render_sprite()` como pieza genérica fiel a GBATEK, probada con
+datos sintéticos (sin llamador real confirmado, mismo motivo que
+fondos — no se encontró `DISPCNT` todavía). Renderiza UN sprite por
+llamada, con transparencia real (no pisa lo que ya había en el
+framebuffer, para poder componer varios sprites llamando la función
+varias veces). **Deferido a propósito:** sprites afines (rotación/
+escala, bit8 de `attr0`), mosaico, modo semi-transparente/ventana OBJ,
+y el compositado de prioridad entre sprites y fondos (mismo bloque
+grande que el compositado multi-capa de fondos, ya deferido).

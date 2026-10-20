@@ -1,0 +1,58 @@
+#ifndef RECOMP_OBJ_RENDER_H
+#define RECOMP_OBJ_RENDER_H
+
+#include <stdint.h>
+
+#include "bg_render.h" /* GBA_SCREEN_WIDTH/HEIGHT */
+
+/* Renderizador de sprites (OBJ), continuación del sexto subsistema de
+ * la Fase 4 ("PPU"). Direcciones reales (GBATEK "OBJ Attributes",
+ * confirmado contra gbadev.net/gbadoc/sprites.html y
+ * gbadev.net/tonc/objbg.html -- ver docs/DECISIONS.md 2026-10-19 para
+ * el detalle de por qué se verificó esto contra la documentación real
+ * en vez de confiar en memoria sin chequear, dado un quirk real no
+ * obvio).
+ */
+#define OAM_BASE          UINT32_C(0x07000000)
+#define OAM_ENTRY_STRIDE  8u
+#define OBJ_VRAM_BASE     UINT32_C(0x06010000)
+#define OBJ_PALETTE_BASE  UINT32_C(0x05000200) /* mitad ALTA de la paleta -- la de BG es la mitad baja, 0x05000000 */
+
+/* Attribute 0 (GBATEK). */
+#define ATTR0_ROTSCALE           UINT16_C(0x0100) /* bit8: 1=afín (deferido, ver abajo) */
+#define ATTR0_DISABLE_OR_DBLSIZE UINT16_C(0x0200) /* bit9: si NO es afín, 1=deshabilitado */
+#define ATTR0_256COLOR           UINT16_C(0x2000) /* bit13: 1=8bpp, 0=4bpp */
+#define ATTR0_SHAPE_SHIFT        14u
+#define ATTR0_SHAPE_MASK         UINT16_C(0x0003)
+
+/* Attribute 1. */
+#define ATTR1_HFLIP       UINT16_C(0x0200) /* bit9 (solo si NO es afín) */
+#define ATTR1_VFLIP       UINT16_C(0x0400) /* bit10 (solo si NO es afín) */
+#define ATTR1_SIZE_SHIFT  14u
+#define ATTR1_SIZE_MASK   UINT16_C(0x0003)
+
+/* Attribute 2. */
+#define ATTR2_TILE_MASK       UINT16_C(0x03FF)
+#define ATTR2_PRIORITY_SHIFT  10u
+#define ATTR2_PRIORITY_MASK   UINT16_C(0x0003)
+#define ATTR2_PALBANK_SHIFT   12u
+#define ATTR2_PALBANK_MASK    UINT16_C(0x000F)
+
+/* DISPCNT bit6: mapeo de tiles de OBJ, 0=2D (grilla fija de 32
+ * "granos" de 32 bytes por fila), 1=1D (secuencial según el ancho real
+ * del sprite). Mismo registro que bg_render.h todavía no usa (nadie
+ * encontró dónde el juego lo configura, ver docs/DECISIONS.md) -- este
+ * renderizador SÍ lo lee, porque afecta directamente el direccionamiento. */
+#define DISPCNT_OBJ_MAP_1D UINT16_C(0x0040)
+
+/* Renderiza UN sprite (índice OAM 0-127) sobre un framebuffer de
+ * 240x160 ya existente (BGR555 nativo) -- los píxeles transparentes
+ * (índice de paleta 0) NO se tocan, para poder componer varios
+ * sprites/fondos en el mismo framebuffer llamando esta función varias
+ * veces. No dibuja nada si el sprite está deshabilitado, en modo
+ * afín (rotación/escala -- deferido, ver docs/DECISIONS.md), o con
+ * una combinación de forma/tamaño prohibida.
+ */
+void obj_render_sprite(int obj_index, uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]);
+
+#endif /* RECOMP_OBJ_RENDER_H */

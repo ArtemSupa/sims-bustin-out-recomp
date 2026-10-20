@@ -167,10 +167,25 @@ timers → BIOS (SWI) → PPU → input → guardado → audio.
   índice de paleta 0) sin mezclar con otras capas ni sprites todavía.
   **128/128 tests en total.**
 
+- **Renderizador de sprites (OAM) implementado**
+  (`src/runtime/obj_render.c`/`obj_render.h`). **Verificado contra
+  documentación real antes de implementar** (3 fuentes vía
+  WebSearch/WebFetch, ver `docs/DECISIONS.md`): confirmó un quirk real
+  no obvio (direccionamiento de tiles de sprites SIEMPRE en granos de
+  32 bytes, incluso en 8bpp — al revés que los fondos) y corrigió una
+  suposición inicial equivocada (bits de flip en `attr1` son 9/10, no
+  12/13) ANTES de escribir código. `obj_render_sprite()` renderiza un
+  sprite con transparencia real (no pisa lo ya dibujado, para poder
+  componer varios), las 3 formas × 4 tamaños reales, 4bpp/8bpp, flip
+  H/V sobre el sprite completo, mapeo 1D/2D, y recorte real contra el
+  borde de pantalla. **Deferido a propósito:** sprites afines, mosaico,
+  modo semi-transparente/ventana, compositado de prioridad.
+  **129/129 tests en total.**
+
 ### Siguiente paso (al retomar)
 
-1. Compositado multi-capa (combinar BG0-3 por prioridad) y/o sprites
-   (OAM) — ambos bloques grandes por sí solos.
+1. Compositado multi-capa (combinar BG0-3 y sprites por prioridad) —
+   el bloque grande que falta para una imagen final completa.
 2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM (ver el hallazgo en `docs/DECISIONS.md`) — relevante para cuando
    el runtime real tenga que reproducir el copy-to-IWRAM del arranque.
