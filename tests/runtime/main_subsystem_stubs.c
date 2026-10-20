@@ -16,6 +16,13 @@
  * vuelta del bucle, sin condicion) hace un longjmp de vuelta al test
  * despues de `g_loop_escape_after` llamadas -- es una salida de arnes de
  * prueba, no una suposicion sobre el comportamiento real del hardware.
+ *
+ * Actualizacion Fase 4 (docs/DECISIONS.md 2026-10-19): FUN_0804c8ec es,
+ * en hardware real, un wrapper de `svc 0x05` (BIOS VBlankIntrWait) --
+ * el bucle principal de `main` espera al VBlank de verdad cada vuelta,
+ * como cualquier juego de GBA real. Sigue stubeado a proposito (esta
+ * SWI necesita el loop de ejecucion real de la Fase 5 para "esperar" de
+ * verdad, no solo el motor de IRQ) -- no cambia nada de este archivo.
  */
 #include <stdint.h>
 #include <setjmp.h>

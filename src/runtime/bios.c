@@ -1,0 +1,110 @@
+/* HLE de las SWI de la BIOS del GBA (ver bios.h para el contexto
+ * completo). `FindSwiCalls.java` (corregido para buscar tambien "svc",
+ * el mnemonico que Ghidra usa para la MISMA instruccion en modo Thumb --
+ * el primer intento solo buscaba "swi" y se perdio todas las de Thumb,
+ * ver docs/DECISIONS.md 2026-10-19) encontro 11 sitios de llamada
+ * reales en toda la ROM: 3x Div (0x06, dos en el mixer Sappy/M4A sin
+ * liftear + una en un wrapper chico), CpuSet (0x0B), CpuFastSet (0x0C),
+ * LZ77UnCompVram (0x12), ObjAffineSet (0x0F), RLUnCompVram (0x15) y
+ * VBlankIntrWait (0x05) -- estos ultimos 5 en un cluster de wrappers
+ * triviales ("svc N; bx lr") en 0x0804c8c0-0x0804c8f0.
+ *
+ * Implementadas: Div, CpuSet, CpuFastSet (deterministas, sin depender
+ * de ningun loop de ejecucion que no existe todavia). DEFERIDAS a
+ * proposito, documentadas en docs/DECISIONS.md (2026-10-19):
+ * VBlankIntrWait (necesita el loop real de Fase 5 para "esperar" de
+ * verdad), ObjAffineSet (necesita la tabla de seno real de la BIOS, que
+ * no se shippea), LZ77UnCompVram/RLUnCompVram (algoritmos de
+ * descompresion reales, sin ningun llamador confirmado todavia mas
+ * alla del wrapper trivial).
+ *
+ * Numeros sin HLE: abortan con un mensaje claro en vez de seguir como
+ * si nada (mismo criterio que dispatch_call() para direcciones no
+ * resueltas -- CLAUDE.md principio 2, nunca adivinar).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "bios.h"
+#include "bus.h"
+
+/* swi 0x06 (Div), GBATEK "Div": r0=dividendo, r1=divisor (ambos con
+ * signo) -> r0=cociente (trunca hacia cero), r1=resto, r3=|cociente|.
+ *
+ * Quirk real documentado: si divisor==0, la BIOS real de hardware SE
+ * CUELGA (bug conocido de la implementacion oficial de Nintendo). NO
+ * se reproduce ese cuelgue aca -- ningun codigo lifteado hasta ahora
+ * llama a esta SWI todavia (ver bios.h), asi que no hay ningun
+ * comportamiento real que replicar con precision para ese caso; se
+ * devuelve un resultado seguro y definido en vez de trabar el runtime.
+ * Ver docs/DECISIONS.md (2026-10-19).
+ */
+static void swi_div(CpuState *cpu) {
+    int32_t number = (int32_t)cpu->r0;
+    int32_t divisor = (int32_t)cpu->r1;
+    if (divisor == 0) {
+        cpu->r0 = 0;
+        cpu->r1 = (uint32_t)number;
+        cpu->r3 = 0;
+        return;
+    }
+    int32_t quotient = number / divisor;
+    int32_t remainder = number % divisor;
+    cpu->r0 = (uint32_t)quotient;
+    cpu->r1 = (uint32_t)remainder;
+    cpu->r3 = (uint32_t)(quotient < 0 ? -quotient : quotient);
+}
+
+/* swi 0x0B (CpuSet) / swi 0x0C (CpuFastSet), GBATEK "CpuSet/CpuFastSet":
+ * r0=origen, r1=destino, r2=modo (bits0-20=cantidad de unidades,
+ * bit24=origen fijo/"fill" en vez de copiar, bit26=32 bits en vez de
+ * 16 -- CpuFastSet siempre usa 32 bits y exige que la cantidad sea
+ * multiplo de 8; si no lo es, el resto NO se copia, documentado en
+ * GBATEK).
+ */
+static void swi_cpuset_common(CpuState *cpu, int is_fast) {
+    uint32_t src = cpu->r0;
+    uint32_t dst = cpu->r1;
+    uint32_t mode = cpu->r2;
+    uint32_t count = mode & UINT32_C(0x1FFFFF); /* bits 0-20 */
+    int fixed_source = (mode & (UINT32_C(1) << 24)) != 0;
+    int word32 = is_fast ? 1 : ((mode & (UINT32_C(1) << 26)) != 0);
+    uint32_t size = word32 ? 4u : 2u;
+
+    if (is_fast) {
+        count &= ~UINT32_C(7); /* CpuFastSet: multiplo de 8, el resto no se copia */
+    }
+
+    for (uint32_t i = 0; i < count; i++) {
+        if (word32) {
+            mem_write32(dst, mem_read32(src));
+        } else {
+            mem_write16(dst, mem_read16(src));
+        }
+        dst += size;
+        if (!fixed_source) {
+            src += size;
+        }
+    }
+}
+
+void bios_swi(CpuState *cpu, uint32_t number) {
+    switch (number) {
+        case 0x06:
+            swi_div(cpu);
+            return;
+        case 0x0B:
+            swi_cpuset_common(cpu, 0);
+            return;
+        case 0x0C:
+            swi_cpuset_common(cpu, 1);
+            return;
+        default:
+            fprintf(stderr,
+                "bios_swi: numero de SWI sin HLE implementado todavia: 0x%02X "
+                "(agregar el caso en src/runtime/bios.c cuando aparezca un "
+                "llamador real -- ver docs/DECISIONS.md)\n",
+                number);
+            abort();
+    }
+}

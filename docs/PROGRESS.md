@@ -107,9 +107,41 @@ timers → BIOS (SWI) → PPU → input → guardado → audio.
   `timer_step()` no lo dispara nada automático todavía — no existe
   ningún main loop que cuente ciclos reales de ejecución (Fase 5).
 
+- **HLE de BIOS implementado** (`src/runtime/bios.c`/`bios.h` + soporte
+  nuevo en `tools/lifter/codegen.py` para traducir `swi`/`svc` de
+  verdad, antes ignoradas como cualquier otro `CALLOTHER`).
+  **Inventario real de SWI usadas: 11 sitios, no 2** — el primer
+  buscador (`FindSwiCalls.java`) solo filtraba por el mnemónico `swi`
+  (ARM) y se perdió todas las `svc` (como Ghidra llama a la misma
+  instrucción en Thumb). Corregido, aparecieron un cluster de wrappers
+  triviales en `0x0804c8c0`-`0x0804c8f0`: CpuSet, CpuFastSet, Div (x3),
+  LZ77UnCompVram, ObjAffineSet, RLUnCompVram, VBlankIntrWait.
+  **Hallazgo real importante:** `FUN_0804c8c4`/`FUN_0804c8ec`, que
+  Fase 3 documentó como "no-ops", en realidad llaman a BIOS real
+  (CpuSet y VBlankIntrWait) — parecían no-ops porque el lifter viejo
+  ignoraba la SWI en silencio. **3 tests de Fase 3 corregidos**
+  (`test_func_08047724`, `test_func_08016a48`, `test_func_08039e78`):
+  verificaban solo registros, nunca el contenido de memoria, así que
+  "pasaban" sin detectar que ahora disparan copias `CpuSet` reales de
+  ROM a IWRAM — se actualizaron para confirmar el contenido real
+  copiado (decodificado de los argumentos reales del literal pool).
+  **Bug real del lifter encontrado y corregido, antes de que afectara
+  ningún test:** el campo de SWI tiene ancho distinto según el modo
+  (ARM 24 bits con `>>16`; Thumb 8 bits directo) — el primer intento
+  asumió siempre ARM, dando SWI 0 en vez de 11 para toda instrucción
+  Thumb. Ver `docs/DECISIONS.md` (2026-10-19) para el detalle completo
+  de ambos bugs.
+  **Implementadas:** Div, CpuSet, CpuFastSet (deterministas).
+  **Deferidas a propósito:** VBlankIntrWait/Halt-family (necesitan el
+  loop real de Fase 5), ObjAffineSet (necesita la tabla de seno real
+  de la BIOS, no shippeada), LZ77/RL decompression (algoritmos reales,
+  sin llamador confirmado más allá del wrapper trivial).
+  **126/126 tests en total** (incluidos los 3 de Fase 3 corregidos).
+
 ### Siguiente paso (al retomar)
 
-1. BIOS — HLE de las SWI usadas (quinto subsistema del orden sugerido).
+1. PPU (sexto subsistema del orden sugerido) — el más grande que
+   queda, lo que falta para ver el primer píxel en pantalla.
 2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM (ver el hallazgo en `docs/DECISIONS.md`) — relevante para cuando
    el runtime real tenga que reproducir el copy-to-IWRAM del arranque.

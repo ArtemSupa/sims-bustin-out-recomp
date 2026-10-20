@@ -49,6 +49,24 @@ else()
 endif()
 add_test(NAME pcode_ops COMMAND test_pcode_ops)
 
+add_executable(test_bios
+    tests/runtime/test_bios.c
+    src/runtime/bios.c
+    src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+)
+target_include_directories(test_bios PRIVATE src/runtime)
+target_compile_definitions(test_bios PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_bios PRIVATE /W4)
+else()
+    target_compile_options(test_bios PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME bios COMMAND test_bios)
+
 add_executable(test_bus
     tests/runtime/test_bus.c
     src/runtime/bus.c
@@ -218,6 +236,7 @@ function(add_lifted_function_test TEST_NAME TEST_SRC)
     add_executable(${TEST_NAME}
         ${TEST_SRC}
         tests/runtime/mem_test_double.c
+        src/runtime/bios.c
         ${DISPATCH_SOURCE}
         ${GENERATED_SOURCES}
         ${ALFT_EXTRA_SOURCES}

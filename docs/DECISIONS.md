@@ -1005,3 +1005,80 @@ estado que NO es visible en un registro de memoria (aquí, el `reload`
 latcheado), cualquier arnés de prueba que reutilice el mismo proceso
 entre escenarios tiene que limpiarlo explícitamente — no alcanza con
 resetear solo lo que se ve por `mem_read`.
+
+## 2026-10-19 — HLE de BIOS: dos bugs reales encontrados (uno de la
+## herramienta de inventario, otro del lifter) antes de implementar nada
+
+**Contexto:** quinto subsistema de la Fase 4 ("BIOS (SWI)"). Antes de
+implementar cualquier HLE, se hizo un inventario real de que SWI usa
+el juego, en vez de adivinar cuales implementar.
+
+**Bug 1 (herramienta de inventario):**
+`tools/analysis/ghidra_scripts/FindSwiCalls.java`, primera versión,
+buscaba solo el mnemónico `swi` (como Ghidra nombra la instrucción en
+modo ARM) — encontró 2 sitios, ambos `swi 0x06` (Div) dentro del mixer
+Sappy/M4A sin liftear. **Esto hizo pensar, incorrectamente, que el
+juego mismo nunca llamaba a la BIOS directo.** Corregido buscando
+también `svc` (como Ghidra nombra la MISMA instrucción en modo
+Thumb) — el inventario real es **11 sitios**, no 2: un cluster de
+wrappers triviales en `0x0804c8c0`-`0x0804c8f0` (CpuSet, CpuFastSet,
+Div, LZ77UnCompVram, ObjAffineSet, RLUnCompVram, VBlankIntrWait) que
+varias partes YA LIFTEADAS del juego llaman.
+
+**Consecuencia real, no anticipada:** `FUN_0804c8c4` y `FUN_0804c8ec`
+se habían documentado en Fase 3 como "no-ops reales" (2-6 bytes,
+`bx lr`) — NO era un error de esa investigación en sí, sino un efecto
+secundario correcto bajo el lifter de esa época: como CALLOTHER se
+ignoraba SIEMPRE sin distinguir el userop, la instrucción `svc` real
+se descartaba en silencio, y la función SE COMPORTABA como no-op desde
+afuera. Al agregarle traducción real a `swi`/`svc` (ver bug 2 abajo),
+3 tests YA COMMITEADOS de Fase 3 que linkeaban `FUN_0804c8c4` como
+implementación real (no stubeada) empezaron a ejercitar una copia de
+memoria real (`CpuSet`) en vez de ningún efecto:
+`test_func_08047724`, `test_func_08016a48`, `test_func_08039e78`.
+**Decisión (confirmada con el usuario vía pregunta explícita dado el
+tamaño del hallazgo):** corregir los 3 tests para verificar el efecto
+real (confirmado con los argumentos reales del literal pool: copian
+200, 528+848, y 336+228 bytes respectivamente de ROM a IWRAM) en vez
+de dejarlos pasando por casualidad (no afirmaban nada sobre el
+contenido de memoria, así que seguían "pasando" con el comportamiento
+nuevo sin detectarlo — un hallazgo metodológico aparte: un test que
+solo verifica registros de retorno puede quedar ciego a un cambio de
+comportamiento real si la función bajo prueba empieza a tener efectos
+secundarios que el test nunca consultó).
+
+**Bug 2 (el lifter mismo), encontrado ANTES de que afectara ningún
+test real:** el campo "comentario" de `swi`/`svc` tiene un ancho
+DISTINTO según el modo — ARM (instrucción de 4 bytes) usa 24 bits con
+el número real en el byte alto (`>>16` hace falta); Thumb (2 bytes)
+usa 8 bits completos, YA es el número directo. El primer intento de
+`codegen.py` aplicó `>>16` siempre (asumiendo ARM), dando SWI 0
+(SoftReset) en vez de 11 (CpuSet) para toda instrucción Thumb. Se
+encontró releyendo el `.c` generado de `FUN_0804c8c4`
+(`bios_swi(cpu, (uint32_t)(UINT32_C(0xb) >> 16))`, evidentemente mal)
+inmediatamente después de re-liftear el barrido completo, antes de
+que este bug llegara a ejecutarse mal en un test. Corregido usando
+`insn.length` (ya disponible en el parser) para decidir el ancho:
+longitud 4 = ARM (`>>16`), longitud 2 = Thumb (directo).
+
+**Decisión de alcance (confirmada con el usuario):** implementar HLE
+real solo para las 3 SWI deterministas sin dependencia de un loop de
+ejecución (Div, CpuSet, CpuFastSet). Deferir explícitamente:
+- `VBlankIntrWait`/`Halt`/`Stop`/`IntrWait` (`0x02`-`0x05`): necesitan
+  "esperar" de verdad hasta el próximo IRQ — no existe ningún loop de
+  ejecución real todavía, es trabajo de la Fase 5.
+- `ObjAffineSet` (`0x0F`): necesita la tabla de seno real de la BIOS,
+  que no se shippea (CLAUDE.md principio 5) — una aproximación con
+  `math.h` no sería verificable contra hardware real sin ella.
+- `LZ77UnCompVram`/`RLUnCompVram` (`0x12`/`0x15`): algoritmos de
+  descompresión reales, trabajo considerable, sin ningún llamador
+  confirmado más allá del wrapper trivial todavía.
+
+**Alternativa descartada:** implementar también ObjAffineSet con una
+aproximación matemática estándar (`sin`/`cos` de `math.h`) en vez de
+la tabla real de la BIOS. Se descartó porque el resultado NO sería
+bit-exacto contra hardware real (la tabla de la BIOS es una
+aproximación de punto fijo específica, no la función trigonométrica
+exacta) y no hay forma de verificarlo sin esa tabla — hubiera sido
+"inventar" un comportamiento sin poder confirmarlo, en contra del
+CLAUDE.md principio 2.

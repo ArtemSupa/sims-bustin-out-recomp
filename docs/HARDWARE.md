@@ -893,9 +893,9 @@ un test — son candidatos fuertes, no hechos verificados):**
 | `FUN_0801f8a8` (llamada por `main`) | `IME`, `DISPSTAT` | **CONFIRMADO con test funcional** (`tests/runtime/test_func_0801f8a8.c`): pone `IME=1` PRIMERO, después habilita `VBlank`+`Timer1` en `IE` (`0x11`) y el bit de IRQ en `DISPSTAT` (`0x08`) — orden inverso al "canónico" del AGB SDK (normalmente `DISPSTAT`/`IE` antes de `IME`, para no activar interrupciones a medio configurar); fidelidad al p-code real, no se "corrigió" el orden |
 | `FUN_0801f168` (llamada cada vuelta por `FUN_08027cac`) | `KEYINPUT` (dos veces) | **CONFIRMADO con test funcional, los 3 caminos: deshabilitado, simple y multi-pad** (ver detalle abajo) |
 | `FUN_080393d4` | `BLDCNT`, `BLDY` | **CONFIRMADO con test funcional:** `SetFade(bldcnt_bits, bldy_value)` — `BLDCNT=(r0&0xFFFF)\|0x80`, `BLDY=r1&0xFFFF` clampeado a máximo 16 |
-| `FUN_08039e78` | (instala punteros, no toca I/O directo) | **CONFIRMADO con test funcional:** mismo patrón de "instalar dos punteros" que `FUN_0802ce7c`/`FUN_08016a48`, no es en sí una función de blend — el hit de I/O venía de un cómputo muerto (mismo no-op `FUN_0804c8c4` de por medio) |
+| `FUN_08039e78` | (instala punteros, no toca I/O directo) | **CONFIRMADO con test funcional, actualizado en Fase 4** (ver "HLE de BIOS" más abajo): instala dos punteros (mismo patrón que `FUN_0802ce7c`/`FUN_08016a48`) Y dispara 2 `CpuSet` reales vía `FUN_0804c8c4` (336 + 228 bytes de ROM a IWRAM) — **NO es un cómputo muerto**: `FUN_0804c8c4` parecía un no-op bajo el lifter viejo (que ignoraba la SWI), pero hace una copia de memoria real. El hit de I/O (`BLDY`-numérico) sigue siendo una coincidencia de bits del control word de `CpuSet`, no una escritura real a ese registro. |
 | `FUN_08039588` (sin probar todavía, mismo patrón que `FUN_080393d4`) | `BLDCNT`, `BLDY` | Candidato fuerte a ser otro `SetFade`, sin confirmar |
-| `FUN_0800109c`, `FUN_08016a48` (llamadas por `main`), `FUN_08049718` | `FIFO_A`/`FIFO_B`, `SOUNDCNT_*`, `DMA1SAD`, `DMA2CNT_H`, `TM1CNT_L`, `DMA3SAD` | Driver de Direct Sound / DMA Sound (mismo mecanismo Timer1+DMA1/DMA2 ya confirmado en Fase 1 — esto parece ser el código de **inicialización**, no el retrigger en IRQ que ya conocíamos en `0x03000004`) |
+| `FUN_0800109c`, `FUN_08016a48` (llamadas por `main`), `FUN_08049718` | `FIFO_A`/`FIFO_B`, `SOUNDCNT_*`, `DMA1SAD`, `DMA2CNT_H`, `TM1CNT_L`, `DMA3SAD` | Driver de Direct Sound / DMA Sound (mismo mecanismo Timer1+DMA1/DMA2 ya confirmado en Fase 1 — esto parece ser el código de **inicialización**, no el retrigger en IRQ que ya conocíamos en `0x03000004`). **`FUN_08016a48` actualizado en Fase 4:** igual que `FUN_08039e78`, instala punteros Y dispara 2 `CpuSet` reales (528 + 848 bytes) vía `FUN_0804c8c4` — el hit de `SOUNDCNT_X`/`DMA3SAD` también es coincidencia numérica del control word, no escritura real. |
 | `FUN_0803d45c`, `FUN_0803d850`, `FUN_0803e3a8` | `SIOCNT`, `SIODATA8`, `RCNT`, `IE`, `TM3CNT_H` | Comunicación serie / link cable — coincide con la opción **"GCN Link"** del menú principal (ver traza de Fase 2, `tools/trace/inputs/to_main_menu.csv`). `FUN_0803d6c0` (llamada SIN condición al principio de `FUN_08027cac`, cada vuelta "pesada") **ya CONFIRMADA con test funcional** — ver sección dedicada más arriba. |
 | `FUN_08049870` | `IE`, `TM0CNT_H` | **CONFIRMADO con test funcional real** (Fase 4, "Motor de timers" más abajo): arranca `TM0` (`TM0CNT_H=0x80`, enable+prescaler `/1`) pero habilita en `IE` el bit de **Timer1** (`0x10`), no el de Timer0 — patrón real de cascada TM0→TM1 para un tick de baja frecuencia útil para el secuenciador de música. |
 | `FUN_0800d3b0` (llamada por `main`) | `BG0CNT`, `BG0HOFS`, `BG0VOFS`, `BG2PA`, `BG3PA` | Inicialización de fondos (scroll + parámetros afines de BG2/BG3) |
@@ -1374,10 +1374,14 @@ calculado por XOR de los signos originales ANTES de tomar valores
 absolutos (truncamiento hacia CERO, no hacia `-infinito` — igual que
 la división con signo de C).
 
-- Si `divisor == 0`: llama a `FUN_0804cdc0` — que resultó ser otro
-  no-op REAL de 2 bytes (`bx lr`, mismo patrón que `FUN_0804c8c4`/
-  `FUN_0804c8ec` ya confirmados esta sesión) — y retorna `0` (sin
-  crash ni trap real en este build).
+- Si `divisor == 0`: llama a `FUN_0804cdc0` — que SÍ es un no-op
+  genuino de 2 bytes (`mov pc,lr`, sin SWI ni ningún acceso a memoria)
+  — y retorna `0` (sin crash ni trap real en este build). **Corrección
+  de una afirmación anterior (Fase 4, docs/DECISIONS.md 2026-10-19):**
+  esta función NO es del mismo tipo que `FUN_0804c8c4`/`FUN_0804c8ec`
+  — esas dos SÍ llaman a SWI reales de la BIOS (CpuSet y
+  VBlankIntrWait respectivamente), solo parecían no-ops porque el
+  lifter viejo ignoraba todos los `CALLOTHER` sin distinguirlos.
 
 Confirma que el "paso del tween" de `FUN_0800d17c` es literalmente
 `distancia_restante / frames_restantes` — un uso típico de división
@@ -1813,5 +1817,118 @@ prescaler fraccionado entre llamadas, cascada TM0→TM1, y `FUN_08049870`
 real arrancando TM0 por el bus real (confirmando que el motor recarga
 el contador de verdad al ver la transición de enable).
 
-**Siguiente paso:** BIOS — HLE de las SWI usadas (quinto subsistema del
-orden sugerido).
+## HLE de BIOS (quinto subsistema)
+
+Implementado en `src/runtime/bios.c`/`bios.h` + soporte nuevo en el
+lifter (`tools/lifter/codegen.py`) para traducir instrucciones `swi`
+reales (antes se ignoraban todas, sin distinguir si eran reales o solo
+el pseudo-op informativo de cambio de modo ARM/Thumb — ver más abajo).
+
+**Primer intento de inventario, incompleto a propósito de un bug en la
+herramienta misma:** `tools/analysis/ghidra_scripts/FindSwiCalls.java`
+(nuevo) solo buscaba el mnemónico `swi` (como Ghidra llama a la
+instrucción en modo ARM) y encontró 2 sitios, ambos `swi 0x06` (Div)
+dentro del mixer Sappy/M4A `FUN_03000c48` (sin liftear, paso "audio").
+**Corregido para buscar también `svc`** (como Ghidra llama a la MISMA
+instrucción en modo Thumb) — el inventario real es **11 sitios**:
+
+| Dirección | SWI | Función (GBATEK) | Función que la contiene |
+|---|---|---|---|
+| `0x03000d70`/`0x03000efc` | `0x06` | Div | `FUN_03000c48` (Sappy/M4A, sin liftear) |
+| `0x08049afa` | `0x06` | Div | `FUN_08049adc` |
+| `0x0804be06` | `0x06` | Div | *(sin catalogar todavía)* |
+| `0x0804c8c0` | `0x0C` | CpuFastSet | `FUN_0804c8c0` |
+| `0x0804c8c4` | `0x0B` | CpuSet | `FUN_0804c8c4` |
+| `0x0804c8c8` | `0x06` | Div | `FUN_0804c8c8` |
+| `0x0804c8d8` | `0x12` | LZ77UnCompVram | `FUN_0804c8d8` |
+| `0x0804c8e0` | `0x0F` | ObjAffineSet | `FUN_0804c8e0` |
+| `0x0804c8e4` | `0x15` | RLUnCompVram | `FUN_0804c8e4` |
+| `0x0804c8ee` | `0x05` | VBlankIntrWait | `FUN_0804c8ec` (empieza en `0x0804c8ec`, 6 bytes: `mov r2,#0; svc 0x05; bx lr`) |
+
+**Las 7 últimas forman un cluster de wrappers triviales** en
+`0x0804c8c0`-`0x0804c8f0` (4-6 bytes cada uno: `svc N; bx lr`) — una
+"biblioteca" de llamadas a BIOS que el compilador generó una vez y
+varias partes del juego reusan.
+
+### Hallazgo real importante: `FUN_0804c8c4`/`FUN_0804c8ec` NO eran no-ops
+
+**Corrección de Fase 3:** `FUN_0804c8c4` y `FUN_0804c8ec` se habían
+documentado como "no-ops reales" (ver `docs/DECISIONS.md` de Fase 3).
+Eso era un efecto secundario de un bug del lifter (CALLOTHER se
+ignoraba SIEMPRE, sin distinguir el userop) — bajo ese lifter, la
+instrucción `svc` real se descartaba en silencio y la función *se
+comportaba* como no-op, pero el hardware real llama de verdad a la
+BIOS. `FUN_0804c8c4` es `svc 0x0B` (**CpuSet**, copia/relleno de
+memoria real) y `FUN_0804c8ec` es `svc 0x05` (**VBlankIntrWait**, el
+`main` real del juego lo llama sin condición en cada vuelta del bucle
+principal — confirma que el juego espera al VBlank cada frame, como
+cualquier juego de GBA real).
+
+**3 tests de Fase 3 que linkeaban `FUN_0804c8c4` como implementación
+real (no stubeada) tenían que corregirse** porque asumían "sin efecto":
+`test_func_08047724`, `test_func_08016a48`, `test_func_08039e78`.
+Decodificados los argumentos reales del literal pool, los 3 disparan
+copias `CpuSet` genuinas de ROM a IWRAM (200, 528+848, y 336+228 bytes
+respectivamente) — los tests ahora verifican el contenido real
+copiado, no solo que no pasó nada. Ninguno de los 3 tocaba en realidad
+`SOUNDCNT_X`/`DMA3SAD`/`BG3PB`/`REG_BLDY` (coincidencias numéricas del
+*control word* de `CpuSet` con esas direcciones de registro, de la
+época en que un script de triage por I/O las etiquetó así — ver
+`docs/DECISIONS.md`).
+
+### Bug real del lifter encontrado y corregido: ancho del campo de SWI
+
+El campo "comentario" de la instrucción `swi`/`svc` tiene un ancho
+**distinto** según el modo, confirmado con un caso real de cada uno:
+- **ARM** (instrucción de 4 bytes): campo de 24 bits, el número de SWI
+  vive en el byte alto (bits 16-23) — `swi 0x06` codifica como
+  `CONST:0x60000` en el p-code, hace falta `>>16`.
+- **Thumb** (instrucción de 2 bytes): campo de 8 bits completo, YA es
+  el número directo, sin desplazar — `svc 0x0b` codifica como
+  `CONST:0xb`.
+
+El primer intento aplicó `>>16` siempre (asumiendo ARM), lo que le daba
+**SWI 0 (SoftReset) en vez de 11 (CpuSet)** a todas las Thumb — se
+encontró al re-liftear el barrido completo y ver `bios_swi(cpu,
+(uint32_t)(UINT32_C(0xb) >> 16))` en el `.c` generado de
+`FUN_0804c8c4`, ANTES de que llegara a ejecutarse mal en ningún test.
+Corregido en `codegen.py` usando el largo real de la instrucción
+(`insn.length`, ya disponible) para decidir si desplazar o no.
+
+### Qué tiene HLE y qué queda deferido
+
+**Implementadas** (`src/runtime/bios.c`), deterministas y sin
+dependencia de ningún loop de ejecución real:
+- `swi 0x06` **Div**: `r0=dividendo,r1=divisor` → `r0=cociente`
+  (trunca hacia cero), `r1=resto`, `r3=|cociente|`. División por cero:
+  la BIOS real **se cuelga** (bug documentado de hardware) — NO se
+  reproduce ese cuelgue (ningún llamador real existe todavía que lo
+  necesite), se devuelve un resultado seguro y definido.
+- `swi 0x0B` **CpuSet** / `swi 0x0C` **CpuFastSet**: copia o relleno
+  ("fuente fija") de memoria, 16 o 32 bits. `CpuFastSet` siempre 32
+  bits y trunca la cantidad a múltiplo de 8 (el resto NO se copia,
+  documentado en GBATEK) — mismo tipo de operación que el motor de
+  DMA, pero disparada por software en vez de hardware.
+
+**Deferidas a propósito, documentadas en `docs/DECISIONS.md`
+(2026-10-19):**
+- `swi 0x05` **VBlankIntrWait** (y la familia Halt/Stop/IntrWait,
+  `0x02`-`0x04`): necesitan "esperar" de verdad hasta el próximo IRQ —
+  no existe ningún loop de ejecución real todavía (Fase 5).
+- `swi 0x0F` **ObjAffineSet**: necesita la tabla de seno real de la
+  BIOS (no se shippea); una aproximación con `math.h` no sería fiel al
+  hardware sin poder verificarla.
+- `swi 0x12`/`0x15` **LZ77UnCompVram**/**RLUnCompVram**: algoritmos de
+  descompresión reales, sin ningún llamador confirmado más allá del
+  wrapper trivial.
+- Cualquier otro número: `bios_swi()` aborta con un mensaje claro
+  (mismo criterio que `dispatch_call()` para direcciones no resueltas).
+
+**Test real** (`tests/runtime/test_bios.c`): Div (5 casos incluida
+división por cero), CpuSet (copia 32 bits + modo fuente fija 16 bits),
+CpuFastSet (incluido el truncamiento real a múltiplo de 8).
+
+**126/126 tests en total** (incluidos los 3 de Fase 3 corregidos).
+
+**Siguiente paso:** PPU (sexto subsistema del orden sugerido) — el más
+grande que queda, es lo que falta para ver el primer píxel en pantalla.

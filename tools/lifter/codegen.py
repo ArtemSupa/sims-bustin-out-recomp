@@ -46,6 +46,7 @@ class FunctionLifter:
         self.instructions = instructions
         self.known_funcs = known_funcs
         self.insn_addrs = {insn.address for insn in instructions}
+        self.insn_length = {insn.address: insn.length for insn in instructions}
         self.declared_uniques: set[str] = set()
         self.branch_targets: set[int] = set()
         self.called_funcs: set[int] = set()
@@ -275,7 +276,44 @@ class FunctionLifter:
                 self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
                 self.lines.append("    return;")
         elif op.opcode == "CALLOTHER":
-            self.lines.append(f"    /* CALLOTHER ignorado (userop {ins[0].key}) */")
+            userop = ins[0].key
+            if userop == "0xf":
+                # userop 15 = "software_interrupt" (instruccion `swi`,
+                # confirmado con tools/lifter/ghidra_scripts/
+                # ListUserops.java) -- la unica forma real de llamar a
+                # la BIOS del GBA. El segundo input es el campo de
+                # comentario de la instruccion -- y su ANCHO CAMBIA
+                # segun el modo, confirmado con un caso real de cada
+                # uno (ver docs/DECISIONS.md 2026-10-19):
+                #   ARM (instruccion de 4 bytes): campo de 24 bits, el
+                #     numero de SWI real vive en el byte alto (bits
+                #     16-23) -- "swi 0x06" (Div) codifica como
+                #     CONST:0x60000, hace falta ">>16".
+                #   Thumb (instruccion de 2 bytes): campo de 8 bits
+                #     completo, YA es el numero de SWI directo, sin
+                #     desplazar -- "swi 0x0b" (CpuSet) codifica como
+                #     CONST:0xb. Si se le aplicara ">>16" igual que a
+                #     ARM, daria 0 (SoftReset) en vez de 11 (CpuSet) --
+                #     bug real encontrado al re-liftear el barrido
+                #     completo tras agregar este caso, confirmado
+                #     ANTES de que llegara a ejecutarse mal en runtime.
+                if len(ins) < 2 or ins[1].space != "CONST":
+                    raise UnsupportedOpcodeError(
+                        f"swi en {insn_addr:08x} sin operando CONST reconocible"
+                    )
+                length = self.insn_length.get(insn_addr)
+                if length == 4:
+                    swi_expr = f"(UINT32_C({ins[1].key}) >> 16)"
+                elif length == 2:
+                    swi_expr = f"UINT32_C({ins[1].key})"
+                else:
+                    raise UnsupportedOpcodeError(
+                        f"swi en {insn_addr:08x}: largo de instruccion inesperado "
+                        f"({length}), no se puede decidir si es ARM o Thumb"
+                    )
+                self.lines.append(f"    bios_swi(cpu, (uint32_t)({swi_expr}));")
+            else:
+                self.lines.append(f"    /* CALLOTHER ignorado (userop {userop}) */")
         elif op.opcode == "RETURN":
             self.lines.append("    return;")
         else:
@@ -313,6 +351,7 @@ class FunctionLifter:
         out.append('#include "bus.h"')
         out.append('#include "pcode_ops.h"')
         out.append('#include "dispatch.h"')
+        out.append('#include "bios.h"')
         out.append("")
         out.append(f"void func_{self.func_addr:08x}(CpuState *cpu);")
         # Prototipos de las funciones que esta funcion llama directo: cada

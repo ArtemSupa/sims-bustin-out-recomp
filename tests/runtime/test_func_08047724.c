@@ -1,16 +1,21 @@
 /* Test funcional de generated/func_08047724.c: una de las 29 funciones
- * que llama `main` sin nombrar todavia (ver docs/HARDWARE.md). Es un
- * wrapper chico: arma tres argumentos (r0, r1, r2) desde su literal
- * pool y llama a `FUN_0804c8c4`.
+ * que llama `main` sin nombrar todavia. Es un wrapper chico: arma tres
+ * argumentos (r0, r1, r2) desde su literal pool y llama a
+ * `FUN_0804c8c4`.
  *
- * Hallazgo real: `FUN_0804c8c4` (generated/func_0804c8c4.c) es
- * literalmente "bx lr" -- un no-op genuino, sin ningun acceso a memoria
- * ni I/O. Por lo tanto el UNICO comportamiento observable de
- * `FUN_08047724` es que calcula los tres argumentos correctos; la
- * llamada en si no tiene ningun efecto en este build. Se linkea la
- * implementacion REAL de `FUN_0804c8c4` (no un stub) porque ya se
- * confirmo que no hace nada -- no hay riesgo de ejercitar comportamiento
- * no controlado.
+ * Hallazgo real (corrigiendo Fase 3, ver docs/DECISIONS.md 2026-10-19):
+ * `FUN_0804c8c4` NO es un no-op -- es un wrapper de 4 bytes para
+ * `svc 0x0B` (BIOS CpuSet). El bug real estaba en el lifter viejo, que
+ * ignoraba CALLOTHER sin distinguir cuales eran reales (la SWI) de
+ * cuales eran solo informativos (el cambio de modo ARM/Thumb) -- bajo
+ * ese lifter, la funcion SE COMPORTABA como no-op (la SWI se descartaba
+ * en silencio), pero el hardware real SI hace el CpuSet.
+ *
+ * Argumentos reales: r0=origen ROM 0x0800B77C, r1=destino IWRAM
+ * 0x03007390, r2=control 0x04000032 (coincide numericamente con
+ * REG_BG3PB -- pura coincidencia de bits, NO una escritura a ese
+ * registro: es el control word de CpuSet, 32 bits + 50 words = copia
+ * real de 200 bytes).
  */
 #include <stdint.h>
 #include <string.h>
@@ -35,12 +40,14 @@ static int g_failures = 0;
 
 int main(void) {
     /* Valores reales del literal pool en ROM:
-     *   0x8047734 -> 0x0800B77C
-     *   0x8047738 -> 0x03007390
-     *   0x804773C -> 0x04000032 (REG_BG3PB) */
+     *   0x8047734 -> 0x0800B77C (origen)
+     *   0x8047738 -> 0x03007390 (destino)
+     *   0x804773C -> 0x04000032 (control: 32 bits, 50 words) */
     CpuState cpu;
     memset(&cpu, 0, sizeof(cpu));
     cpu.sp = 0x03007f00u;
+    /* Basura previa en el destino real del CpuSet. */
+    mem_write32(0x03007390u, 0xDEADBEEFu);
 
     func_08047724(&cpu);
 
@@ -49,11 +56,19 @@ int main(void) {
      * con la direccion de retorno -- comportamiento correcto, no se
      * puede observar el r0 intermedio desde afuera sin instrumentar. */
     CHECK("r1 = 0x03007390", cpu.r1, 0x03007390u);
-    CHECK("r2 = 0x04000032 (REG_BG3PB)", cpu.r2, 0x04000032u);
+    CHECK("r2 = 0x04000032 (control de CpuSet, no un registro real)", cpu.r2, 0x04000032u);
     CHECK("sp restaurado", cpu.sp, 0x03007f00u);
 
+    /* CpuSet REAL: 50 words (200 bytes) copiados de ROM 0x0800B77C a
+     * IWRAM 0x03007390. */
+    CHECK("CpuSet: primer word copiado desde ROM 0x0800B77C",
+          mem_read32(0x03007390u), mem_read32(0x0800b77cu));
+    CHECK("CpuSet: ultimo word (word 49) copiado",
+          mem_read32(0x03007390u + 49u * 4u), mem_read32(0x0800b77cu + 49u * 4u));
+
     if (g_failures == 0) {
-        printf("OK: func_08047724 arma los argumentos correctos para FUN_0804c8c4 (que no hace nada en este build)\n");
+        printf("OK: func_08047724 arma los argumentos correctos y dispara "
+               "el CpuSet real (200 bytes de ROM a IWRAM) via FUN_0804c8c4\n");
         return 0;
     }
     printf("%d test(s) fallaron\n", g_failures);
