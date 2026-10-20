@@ -61,23 +61,35 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
   linkeadas. **Confirma que funciona hasta una profundidad real
   considerable** (el memcpy real ROM→IWRAM/EWRAM, `main` con sus 29
   funciones de inicialización, varias funciones reales encadenadas más
-  allá) antes de encontrar el primer bloqueo real: **`FUN_0804ca80`
-  (928 líneas, nunca investigada) no termina** — un loop real
-  (confirmado con `gdb`, no una sospecha) que compara datos locales de
-  la pila, con forma de rutina de ordenamiento/inserción. **NO resuelto
-  todavía** — detalle completo y las 3 hipótesis abiertas (sin
-  confirmar ni descartar ninguna) en `docs/HARDWARE.md` y
-  `docs/DECISIONS.md`. `test_boot` queda commiteado FALLANDO a
-  propósito por timeout real de CTest (30s) — un fallo honesto, no un
-  cuelgue de la suite ni un test escondido. **134/134 del resto de la
-  suite siguen en verde; `test_boot` es el único rojo, a propósito.**
+  allá) antes de encontrar el primer bloqueo real.
+- **Primer bloqueo RESUELTO: bug real de hardware en `save.c`.** El
+  loop en el que se colgaba (`FUN_0804ca80`) resultó ser un sondeo
+  DIRECTO real de "EEPROM lista" en `0x0D000000` — diagnosticado
+  instrumentando el loop con `gdb` (mucho más rápido que seguir el
+  p-code a mano). `save_is_eeprom_port()` solo reconocía el rango
+  angosto `0x0DFFFF00`-`0x0DFFFFFF`; GBATEK confirma que carts de 16MB
+  o menos (esta ROM es de exactamente 16MB) responden en TODO
+  `0x0D000000`-`0x0DFFFFFF`. Corregido en `src/runtime/save.h`. **El
+  boot YA NO SE CUELGA.** Detalle completo (incluida la técnica de
+  diagnóstico con `gdb`) en `docs/HARDWARE.md` y `docs/DECISIONS.md`.
+- **Nuevo bloqueo, mucho más simple:** con el fix de arriba, el boot
+  avanza más y choca con `dispatch_call: dirección no resuelta:
+  0x03000BF0` — una función real copiada a IWRAM (mismo memcpy ya
+  confirmado) que nunca apareció en `symbols/functions.csv` (análisis
+  estático no ve código IWRAM-only, igual que pasó con
+  `_user_irq_handler`). Su dirección real en ROM es
+  `0x08FDA478 + 0xBF0 = 0x08FDB068`. **134/134 del resto de la suite
+  sigue en verde; `test_boot` sigue fallando, ahora por un `abort()`
+  limpio e instantáneo en vez de timeout.**
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Investigar `FUN_0804ca80` a fondo** (bloqueo real actual, ver
-   "Hecho" arriba): leer el resto de la función, decodificar los
-   literal pools en `0x804ca9c`/`0x804cb6c`, y confirmar el valor real
-   de `count` que llega desde `FUN_0803801c`.
+1. **Agregar `0x03000bf0` a `symbols/functions.csv`** (dirección real
+   en ROM `0x08FDB068`), liftearlo con `tools/lifter/lift.py`, y volver
+   a correr `tools/lifter/gen_dispatch_table.py` — Ghidra ya está
+   disponible en este entorno (`C:/ghidra`). Patrón mecánico que puede
+   repetirse varias veces más a medida que aparezcan otras funciones
+   IWRAM sin descubrir.
 2. Resolver el punto pendiente de Fase 3/4 sobre cómo inicializar los
    literal pools de las funciones copiadas a IWRAM en el arranque (ver
    `docs/DECISIONS.md`) — puede que ya no haga falta nada especial,

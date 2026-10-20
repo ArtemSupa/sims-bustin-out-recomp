@@ -419,14 +419,12 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         target_compile_options(test_boot PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME boot COMMAND test_boot)
-    # Hallazgo real (2026-10-20, ver docs/DECISIONS.md): el boot real
-    # hoy se CUELGA dentro de una funcion sin investigar todavia
-    # (FUN_0804ca80), asi que este test falla por timeout a proposito
-    # -- un limite real de CTest, no una condicion que el test mismo
-    # pueda detectar (un `for` sin llamadas a dispatch_call/BIOS no
-    # tiene ningun punto donde instrumentar un corte limpio). Mejor un
-    # fallo claro y honesto (TIMEOUT) que dejar que cuelgue la suite
-    # entera en cualquier corrida futura de ctest.
+    # El boot real hoy aborta con un diagnostico claro (dispatch_call
+    # encuentra una direccion de IWRAM sin liftear todavia, ver
+    # docs/DECISIONS.md 2026-10-20) -- este TIMEOUT queda como red de
+    # seguridad (ya no es el modo de falla real, lo era un cuelgue real
+    # en un hallazgo anterior ya resuelto) para que un futuro cuelgue
+    # real nunca trabe la suite entera en vez de reportar un fallo.
     set_tests_properties(boot PROPERTIES TIMEOUT 30)
 else()
     message(STATUS "generated/dispatch_table.c no existe -- correr "

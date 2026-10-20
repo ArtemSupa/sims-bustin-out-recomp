@@ -30,7 +30,21 @@
  * driver del juego el que decide cuántos bits mandar). Ver
  * docs/DECISIONS.md para el motivo completo.
  */
-#define EEPROM_PORT_BASE UINT32_C(0x0DFFFF00)
+/* GBATEK ("GBA Cart Backup EEPROM"), confirmado 2026-10-20 durante el
+ * primer intento real de boot (ver docs/DECISIONS.md): el chip EEPROM
+ * se conecta al bit0 del bus de datos y al bit MAS ALTO (o a los 17
+ * bits mas altos, en un cart de 32MB) del bus de direccion de la ROM
+ * -- el decodificador de direcciones NO mira el resto de los bits. En
+ * un cart de 16MB o menos (como esta ROM, exactamente 16MB -- ver
+ * docs/HARDWARE.md), eso significa que el puerto responde en TODO
+ * 0x0D000000-0x0DFFFFFF, no solo en el 0x0DFFFF00 angosto que usan
+ * algunos SDKs/juegos por convencion propia. Esta ROM en particular usa
+ * 0x0D000000 (el extremo ANGOSTO de ese rango, confirmado leyendo el
+ * literal pool real de FUN_0804ca80), no 0x0DFFFF00 -- por eso hace
+ * falta el rango completo, no alcanzaba con el angosto. (Carts de mas
+ * de 16MB usan en cambio el rango angosto 0x0DFFFF00-0x0DFFFFFF, con 8
+ * wait-states -- no aplica a esta ROM.) */
+#define EEPROM_PORT_BASE UINT32_C(0x0D000000)
 #define EEPROM_PORT_END  UINT32_C(0x0E000000)
 
 /* True si `addr` cae en el puerto real de EEPROM (dentro de la

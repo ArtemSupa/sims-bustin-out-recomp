@@ -1628,3 +1628,53 @@ el test del árbol para "esconder" el problema (CLAUDE.md principio 2:
 nunca hacer trampa para que algo "pase"). El resto de la suite sigue en
 verde (134/134); este test nuevo es el único rojo, a propósito,
 documentando el estado real.
+
+## 2026-10-20 — Fase 5: RESUELTO el cuelgue de `FUN_0804ca80` — bug
+## real de hardware en `save.c` (rango angosto de puerto EEPROM),
+## confirmado contra GBATEK
+
+**Causa raíz real, no una suposición:** instrumentando el loop con
+`gdb` (breakpoints por línea del `.c` generado, imprimiendo registros
+reales en cada vuelta — mucho más rápido y confiable que seguir el
+p-code a mano) se encontró que la dirección REAL leída dentro del loop
+es `0x0D000000` (no `0xD0000000` como una primera lectura apurada del
+código generado sugería — error de un dígito hex en la inspección
+manual, corregido con el valor real impreso por `gdb`). Esa dirección
+es un sondeo DIRECTO (no DMA) de "EEPROM lista" — EXACTAMENTE el mismo
+protocolo que `save_read_port_direct()` ya implementa, pero
+`save_is_eeprom_port()` solo reconocía `0x0DFFFF00`-`0x0DFFFFFF` (el
+puerto "angosto").
+
+**Verificado contra GBATEK antes de tocar código** (no se adivinó el
+rango nuevo): "On carts with 16MB or smaller ROM, EEPROM can be
+alternately accessed anywhere at D000000h-DFFFFFFh" — el chip EEPROM
+se conecta al bit0 del bus de datos y al bit MÁS ALTO del bus de
+dirección de ROM (no al resto); el decodificador de direcciones
+literalmente NO mira los demás bits. **Esta ROM es de exactamente 16
+MB** (`rom/baserom.gba`, 16777216 bytes — confirmado con
+`os.path.getsize`), coincidiendo EXACTO con el caso "16MB o menos" que
+documenta GBATEK, y el juego usa el extremo angosto de ese rango ancho
+(`0x0D000000`) en vez del `0x0DFFFF00` que usan otros SDKs/juegos por
+convención propia — ambos son accesos reales válidos al mismo chip, la
+única diferencia es qué dirección exacta dentro del rango libre eligió
+el compilador de este juego en particular.
+
+**Corregido:** `EEPROM_PORT_BASE` en `src/runtime/save.h` pasa de
+`0x0DFFFF00` a `0x0D000000` (el límite superior, `EEPROM_PORT_END` en
+`0x0E000000`, no cambia). Sin romper ningún test existente:
+`0x0DFFFF00` ya es un subconjunto del rango nuevo, así que
+`tests/runtime/test_save.c` (que usa esa dirección angosta para sus
+transferencias DMA reales) sigue pasando sin cambios.
+
+**Resultado: el primer intento real de boot (`test_boot`) YA NO SE
+CUELGA.** Avanza más allá de `FUN_0804ca80` (que en realidad era un
+`VSync`/espera de EEPROM-listo perfectamente real y correcto, no un
+bug de lifter ni de lógica de juego) y encuentra un bloqueo distinto,
+mucho más simple de resolver: un salto a `0x03000BF0` (dirección de
+IWRAM) que no está en `symbols/functions.csv` — una función real,
+copiada a IWRAM por el mismo memcpy ya confirmado (ROM `0x08FDA478` →
+IWRAM `0x03000000`, 5552 bytes), nunca antes descubierta por el
+análisis estático (igual que `_user_irq_handler` en su momento). Su
+dirección real en ROM es `0x08FDA478 + 0xBF0 = 0x08FDB068` —
+pendiente: agregarla a `symbols/functions.csv` y liftearla (tarea de
+Fase 1/3 clásica, no de Fase 5 en sí).

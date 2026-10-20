@@ -2186,11 +2186,28 @@ Implementado en `src/runtime/save.c`/`save.h`. Protocolo serie real
 real antes de implementar — ver `docs/DECISIONS.md` (2026-10-19) para
 el detalle completo del formato bit a bit.
 
-**Puerto fijo:** `0x0DFFFF00`-`0x0DFFFFFF` (dentro de la ventana de
+**Puerto real: `0x0D000000`-`0x0DFFFFFF`** (dentro de la ventana de
 wait-state 2 de la ROM, que `bus.c` ya mapeaba como espejo de solo
 lectura — el chequeo de EEPROM va ANTES del chequeo de ese rango en
 `resolve()`). La comunicación real es serie, 1 bit por cada unidad de
 16 bits transferida por DMA — nunca memoria plana.
+
+**Corregido 2026-10-20 (Fase 5): el rango real es TODO
+`0x0D000000-0x0DFFFFFF`, no solo `0x0DFFFF00-0x0DFFFFFF`.** El chip
+EEPROM se conecta al bit0 del bus de datos y al bit MÁS ALTO del bus
+de dirección de ROM — el decodificador no mira el resto de los bits.
+GBATEK: "on carts with 16MB or smaller ROM, EEPROM can be alternately
+accessed anywhere at D000000h-DFFFFFFh" (carts más grandes SÍ quedan
+limitados al rango angosto `0xDFFFF00`). **Esta ROM es de exactamente
+16 MB** (`rom/baserom.gba`, 16777216 bytes) — coincide exacto con el
+caso documentado, y el juego usa específicamente `0x0D000000` (el
+extremo angosto del rango ancho), no `0x0DFFFF00`. Encontrado durante
+el primer intento real de boot: una función real (`FUN_0804ca80`,
+llamada desde la cadena de inicialización de `main`) hace un sondeo
+DIRECTO de "EEPROM lista" en `0x0D000000` en un loop real — con el
+rango angosto viejo, ese sondeo nunca encontraba el puerto, caía al
+espejo genérico de ROM, y el loop nunca terminaba (ver
+`docs/DECISIONS.md` para el diagnóstico completo con `gdb`).
 
 **Formato real de los pedidos** (confirmado contra GBATEK):
 - Lectura: header `"11"` + N bits de dirección + bit de parada `"0"`
@@ -2380,8 +2397,8 @@ que exista `generated/dispatch_table.c`): lee `symbols/functions.csv`
 en tiempo de ejecución y confirma las 390/390 direcciones registradas.
 **134/134 tests en total.**
 
-## Fase 5 — Primer intento real de boot completo (tercera pieza,
-## encuentra el primer bloqueo real, sin resolver)
+## Fase 5 — Primer intento real de boot completo (tercera pieza) —
+## primer bloqueo RESUELTO
 
 Con la tabla de dispatch completa y `VBlankIntrWait` real ya en su
 lugar, `tests/runtime/test_boot.c` (nuevo, exploratorio a propósito)
@@ -2398,31 +2415,41 @@ inicialización, nunca individualmente investigadas hasta ahora) →
 `func_08037c0c` → `func_08037f54` → `func_0803801c` → `func_0804ccb0`
 → `func_0804cc78` — todo esto corre de verdad, sin abortar.
 
-**El bloqueo: `FUN_0804ca80` (928 líneas, nunca investigada) no
-termina.** Dos capturas de backtrace con `gdb` (3 segundos de
-diferencia) muestran el PC moviéndose dentro de un rango acotado
-(líneas 572-868 del `.c` generado) que corresponde a un `goto` hacia
-atrás real — un loop real, confirmado leyendo el código generado, no
-una sospecha. El cuerpo compara dos valores de 16 bits relativos a
-`sp` (datos locales de la pila, no hardware) — tiene la forma de una
-rutina de ordenamiento/inserción. Consistente con lo que el barrido de
-dependencias de Fase 3 ya había anotado como "sin investigar" para esta
-misma cadena: `FUN_0803801c` (46B) itera `count` veces llamando a
-`FUN_0804ccb0` (62B, sin investigar), que llega hasta acá.
+**El bloqueo (RESUELTO, ver `docs/DECISIONS.md` 2026-10-20):**
+`FUN_0804ca80` (928 líneas) no es una función misteriosa de lógica de
+juego ni un bug del lifter — es un loop real, perfectamente correcto,
+de **sondeo directo de "EEPROM lista"** en `0x0D000000`. Diagnosticado
+instrumentando el loop con `gdb` (breakpoints por línea imprimiendo
+registros reales en cada vuelta, mucho más rápido y confiable que
+seguir el p-code a mano): la dirección real leída es `0x0D000000`, no
+`0xD0000000` como una primera lectura apurada del código generado
+sugería. Causa raíz real: **`save_is_eeprom_port()` solo reconocía el
+rango angosto `0x0DFFFF00`-`0x0DFFFFFF`**, pero esta ROM (exactamente
+16 MB) usa el extremo ANCHO del rango real documentado por GBATEK para
+carts de 16MB o menos (`0x0D000000`-`0x0DFFFFFF` completo) — corregido
+en `save.h`/`EEPROM_PORT_BASE`, ver "Controlador de EEPROM" más arriba
+para el detalle completo.
 
-**NO resuelto todavía.** Hipótesis abiertas, ninguna confirmada ni
-descartada: bug real del lifter en esta función específica, una
-divergencia acumulada de una función anterior en la cadena (el
-`count` real podría no ser el esperado), o una rutina real
-simplemente grande/lenta con el `count` real de esta ROM. Investigar
-el resto de la función (literal pools en `0x804ca9c`/`0x804cb6c`, y el
-valor real de `count`) es la tarea pendiente más inmediata.
+**Con el fix, `test_boot` YA NO SE CUELGA.** Avanza más allá de
+`FUN_0804ca80` y encuentra un bloqueo distinto, mucho más simple:
+`dispatch_call` aborta con "`dirección no resuelta: 0x03000BF0`" — una
+función real copiada a IWRAM (por el mismo memcpy ya confirmado, ROM
+`0x08FDA478`→IWRAM `0x03000000`) que nunca apareció en
+`symbols/functions.csv` (análisis estático no puede ver código
+IWRAM-only, igual que pasó con `_user_irq_handler` en su momento — ver
+"Fase 1" más abajo). Su dirección real en ROM es
+`0x08FDA478 + 0xBF0 = 0x08FDB068`.
 
-**`test_boot` queda commiteado fallando a propósito** (timeout real de
-CTest, `TIMEOUT 30` — ver `docs/DECISIONS.md` para por qué: un fallo
-honesto en vez de colgar la suite entera o esconder el problema). El
-resto de la suite sigue en verde (134/134).
+**`test_boot` sigue fallando** (ahora por un `abort()` limpio con
+diagnóstico claro, no por timeout — igual de honesto, solo que ahora
+el fallo es casi instantáneo en vez de tardar 30 segundos).
 
-**Siguiente paso:** investigar `FUN_0804ca80` a fondo; el resto de
+**Siguiente paso:** agregar `0x03000bf0` a `symbols/functions.csv`
+(dirección real en ROM `0x08FDB068`), liftearlo
+(`tools/lifter/lift.py`), y volver a generar la tabla de dispatch
+(`tools/lifter/gen_dispatch_table.py`) — tarea clásica de Fase 1/3,
+Ghidra ya está disponible en este entorno (`C:/ghidra`). El resto de
 Fase 5 (bootear hasta el primer frame real y comparar contra
-`tests/golden/boot_120.csv`) sigue bloqueado por esto.
+`tests/golden/boot_120.csv`) sigue bloqueado hasta resolver esto, pero
+el patrón ya es conocido y mecánico (puede repetirse varias veces más
+a medida que aparezcan más funciones IWRAM sin descubrir).
