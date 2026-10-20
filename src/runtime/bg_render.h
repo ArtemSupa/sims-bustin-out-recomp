@@ -1,0 +1,62 @@
+#ifndef RECOMP_BG_RENDER_H
+#define RECOMP_BG_RENDER_H
+
+#include <stdint.h>
+
+/* Renderizador de fondos en modo TEXTO (sexto subsistema de la Fase 4,
+ * continuación del timing real -- ver docs/DECISIONS.md 2026-10-19
+ * para el alcance completo de este corte). Direcciones reales
+ * (GBATEK "BG Control", "BG Text Screen"):
+ */
+#define REG_BG0CNT  UINT32_C(0x04000008)
+#define REG_BG1CNT  UINT32_C(0x0400000A)
+#define REG_BG2CNT  UINT32_C(0x0400000C)
+#define REG_BG3CNT  UINT32_C(0x0400000E)
+#define REG_BG0HOFS UINT32_C(0x04000010)
+#define REG_BG0VOFS UINT32_C(0x04000012)
+#define REG_BG1HOFS UINT32_C(0x04000014)
+#define REG_BG1VOFS UINT32_C(0x04000016)
+#define REG_BG2HOFS UINT32_C(0x04000018)
+#define REG_BG2VOFS UINT32_C(0x0400001A)
+#define REG_BG3HOFS UINT32_C(0x0400001C)
+#define REG_BG3VOFS UINT32_C(0x0400001E)
+
+/* Bits de BGxCNT. */
+#define BGCNT_PRIORITY_MASK    UINT16_C(0x0003)
+#define BGCNT_CHARBASE_SHIFT   2u
+#define BGCNT_CHARBASE_MASK    UINT16_C(0x0003)
+#define BGCNT_MOSAIC           UINT16_C(0x0040)
+#define BGCNT_256COLOR         UINT16_C(0x0080) /* 1=8bpp (256 colores), 0=4bpp (16x16) */
+#define BGCNT_SCREENBASE_SHIFT 8u
+#define BGCNT_SCREENBASE_MASK  UINT16_C(0x001F)
+#define BGCNT_SCREENSIZE_SHIFT 14u
+#define BGCNT_SCREENSIZE_MASK  UINT16_C(0x0003)
+
+#define GBA_SCREEN_WIDTH  240
+#define GBA_SCREEN_HEIGHT 160
+
+/* Valor de píxel reservado para "transparente" (índice de paleta 0,
+ * tanto en 4bpp como en 8bpp). Coincide numéricamente con un color
+ * real válido (blanco, BGR555 0x7FFF con el bit15 ignorado) -- es una
+ * limitación conocida de este corte, sin compositado multi-capa
+ * todavía no hace falta distinguirlo de un blanco real; un futuro
+ * compositor de capas va a necesitar un canal de transparencia
+ * separado, no este sentinel. Ver docs/DECISIONS.md.
+ */
+#define BG_PIXEL_TRANSPARENT UINT16_C(0xFFFF)
+
+/* Renderiza UNA capa de fondo en modo texto (no afín, modos 0-2 de
+ * DISPCNT según cuál sea esta capa) a un framebuffer de 240x160 en
+ * formato nativo BGR555 (igual que la paleta real -- la conversión a
+ * RGB para mostrar en pantalla es trabajo de la capa de
+ * plataforma/SDL, todavía no implementada). `bg_index` 0-3.
+ *
+ * Soporta los 4 tamaños reales de mapa (32x32, 64x32, 32x64, 64x64),
+ * 4bpp y 8bpp, flip horizontal/vertical, y scroll (HOFS/VOFS) con
+ * wraparound real. NO mezcla con otras capas de fondo ni con sprites,
+ * ni aplica prioridad entre ellas, ni mosaico, ni ventanas, ni blend
+ * -- eso es compositado multi-capa, trabajo de una tarea futura.
+ */
+void bg_render_text_layer(int bg_index, uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]);
+
+#endif /* RECOMP_BG_RENDER_H */

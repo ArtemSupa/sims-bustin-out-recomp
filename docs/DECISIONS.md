@@ -1144,3 +1144,73 @@ armado decía).
   `FUN_0801f8a8`), así que no se implementó la protección a propósito
   (mismo criterio de "no proteger contra un caso sin evidencia real"
   usado en toda la Fase 4) — documentado como simplificación conocida.
+
+## 2026-10-19 — Fondos en modo texto: investigación de DISPCNT sin
+## resultado concreto, pivot a infraestructura genérica probada con
+## datos sintéticos
+
+**Contexto:** "modo de video y fondos", continuación del timing real
+de la PPU. Antes de implementar el renderizador, se intentó encontrar
+dónde el juego configura `DISPCNT` (0x04000000) — siguiendo el mismo
+criterio de todo la Fase 4, anclar contra datos reales antes de
+implementar.
+
+**Investigación, sin resultado concreto:**
+- `tools/analysis/scan_io_register_hits.py --all` (la herramienta de
+  triage de Fase 3, que ya tiene `REG_DISPCNT` en su tabla) no encontró
+  NINGÚN hit en las 390 funciones ya lifteadas — ninguna carga
+  `0x04000000` desde un literal pool.
+- Se buscó también la variante de "dirección calculada por
+  desplazamiento de bits" (`mov r0,#4; lsl r0,r0,#24`, patrón típico
+  para direcciones redondas como esta) vía grep de
+  `mem_write16(cpu->rX, ...)`/`mem_write32(cpu->rX, ...)` directo
+  (sin pasar por un literal pool) en los 390 `.c` generados — cero
+  resultados: ninguna función escribe a una dirección que sea
+  simplemente un registro sin ningún offset.
+- Se escaneó la ROM entera (no solo las funciones catalogadas) buscando
+  palabras de 32 bits con el valor exacto `0x04000000` — 27 hits, pero
+  todos en regiones de datos (gráficos/paletas comprimidas lejanas,
+  `0x08d7xxxx`) o sin ninguna referencia real registrada por Ghidra
+  (`tools/analysis/ghidra_scripts/CheckRefsTo.java`, nuevo) — no
+  concluyente, dado que el análisis con `-noanalysis` no genera
+  referencias nuevas para confirmar o descartar candidatos.
+- Se investigó `FUN_0800d3b0` (280 bytes, ~766 líneas — mucho más grande
+  de lo que sugería su descripción anterior de Fase 3, "init de
+  fondos") a fondo lo suficiente para confirmar que SÍ escribe
+  `BG0CNT`/`BG0HOFS`/`BG0VOFS`/`BG2PA`/`BG3PA` reales, operando sobre
+  el mismo array de structs en `0x03002EF8` que usa `FUN_0800d17c` (las
+  "sims") — pero NO escribe `DISPCNT`. No se terminó de trazar
+  completo (es otra función grande, candidata a deferir por completo
+  como `FUN_0801f680`).
+
+**Conclusión:** `DISPCNT` probablemente se configura en código todavía
+no catalogado (como el hueco `0x08000400`-`0x08000618` o el SWI
+huérfano en `0x0804be06`, ambos ya encontrados esta fase) — seguir
+buscando sin más pistas concretas no es un buen uso del tiempo ahora.
+
+**Decisión de pivot:** implementar el renderizador de fondos en modo
+texto como infraestructura GENÉRICA, fiel a GBATEK ("BG Control"/"BG
+Text Screen"), probada con datos SINTÉTICOS en vez de esperar a
+encontrar un llamador real — mismo criterio ya usado para `CpuSet`/
+`CpuFastSet` en el paso de BIOS (sin llamador confirmado en ese momento
+tampoco, y la implementación resultó correcta igual, verificada contra
+GBATEK). Un renderizador de hardware no necesita saber QUÉ función del
+juego configuró los registros — solo necesita interpretarlos
+correctamente en el momento de dibujar, sea cual sea su origen. Cuando
+se descubra la función real que configura `DISPCNT`/los `BGxCNT`
+restantes (quizás al investigar el hueco sin catalogar, tarea aparte),
+el renderizador ya va a funcionar sin cambios.
+
+**Alcance de lo implementado** (`src/runtime/bg_render.c`): UNA capa de
+fondo en modo texto por llamada (sin mezclar con otras capas ni con
+sprites, sin prioridad, sin mosaico, sin ventanas, sin blend — eso es
+compositado multi-capa, tarea aparte). Soporta los 4 tamaños reales de
+mapa (incluida la selección real de bloque de pantalla por cuadrante
+para 64x32/32x64/64x64), 4bpp y 8bpp, flip horizontal/vertical, y
+scroll con wraparound real. Los modos afines (1/2) quedan fuera.
+
+**Limitación conocida, documentada a propósito:** el valor de retorno
+`BG_PIXEL_TRANSPARENT` (`0xFFFF`) coincide numéricamente con un color
+real válido (blanco) — no hay ambigüedad mientras se prueba una capa
+aislada (como en estos tests), pero un futuro compositor multi-capa
+necesita un canal de transparencia separado, no reusar este sentinel.

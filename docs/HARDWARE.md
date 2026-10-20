@@ -1991,8 +1991,59 @@ VCount-match, e integración real con el motor de DMA (timing HBlank con
 
 **127/127 tests en total.**
 
-**Siguiente paso:** la renderización real de píxeles (fondos de texto,
-sprites) — empezar por averiguar qué modo de video y qué capas usa de
-verdad el juego (`DISPCNT`), antes de implementar nada. Candidata para
-sesión aparte, no bloquea nada de lo de arriba: decodificar
-`FUN_0801f680` (el handler real de VBlank) y sus 8 dependencias.
+## Renderizador de fondos en modo texto (continuación del sexto subsistema)
+
+Implementado en `src/runtime/bg_render.c`/`bg_render.h`. **Investigar
+dónde el juego configura `DISPCNT` no dio resultado concreto** (ver
+`docs/DECISIONS.md` 2026-10-19 para el detalle completo de los 4
+intentos: triage de literal pool, búsqueda de direcciones calculadas
+por desplazamiento, escaneo de la ROM entera por el valor crudo, y
+lectura parcial de `FUN_0800d3b0` — que SÍ confirma `BG0CNT`/
+`BG0HOFS`/`BG0VOFS`/`BG2PA`/`BG3PA` reales pero no `DISPCNT`).
+Probablemente vive en código todavía sin catalogar.
+
+**Decisión de pivot:** implementar el renderizador como infraestructura
+GENÉRICA fiel a GBATEK ("BG Control"/"BG Text Screen"), probada con
+datos SINTÉTICOS — mismo criterio que `CpuSet`/`CpuFastSet` en BIOS.
+Un renderizador de hardware interpreta los registros tal como estén en
+el momento de dibujar, sin importar qué función los configuró.
+
+**`bg_render_text_layer(bg_index, framebuffer)`** renderiza UNA capa de
+fondo en modo texto (no afín) a un framebuffer de 240x160 en formato
+nativo BGR555 — sin mezclar con otras capas/sprites, sin prioridad,
+mosaico, ventanas ni blend (compositado multi-capa, tarea aparte).
+Soporta:
+- Los 4 tamaños reales de mapa (32x32, 64x32, 32x64, 64x64), incluida
+  la selección real de bloque de pantalla por cuadrante (orden GBATEK:
+  arriba-izq, arriba-der, abajo-izq, abajo-der para 64x64).
+- 4bpp (16 paletas de 16 colores, banco seleccionado por la entrada del
+  mapa) y 8bpp (una sola paleta de 256 colores, sin bancos).
+- Flip horizontal/vertical por tile (bits 10/11 de la entrada del mapa).
+- Scroll (`BGxHOFS`/`BGxVOFS`, 9 bits reales) con wraparound real
+  dentro del tamaño de mapa configurado.
+- Transparencia real (índice de paleta 0, en 4bpp y 8bpp) — devuelve
+  `BG_PIXEL_TRANSPARENT` (`0xFFFF`), que coincide numéricamente con un
+  color real válido (blanco); no es ambiguo probando una capa aislada,
+  pero un futuro compositor multi-capa va a necesitar un canal de
+  transparencia separado, no reusar este sentinel — limitación
+  documentada a propósito.
+
+**Deferido a propósito:** modos afines (1/2), sprites/OBJ, mosaico,
+ventanas, blend, compositado de prioridad entre capas y con sprites —
+cada uno es, por sí solo, un bloque de trabajo comparable al ya hecho.
+
+**Test real** (`tests/runtime/test_bg_render.c`): tile 4bpp simple con
+transparencia real, flip horizontal+vertical, tile 8bpp, scroll con
+wraparound real, y los 4 tamaños de mapa con selección real de bloque
+por cuadrante (incluido el 64x64 completo, los 4 bloques).
+
+**128/128 tests en total.**
+
+**Siguiente paso:** compositado multi-capa (combinar BG0-3 por
+prioridad) y/o sprites (OAM) — ambos bloques grandes por sí solos.
+Candidatas para sesión aparte, no bloquean nada de lo de arriba:
+decodificar `FUN_0801f680` (el handler real de VBlank) y sus 8
+dependencias; investigar el código sin catalogar donde probablemente
+vive la configuración real de `DISPCNT` (el hueco `0x08000400`-
+`0x08000618`, o el SWI huérfano en `0x0804be06`, ambos encontrados
+esta fase).

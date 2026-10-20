@@ -155,17 +155,30 @@ timers → BIOS (SWI) → PPU → input → guardado → audio.
   "Especial" de DMA.
   **127/127 tests en total.**
 
+- **Renderizador de fondos en modo texto implementado**
+  (`src/runtime/bg_render.c`/`bg_render.h`). **Investigar dónde el
+  juego configura `DISPCNT` no dio resultado concreto** (4 intentos
+  distintos, ver `docs/DECISIONS.md`) — probablemente vive en código
+  sin catalogar todavía. Pivot: implementado como infraestructura
+  genérica fiel a GBATEK, probada con datos sintéticos (mismo criterio
+  que `CpuSet`/`CpuFastSet` en BIOS). Renderiza UNA capa de fondo (4bpp/
+  8bpp, los 4 tamaños de mapa con selección real de bloque por
+  cuadrante, flip H/V, scroll con wraparound, transparencia real del
+  índice de paleta 0) sin mezclar con otras capas ni sprites todavía.
+  **128/128 tests en total.**
+
 ### Siguiente paso (al retomar)
 
-1. Renderización real de píxeles (fondos de texto, sprites) — empezar
-   por averiguar qué modo de video y qué capas usa de verdad el juego
-   (`DISPCNT`) antes de implementar nada.
+1. Compositado multi-capa (combinar BG0-3 por prioridad) y/o sprites
+   (OAM) — ambos bloques grandes por sí solos.
 2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM (ver el hallazgo en `docs/DECISIONS.md`) — relevante para cuando
    el runtime real tenga que reproducir el copy-to-IWRAM del arranque.
-3. Candidata para una sesión dedicada aparte (no bloquea nada de lo de
-   arriba): decodificar `FUN_0801f680` (el handler real de VBlank) y sus
-   8 dependencias.
+3. Candidatas para sesión aparte, no bloquean nada de lo de arriba:
+   decodificar `FUN_0801f680` (el handler real de VBlank) y sus 8
+   dependencias; investigar el código sin catalogar donde
+   probablemente vive la configuración real de `DISPCNT` (el hueco
+   `0x08000400`-`0x08000618`, o el SWI huérfano en `0x0804be06`).
 
 ## Fase 3 — Lifter (CERRADA, 2026-10-19)
 
