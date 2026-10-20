@@ -1261,3 +1261,59 @@ varias veces). **Deferido a propósito:** sprites afines (rotación/
 escala, bit8 de `attr0`), mosaico, modo semi-transparente/ventana OBJ,
 y el compositado de prioridad entre sprites y fondos (mismo bloque
 grande que el compositado multi-capa de fondos, ya deferido).
+
+## 2026-10-19 — Compositor multi-capa: reglas de empate verificadas
+## contra documentación real, cierra el bloque de "PPU" de esta fase
+
+**Contexto:** última pieza del sexto subsistema ("PPU"): combinar los
+fondos (`bg_render.c`) y los sprites (`obj_render.c`), ya implementados
+por separado, en un único framebuffer respetando prioridad real de
+hardware.
+
+**Verificado contra documentación real antes de implementar** (mismo
+criterio que sprites, no memoria sin chequear — hubo un resultado de
+búsqueda inicial AMBIGUO que exigía confirmar con una fuente directa):
+- A igual prioridad numérica entre un sprite y un fondo, **el sprite
+  siempre gana** y se dibuja encima — confirmado con una cita textual
+  de GBATEK ("the OBJ becomes higher priority and is displayed on top
+  of that BG layer").
+- Entre fondos con la misma prioridad: **BG0 > BG1 > BG2 > BG3**.
+- Entre sprites con la misma prioridad: gana el de **índice OAM más
+  bajo** (confirmado, no solo asumido por simetría con el orden de
+  fondos).
+- El color de **"backdrop"** (lo que se ve donde ningún fondo ni
+  sprite cubre un píxel) es la entrada 0 de la paleta de fondos
+  (`0x05000000`) — NO negro ni blanco fijo, un color real configurable.
+
+**Algoritmo implementado** (`src/runtime/compositor.c`): de atrás
+(prioridad 3) hacia adelante (prioridad 0); dentro de cada nivel,
+primero los fondos en orden BG3→BG0 (para que BG0 quede encima de los
+otros fondos de la misma prioridad) y DESPUÉS los sprites en orden de
+índice OAM 127→0 (para que el índice más bajo quede encima de otros
+sprites Y de los fondos de esa misma prioridad) — un simple
+"pintor" de atrás hacia adelante con sobreescritura selectiva alcanza
+para cumplir las reglas de empate exactas sin necesitar un árbol de
+prioridades explícito.
+
+**Reuso de código SIN modificar su comportamiento ya probado:**
+`bg_render_text_layer()` escribe TODOS los píxeles (incluido el
+sentinel de transparencia) — el compositor la llama contra un buffer
+TEMPORAL propio y después copia al framebuffer real solo los píxeles
+que no son el sentinel, en vez de cambiar la función en sí (que
+rompería su propio test, que verifica explícitamente ese sentinel).
+`obj_render_sprite()` ya tenía la semántica correcta (salta los
+píxeles transparentes sin tocar el framebuffer), así que se llama
+directo sobre el framebuffer real sin ningún paso intermedio.
+
+**Alcance:** soporta los modos de video 0 (BG0-3 todos de texto) y 1
+(BG0/BG1 de texto, BG2 queda sin dibujar por ser afín). Los modos 2
+(ambos fondos afines) y 3-5 (bitmap) no dibujan ningún fondo todavía
+— en esos modos solo se verían los sprites sobre el backdrop. Se
+descartó ajustar `OBJ_VRAM_BASE` para los modos bitmap (que en
+hardware real pasa a `0x06014000`): como esos modos tampoco tienen
+fondo implementado, es un límite consistente y documentado, no una
+inconsistencia a medio resolver.
+
+**130/130 tests en total. Con esto el bloque de "PPU" de la Fase 4
+tiene sus 4 piezas centrales (timing real, fondos, sprites,
+compositado) funcionando juntas.**

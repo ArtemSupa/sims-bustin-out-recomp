@@ -18,6 +18,13 @@
 #define REG_BG1VOFS UINT32_C(0x04000016)
 #define REG_BG2HOFS UINT32_C(0x04000018)
 #define REG_BG2VOFS UINT32_C(0x0400001A)
+
+/* Mitad BAJA de la Paleta RAM (0x05000000-0x050001FF): 256 colores de
+ * fondo, un banco de 16 por cada una de las 16 "paletas" en 4bpp. La
+ * entrada 0 es especial: no es un color de fondo real, es el color de
+ * "backdrop" que se ve cuando ningún fondo ni sprite cubre un píxel
+ * (GBATEK) -- usado por el compositor (src/runtime/compositor.c). */
+#define BG_PALETTE_BASE UINT32_C(0x05000000)
 #define REG_BG3HOFS UINT32_C(0x0400001C)
 #define REG_BG3VOFS UINT32_C(0x0400001E)
 

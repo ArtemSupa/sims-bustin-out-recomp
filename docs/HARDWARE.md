@@ -2084,10 +2084,51 @@ de 2 sprites sin pisarse.
 
 **129/129 tests en total.**
 
-**Siguiente paso:** compositado multi-capa (combinar BG0-3 y sprites
-por prioridad) — el bloque grande que falta para tener una imagen
-final completa. Candidatas para sesión aparte, no bloquean nada de lo
-de arriba: decodificar `FUN_0801f680` (el handler real de VBlank) y
-sus 8 dependencias; investigar el código sin catalogar donde
-probablemente vive la configuración real de `DISPCNT` (el hueco
-`0x08000400`-`0x08000618`, o el SWI huérfano en `0x0804be06`).
+## Compositor multi-capa (cierra el bloque de "PPU" de esta fase)
+
+Implementado en `src/runtime/compositor.c`/`compositor.h`. Combina los
+fondos (`bg_render.c`) y los sprites (`obj_render.c`) en un único
+framebuffer. **Reglas de empate verificadas contra documentación
+real** (ver `docs/DECISIONS.md` 2026-10-19): a igual prioridad
+numérica, **el sprite gana sobre cualquier fondo** (cita textual de
+GBATEK confirmando esto, tras un primer resultado de búsqueda
+ambiguo); entre fondos, **BG0 > BG1 > BG2 > BG3**; entre sprites, gana
+el **índice OAM más bajo**. El color de **"backdrop"** (donde nada
+cubre un píxel) es la entrada 0 de la paleta de fondos — un color real
+configurable, no un valor fijo.
+
+**Algoritmo:** de atrás (prioridad 3) hacia adelante (prioridad 0);
+dentro de cada nivel, fondos en orden BG3→BG0 y después sprites en
+orden de índice OAM 127→0 — un "pintor" simple de atrás hacia adelante
+alcanza para cumplir las reglas de empate exactas. Reusa
+`bg_render_text_layer()`/`obj_render_sprite()` SIN modificar su
+comportamiento ya probado (los fondos se renderizan a un buffer
+temporal y se copian al framebuffer real solo los píxeles no
+transparentes; los sprites, que ya saltan los píxeles transparentes,
+se llaman directo sobre el framebuffer real).
+
+**Alcance:** modos de video 0 (BG0-3 texto) y 1 (BG0/BG1 texto, BG2
+afín sin dibujar) completos. Modos 2 (ambos fondos afines) y 3-5
+(bitmap) no dibujan fondo todavía — solo sprites sobre el backdrop; no
+se ajustó `OBJ_VRAM_BASE` para los modos bitmap (sería `0x06014000` en
+hardware real) porque esos modos tampoco tienen fondo implementado.
+
+**Test real** (`tests/runtime/test_compositor.c`): backdrop solo,
+prioridad entre 2 fondos con transparencia real dejando ver el de
+atrás, empate BG vs sprite (gana el sprite), prioridad y empate entre
+sprites, y BG afín (modo1) correctamente NO dibujado.
+
+**130/130 tests en total. Con esto el bloque de "PPU" de la Fase 4
+tiene sus 4 piezas centrales (timing real, fondos, sprites,
+compositado) funcionando juntas** — probadas con datos sintéticos
+fieles a GBATEK, sin un llamador real del juego confirmado todavía
+(no se encontró dónde configura `DISPCNT`).
+
+**Siguiente paso:** sprites afines, fondos afines (modos 1/2), modos
+bitmap (3-5), mosaico, ventanas, blend — cualquiera de estos amplía el
+compositor existente sin rehacerlo. Candidatas para sesión aparte, no
+bloquean nada de lo de arriba: decodificar `FUN_0801f680` (el handler
+real de VBlank) y sus 8 dependencias; investigar el código sin
+catalogar donde probablemente vive la configuración real de `DISPCNT`
+(el hueco `0x08000400`-`0x08000618`, o el SWI huérfano en
+`0x0804be06`).

@@ -182,10 +182,25 @@ timers → BIOS (SWI) → PPU → input → guardado → audio.
   modo semi-transparente/ventana, compositado de prioridad.
   **129/129 tests en total.**
 
+- **Compositor multi-capa implementado**
+  (`src/runtime/compositor.c`/`compositor.h`) — **cierra el bloque de
+  "PPU" de esta fase** (timing real + fondos + sprites + compositado,
+  las 4 piezas funcionando juntas). Reglas de empate verificadas
+  contra documentación real (ver `docs/DECISIONS.md`): a igual
+  prioridad, el sprite gana sobre cualquier fondo; entre fondos,
+  BG0>BG1>BG2>BG3; entre sprites, gana el índice OAM más bajo. Color
+  de "backdrop" = entrada 0 de la paleta de fondos. Algoritmo: pintor
+  de atrás (prioridad3) hacia adelante (prioridad0), reusando
+  `bg_render_text_layer()`/`obj_render_sprite()` SIN modificar su
+  comportamiento ya probado. Soporta modos de video 0 y 1 completos;
+  modos 2 (fondos afines) y 3-5 (bitmap) solo dibujan sprites sobre el
+  backdrop todavía. **130/130 tests en total.**
+
 ### Siguiente paso (al retomar)
 
-1. Compositado multi-capa (combinar BG0-3 y sprites por prioridad) —
-   el bloque grande que falta para una imagen final completa.
+1. Ampliar el compositor existente (sin rehacerlo): sprites afines,
+   fondos afines (modos 1/2), modos bitmap (3-5), mosaico, ventanas,
+   blend.
 2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM (ver el hallazgo en `docs/DECISIONS.md`) — relevante para cuando
    el runtime real tenga que reproducir el copy-to-IWRAM del arranque.

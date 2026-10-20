@@ -1,0 +1,98 @@
+#include "compositor.h"
+#include "ppu.h"
+#include "bg_render.h"
+#include "obj_render.h"
+#include "bus.h"
+
+#define DISPCNT_MODE_MASK UINT16_C(0x0007)
+
+static uint32_t bgcnt_addr(int bg_index) {
+    switch (bg_index) {
+        case 0: return REG_BG0CNT;
+        case 1: return REG_BG1CNT;
+        case 2: return REG_BG2CNT;
+        default: return REG_BG3CNT;
+    }
+}
+
+static int bg_enabled(uint16_t dispcnt, int bg_index) {
+    return (dispcnt & (uint16_t)(UINT16_C(0x0100) << bg_index)) != 0;
+}
+
+/* True si `bg_index` es un fondo de TEXTO real en el modo de video
+ * actual -- los afines (modo1 BG2, modo2 BG2/BG3) y los modos bitmap
+ * (3-5, BG2 como framebuffer directo) quedan deferidos (ver
+ * docs/DECISIONS.md), así que NO se dibujan (ni bien ni mal: no se
+ * intenta interpretar sus datos con la lógica de texto). */
+static int bg_is_text_in_mode(uint32_t mode, int bg_index) {
+    if (mode == 0u) {
+        return 1;
+    }
+    if (mode == 1u) {
+        return bg_index < 2;
+    }
+    return 0;
+}
+
+/* Buffer temporal reusado para cada fondo: bg_render_text_layer()
+ * escribe TODOS los píxeles (incluidos los transparentes, con el
+ * sentinel) -- se renderiza acá primero y después se copian al
+ * framebuffer real solo los píxeles que NO son transparentes, para no
+ * pisar lo que ya dibujó una capa de atrás. */
+static uint16_t g_bg_temp[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
+
+static void composite_bg_layer(int bg_index, uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]) {
+    bg_render_text_layer(bg_index, g_bg_temp);
+    for (int y = 0; y < GBA_SCREEN_HEIGHT; y++) {
+        for (int x = 0; x < GBA_SCREEN_WIDTH; x++) {
+            if (g_bg_temp[y][x] != BG_PIXEL_TRANSPARENT) {
+                framebuffer[y][x] = g_bg_temp[y][x];
+            }
+        }
+    }
+}
+
+void compositor_render_frame(uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]) {
+    uint16_t dispcnt = mem_read16(REG_DISPCNT);
+    uint32_t mode = (uint32_t)(dispcnt & DISPCNT_MODE_MASK);
+
+    /* Color de "backdrop" (GBATEK): paleta de fondo, entrada 0 -- se
+     * ve donde ningún fondo ni sprite cubre el píxel. */
+    uint16_t backdrop = mem_read16(BG_PALETTE_BASE);
+    for (int y = 0; y < GBA_SCREEN_HEIGHT; y++) {
+        for (int x = 0; x < GBA_SCREEN_WIDTH; x++) {
+            framebuffer[y][x] = backdrop;
+        }
+    }
+
+    /* De atrás (prioridad 3) hacia adelante (prioridad 0) -- dentro de
+     * cada nivel, primero los fondos (BG3..BG0, para que BG0 gane los
+     * empates) y DESPUÉS los sprites (para que el sprite gane el
+     * empate contra un fondo de la misma prioridad, GBATEK). */
+    for (int priority = 3; priority >= 0; priority--) {
+        for (int bg_index = 3; bg_index >= 0; bg_index--) {
+            if (!bg_enabled(dispcnt, bg_index) || !bg_is_text_in_mode(mode, bg_index)) {
+                continue;
+            }
+            uint16_t cnt = mem_read16(bgcnt_addr(bg_index));
+            if ((cnt & BGCNT_PRIORITY_MASK) != (uint16_t)priority) {
+                continue;
+            }
+            composite_bg_layer(bg_index, framebuffer);
+        }
+
+        if (dispcnt & UINT16_C(0x1000) /* OBJ enable, DISPCNT bit12 */) {
+            /* Orden OAM 127->0: el índice más bajo se dibuja AL FINAL
+             * y gana los empates entre sprites (GBATEK). */
+            for (int obj_index = 127; obj_index >= 0; obj_index--) {
+                uint32_t base = OAM_BASE + (uint32_t)obj_index * OAM_ENTRY_STRIDE;
+                uint16_t attr2 = mem_read16(base + 4u);
+                uint32_t obj_priority = (uint32_t)((attr2 >> ATTR2_PRIORITY_SHIFT) & ATTR2_PRIORITY_MASK);
+                if (obj_priority != (uint32_t)priority) {
+                    continue;
+                }
+                obj_render_sprite(obj_index, framebuffer);
+            }
+        }
+    }
+}

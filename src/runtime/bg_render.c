@@ -1,8 +1,9 @@
 #include "bg_render.h"
 #include "bus.h"
 
-#define VRAM_BASE        UINT32_C(0x06000000)
-#define BG_PALETTE_BASE  UINT32_C(0x05000000)
+#define VRAM_BASE UINT32_C(0x06000000)
+/* BG_PALETTE_BASE ahora vive en bg_render.h (el compositor también la
+ * necesita para el color de "backdrop"). */
 
 static const uint32_t BGCNT_ADDR[4]  = {REG_BG0CNT, REG_BG1CNT, REG_BG2CNT, REG_BG3CNT};
 static const uint32_t BGHOFS_ADDR[4] = {REG_BG0HOFS, REG_BG1HOFS, REG_BG2HOFS, REG_BG3HOFS};
