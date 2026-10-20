@@ -51,6 +51,17 @@ RANGE_OVERRIDES: dict[int, int] = {
     0x030033b8: 0x03003480,
     0x03003430: 0x03003480,
     0x0300344c: 0x03003480,
+    # FUN_03003370 (encontrada en Fase 5, 2026-10-20, via
+    # dispatch_call() real durante el intento de boot): Ghidra, en modo
+    # ARM sin auto-analisis completo, le calcula un cuerpo de 608 bytes
+    # que se come por encima a FUN_030033b8 (ya bien delimitada desde
+    # Fase 3) -- se acota por RANGO a su vecino inmediato real en vez de
+    # confiar en Function.getBody(). Termina con su propio
+    # dispatch_call()+return real antes del limite (no comparte cola
+    # con el cluster Elias-gamma de 030033b8/03003430/0300344c -- el
+    # lifter NO levanto MalformedFunctionBoundaryError, que si hubiera
+    # pasado con un solape real).
+    0x03003370: 0x030033b8,
 }
 
 

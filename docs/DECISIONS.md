@@ -1798,3 +1798,76 @@ se adivinó):
 vez que se resuelve un bloqueo — ya no es una regresión, es el
 bloqueo siguiente real: un salto a `0x08027EE0` sin liftear
 todavía).
+
+## 2026-10-20 — Fase 5: 6 funciones reales más descubiertas y
+## lifteadas (`discover_and_lift.py` nuevo), un segundo cluster de
+## "límites mal puestos" encontrado (igual que Fase 3) y dejado para
+## investigar con cuidado, no apurado
+
+**Patrón mecánico automatizado.** Cada vez que `test_boot` avanza y
+encuentra un `dispatch_call` sin resolver, hace falta: sembrar la
+dirección en el proyecto de Ghidra EXISTENTE (`-process`, NUNCA
+`-overwrite` — ver el incidente de la sesión anterior), consultar su
+tamaño real, agregarla a `symbols/functions.csv`, liftear, y
+regenerar la tabla de dispatch. `tools/lifter/discover_and_lift.py`
+(nuevo) automatiza esto en un solo comando, dejando la verificación
+(reconstruir + correr `test_boot`) como paso manual aparte — nunca se
+asume que "liftea sin error" sea suficiente por sí solo.
+
+**6 funciones reales descubiertas y lifteadas con este flujo:**
+`0x08027ee0` (THUMB, 4 bytes — un thunk trivial "`bx lr`", default de
+alguna tabla de callbacks), `0x08023f34` (THUMB, 202 bytes),
+`0x0800d864`/`0x0800d890` (THUMB, 38/80 bytes, secuenciales),
+`0x0800dfcc` (THUMB, 40 bytes), `0x080240ac` (THUMB, 34 bytes).
+Ninguna introdujo dependencias directas nuevas sin resolver.
+
+**Bug real encontrado por el propio flujo automatizado (no por un test
+fallando): modo equivocado al sembrar `0x03003370`.** El script asumió
+THUMB (el modo dominante en casi todo el código de juego), pero esta
+dirección cae en la zona de IWRAM donde TODOS los vecinos confirmados
+son ARM (`030033b8`, `03003424`, etc.) — Ghidra, en modo THUMB
+equivocado y sin auto-análisis completo, calculó un cuerpo de 608
+bytes que se comía por encima a `FUN_030033b8` (ya bien delimitada
+desde Fase 3). **Encontrado por inspección antes de confiar en el
+resultado** (el tamaño calculado, sumado a la dirección, superaba la
+próxima función ya conocida) — se agregó un chequeo de seguridad
+automático a `discover_and_lift.py` para esto exactamente (compara el
+cuerpo calculado contra la próxima dirección conocida, y se niega a
+agregar la entrada si hay solapamiento). Corregido re-sembrando en
+modo ARM con `tools/analysis/ghidra_scripts/ReseedFunctionAt.java`
+(nuevo — a diferencia de `SeedFunctionAt.java`, SIEMPRE limpia el
+desensamblado existente antes de re-sembrar, necesario porque Ghidra
+no pisa un desensamblado ya existente aunque esté en el modo
+equivocado) y acotando por `--range-end` (igual técnica que los 6
+"límites mal puestos" de Fase 3) a `030033b8`, su vecino real
+inmediato — `FUN_03003370` (ARM, 72 bytes) termina con su propio
+`dispatch_call()`+`return` real antes de ese límite, sin levantar
+`MalformedFunctionBoundaryError` (que sí hubiera indicado un solape
+real de control de flujo, no solo de dirección de memoria).
+
+**Segundo cluster real de "límites mal puestos" encontrado — NO
+resuelto todavía, a propósito.** El siguiente salto sin resolver
+(`0x030034b0`) se intentó sembrar igual que los anteriores, pero
+`lift.py` levantó `MalformedFunctionBoundaryError` real: un `CBRANCH`
+salta hacia ATRÁS a `0x03003498`, antes del inicio declarado. Se
+investigó el desensamblado CRUDO del rango completo (`ExportRawRange.java`
+`03003480`-`03003600`, ya existente en el repo) en vez de adivinar un
+rango más grande a ciegas: **es una rutina real de descompresión
+(LZ77/RLE), con VARIOS puntos de entrada compartiendo el mismo cuerpo
+(`0x03003480`, `0x03003498`, `0x030034b0`, y probablemente más),
+que llama repetidamente a los MISMOS 3 lectores de bitstream
+Elias-gamma ya identificados en Fase 3** (`bl 0x030033b8`/
+`0x03003430`/`0x0300344c` — las funciones "mal delimitadas" originales
+resultan ser, ahora se confirma, las PRIMITIVAS de bits que esta
+rutina más grande usa, no un cluster aislado). Mapear correctamente
+TODOS los puntos de entrada reales y el verdadero final de la rutina
+es un trabajo real de investigación — como el cluster original de
+Fase 3, no algo para resolver a las apuradas con el flujo mecánico
+automatizado. **La entrada incorrecta (sembrada en modo ARM con un
+cuerpo de 492 bytes, antes de descubrir el problema) se sacó de
+`symbols/functions.csv` — no queda nada a medio resolver commiteado.**
+
+**134/135 tests en total** (sin cambios de este episodio — el único
+rojo sigue siendo `test_boot`, ahora deteniéndose en `0x030034B0`,
+documentado como el siguiente paso real de investigación, no un
+bloqueo mecánico más).

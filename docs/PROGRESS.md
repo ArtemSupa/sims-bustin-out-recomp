@@ -97,30 +97,48 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
   verdad — 4 tests regresaron: `bios`/`irq`/`test_func_03001ba0`/
   `test_func_0803a41c`). Corregido verificando que la instrucción
   INMEDIATAMENTE ANTERIOR al `BRANCHIND` haga un `LOAD` real desde
-  `sp`, no solo que la función guarde `lr` en algún punto. **134/135
-  tests en total** (el único rojo es `test_boot`, que ahora avanza
-  más lejos: un salto a `0x08027EE0` sin liftear todavía).
+  `sp`, no solo que la función guarde `lr` en algún punto.
+- **6 funciones reales más descubiertas y lifteadas** con
+  `tools/lifter/discover_and_lift.py` (nuevo — automatiza sembrar+
+  medir+agregar+liftear+regenerar en un comando, verificación manual
+  aparte): `0x08027ee0`, `0x08023f34`, `0x0800d864`/`0x0800d890`,
+  `0x0800dfcc`, `0x080240ac`. De paso encontró (y corrigió) un bug
+  real propio: modo equivocado al sembrar `0x03003370` (ARM, no THUMB
+  como el resto de la zona) — nuevo chequeo de seguridad en el script
+  más `ReseedFunctionAt.java` (nuevo) para corregirlo sin dejar un
+  desensamblado viejo pisado.
+- **Segundo cluster real de "límites mal puestos" encontrado en
+  `0x030034b0` — NO resuelto a propósito, para no apurar la
+  investigación.** Resultó ser una rutina real de descompresión
+  (LZ77/RLE) con varios puntos de entrada compartidos, que llama a los
+  3 lectores de bitstream Elias-gamma ya identificados como "mal
+  delimitados" desde Fase 3 — confirma que esas 3 funciones son las
+  PRIMITIVAS de esta rutina más grande. **134/135 tests en total**
+  (el único rojo es `test_boot`, deteniéndose ahora en `0x030034B0`).
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Agregar `0x08027EE0` a `symbols/functions.csv`** (dirección de
-   ROM esta vez, no IWRAM — más simple), liftearlo con
-   `tools/lifter/lift.py`, y volver a correr
-   `tools/lifter/gen_dispatch_table.py` — Ghidra ya está
-   disponible en este entorno (`C:/ghidra`). Patrón mecánico que puede
-   repetirse varias veces más a medida que aparezcan otras funciones
-   IWRAM sin descubrir.
-2. Resolver el punto pendiente de Fase 3/4 sobre cómo inicializar los
+1. **Mapear el cluster de descompresión en `0x03003480`-`0x03003600`+**
+   (ver "Hecho" arriba y `docs/DECISIONS.md`): identificar TODOS los
+   puntos de entrada reales (al menos `0x03003480`, `0x03003498`,
+   `0x030034b0`) y dónde termina de verdad la rutina, igual de
+   cuidadoso que el cluster original de Fase 3 — con
+   `ExportRawRange.java` (ya usado) y `--range-end` por cada entrada,
+   compartiendo el mismo final real.
+2. Seguir el patrón mecánico (`discover_and_lift.py`) para cualquier
+   otro salto sin resolver que vaya apareciendo en `test_boot` fuera
+   de este cluster.
+3. Resolver el punto pendiente de Fase 3/4 sobre cómo inicializar los
    literal pools de las funciones copiadas a IWRAM en el arranque (ver
    `docs/DECISIONS.md`) — puede que ya no haga falta nada especial,
    dado que el memcpy real + las copias DMA3 reales ya se confirmaron
    funcionando solas durante el intento de boot de arriba.
-3. Una vez resuelto el bloqueo: bootear hasta el primer frame visible
+4. Una vez resuelto el bloqueo: bootear hasta el primer frame visible
    y compararlo contra la traza golden (`tests/golden/boot_120.csv`,
    ya commiteada desde la Fase 2).
-4. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
+5. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
-5. Investigar `FUN_0801f680` (el handler real de VBlank, 342 bytes) y
+6. Investigar `FUN_0801f680` (el handler real de VBlank, 342 bytes) y
    sus 8 dependencias sigue deferido — necesario para que el juego
    avance su simulación real una vez por frame, no solo para que
    `VBlankIntrWait` "funcione" (que ya funciona, probado con un

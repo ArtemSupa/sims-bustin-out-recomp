@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Automatiza el patron mecanico de la Fase 5 ("resolver el proximo
+dispatch_call sin resolver"): dada una direccion real encontrada por
+dispatch_call() en tiempo de ejecucion (una funcion real del juego,
+alcanzable solo por un salto/llamada indirecta, nunca catalogada por el
+analisis estatico de Fase 1), la siembra en el proyecto de Ghidra
+EXISTENTE (nunca --overwrite, ver docs/DECISIONS.md 2026-10-20 para el
+incidente real que eso causo), consulta su tamanio real, la agrega a
+symbols/functions.csv en orden, y la liftea.
+
+A proposito NO corre en loop solo -- cada invocacion resuelve UNA
+direccion por vez, y el llamador (una persona, no este script) decide
+si seguir, mirando que la funcion lifteada tenga sentido antes de
+continuar. Asume modo THUMB (el modo real de prácticamente todo el
+código de juego confirmado hasta ahora en symbols/functions.csv,
+ver docs/HARDWARE.md "Compilador original") -- si una direccion
+resulta ser ARM, pasar --arm.
+
+Uso:
+    python tools/lifter/discover_and_lift.py 0x0800dfcc
+    python tools/lifter/discover_and_lift.py 0x0800dfcc --arm
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+FUNCTIONS_CSV = ROOT / "symbols" / "functions.csv"
+SCRIPT_DIR = ROOT / "tools" / "analysis" / "ghidra_scripts"
+PROJECT_DIR = ROOT / "build" / "ghidra"
+PROJECT_NAME = "sims_bustin_out"
+
+
+def default_ghidra_dir() -> Path:
+    import os
+    env = os.environ.get("GHIDRA_INSTALL_DIR")
+    if env:
+        return Path(env)
+    if sys.platform.startswith("win"):
+        return Path("C:/ghidra")
+    return Path("/opt/ghidra")
+
+
+def run_headless(args: list[str], ghidra_dir: Path) -> str:
+    analyzer = ghidra_dir / "support" / ("analyzeHeadless.bat" if sys.platform.startswith("win") else "analyzeHeadless")
+    cmd = [str(analyzer), str(PROJECT_DIR), PROJECT_NAME, "-process", "baserom.gba", "-noanalysis"] + args + ["-scriptPath", str(SCRIPT_DIR)]
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(ROOT))
+    if result.returncode != 0:
+        print(result.stdout, file=sys.stderr)
+        print(result.stderr, file=sys.stderr)
+        raise RuntimeError("Ghidra headless fallo")
+    return result.stdout
+
+
+def load_rows() -> list[tuple[int, str, int, str]]:
+    with open(FUNCTIONS_CSV, newline="") as f:
+        return [(int(r["address"], 16), r["mode"], int(r["size_bytes"]), r["name"]) for r in csv.DictReader(f)]
+
+
+def write_rows(rows: list[tuple[int, str, int, str]]) -> None:
+    rows.sort()
+    with open(FUNCTIONS_CSV, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["address", "mode", "size_bytes", "name"])
+        for addr, mode, size, name in rows:
+            w.writerow([f"{addr:08x}", mode, size, name])
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("address", help="Direccion hex (con o sin 0x) reportada por dispatch_call")
+    ap.add_argument("--arm", action="store_true", help="Modo ARM en vez de THUMB (default)")
+    ap.add_argument("--ghidra-dir", default=None)
+    args = ap.parse_args()
+
+    addr = int(args.address, 16)
+    thumb = 0 if args.arm else 1
+    ghidra_dir = Path(args.ghidra_dir) if args.ghidra_dir else default_ghidra_dir()
+
+    rows = load_rows()
+    if any(a == addr for a, _, _, _ in rows):
+        print(f"0x{addr:08x} ya esta en symbols/functions.csv -- nada que hacer", file=sys.stderr)
+        return 1
+
+    name = f"FUN_{addr:08x}"
+    scratch_csv = ROOT / "build" / "discover_scratch.csv"
+    print(f"Sembrando 0x{addr:08x} (modo {'ARM' if args.arm else 'THUMB'})...")
+    out = run_headless([
+        "-postScript", "SeedFunctionAt.java", f"{addr:08x}", str(thumb), name,
+        "-postScript", "ExportFunctionsCsv.java", str(scratch_csv),
+    ], ghidra_dir)
+    print(out.splitlines()[-1] if out.strip() else "(sin salida)")
+
+    size = None
+    with open(scratch_csv, newline="") as f:
+        for row in csv.DictReader(f):
+            if int(row["address"], 16) == addr:
+                size = int(row["size_bytes"])
+                break
+    scratch_csv.unlink(missing_ok=True)
+
+    if size is None:
+        print(f"ERROR: Ghidra no reporto un tamanio real para 0x{addr:08x} -- revisar a mano", file=sys.stderr)
+        return 1
+
+    # Chequeo real de seguridad (encontrado en Fase 5, 2026-10-20): si
+    # el modo quedo mal (ej. se asumio THUMB por convencion de la zona
+    # pero la direccion real es ARM, o viceversa), Function.getBody()
+    # de Ghidra sin auto-analisis completo puede calcular un cuerpo que
+    # se come por encima la PROXIMA funcion ya conocida -- no es un
+    # error que lift.py detecte solo (no hay MalformedFunctionBoundaryError
+    # para esto, esa es para CBRANCH fuera de limites, un caso distinto).
+    next_known = min((a for a, _, _, _ in rows if a > addr), default=None)
+    if next_known is not None and addr + size > next_known:
+        print(
+            f"ADVERTENCIA: el cuerpo calculado (0x{addr:08x}+{size}=0x{addr+size:08x}) "
+            f"se pasa de la proxima funcion conocida (0x{next_known:08x}) -- probablemente "
+            f"el modo esta mal, o hace falta --range-end como las 6 funciones de cola "
+            f"compartida de Fase 3 (ver docs/DECISIONS.md). NO se agrega a mano.",
+            file=sys.stderr,
+        )
+        return 1
+
+    rows.append((addr, "ARM" if args.arm else "THUMB", size, name))
+    write_rows(rows)
+    print(f"symbols/functions.csv: agregada 0x{addr:08x} ({'ARM' if args.arm else 'THUMB'}, {size} bytes, {name})")
+
+    lift_result = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "lifter" / "lift.py"), "--function", f"{addr:08x}"],
+        cwd=str(ROOT), capture_output=True, text=True,
+    )
+    print(lift_result.stdout.strip())
+    if lift_result.returncode != 0:
+        print(lift_result.stderr, file=sys.stderr)
+        return 1
+
+    gen_result = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "lifter" / "gen_dispatch_table.py")],
+        cwd=str(ROOT), capture_output=True, text=True,
+    )
+    print(gen_result.stdout.strip())
+
+    gen_file = ROOT / "generated" / f"func_{addr:08x}.c"
+    deps = set()
+    if gen_file.exists():
+        import re
+        text = gen_file.read_text(encoding="utf-8")
+        for m in re.finditer(r"func_([0-9a-f]{8})\(cpu\)", text):
+            deps.add(m.group(1))
+    known = {f"{a:08x}" for a, _, _, _ in rows}
+    missing_deps = sorted(d for d in deps if d not in known)
+    if missing_deps:
+        print("Dependencias directas TODAVIA sin liftear (van a necesitar su propio paso):")
+        for d in missing_deps:
+            print(f"  0x{d}")
+    else:
+        print("Todas las dependencias directas ya estaban conocidas.")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -2465,10 +2465,30 @@ instrucción INMEDIATAMENTE ANTERIOR al `BRANCHIND` haga un `LOAD` real
 desde `sp` (el `pop` real), no solo que la función guarde `lr` en
 algún punto.
 
-**Avanzando: `test_boot` llega ahora a un bloqueo nuevo** —
-`dispatch_call` no resuelve `0x08027EE0` (dirección de ROM, no IWRAM
-esta vez). Mismo patrón mecánico que `0x03000bf0`: agregar a
-`symbols/functions.csv`, liftear, regenerar la tabla de dispatch. El
-resto de Fase 5 (bootear hasta el primer frame real y comparar contra
-`tests/golden/boot_120.csv`) sigue bloqueado hasta terminar de resolver
-esta cadena de funciones sin descubrir, pero el patrón ya es conocido.
+**El patrón se repitió mecánicamente 6 veces más** (nuevo
+`tools/lifter/discover_and_lift.py` automatiza sembrar+medir+agregar+
+liftear+regenerar en un solo comando, dejando la verificación con
+`test_boot` como paso manual aparte): `0x08027ee0` (thunk trivial "`bx
+lr`"), `0x08023f34`, `0x0800d864`/`0x0800d890` (secuenciales),
+`0x0800dfcc`, `0x080240ac` — las 6 THUMB, ninguna con dependencias
+nuevas. De paso, el propio flujo encontró un bug real (modo equivocado
+al sembrar `0x03003370`, corregido con el nuevo
+`ReseedFunctionAt.java` + acotado por rango a su vecino ARM real —
+detalle completo en `docs/DECISIONS.md`).
+
+**Segundo cluster real de "límites mal puestos" encontrado en
+`0x030034b0`** (ver `docs/DECISIONS.md` para el diagnóstico completo
+con `ExportRawRange.java`) — **NO resuelto todavía, a propósito, para
+no apurar la investigación.** Resultó ser una rutina real de
+descompresión (LZ77/RLE) con varios puntos de entrada compartidos
+(`0x03003480`, `0x03003498`, `0x030034b0`, posiblemente más) que llama
+repetidamente a los 3 lectores de bitstream Elias-gamma ya
+identificados como "mal delimitados" en Fase 3 — confirma que esas 3
+funciones son las PRIMITIVAS de bits de ESTA rutina más grande, no un
+cluster aislado sin relación. Mapear todos los puntos de entrada
+reales y el final verdadero de la rutina es la tarea pendiente más
+inmediata de Fase 5.
+
+**134/135 tests en total.** El resto de Fase 5 (bootear hasta el
+primer frame real y comparar contra `tests/golden/boot_120.csv`) sigue
+bloqueado hasta resolver este cluster de descompresión.
