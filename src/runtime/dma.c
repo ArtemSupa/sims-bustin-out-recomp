@@ -1,6 +1,8 @@
 #include "dma.h"
 #include "bus.h"
 #include "irq.h"
+#include "save.h"
+#include "audio.h"
 
 typedef struct {
     uint32_t sad, dad, cnt_l, cnt_h;
@@ -37,6 +39,55 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h) {
         count = ch->max_count;
     }
 
+    /* El protocolo real de EEPROM (ver docs/DECISIONS.md 2026-10-19)
+     * transmite 1 bit por cada unidad de 16 bits transferida, siempre
+     * hacia/desde el puerto fijo -- es una transferencia REAL de DMA,
+     * pero su semántica (armar un pedido completo, o servir una
+     * respuesta completa) solo tiene sentido a nivel de "toda la
+     * transferencia de una", no byte a byte -- de ahí que se maneje
+     * aparte del bucle genérico de abajo. */
+    if (save_is_eeprom_port(dst)) {
+        save_eeprom_dma_write(src, count);
+        goto after_transfer;
+    }
+    if (save_is_eeprom_port(src)) {
+        save_eeprom_dma_read(dst, count);
+        goto after_transfer;
+    }
+
+    /* FIFO_A/FIFO_B (DMA Sound, ver audio.c): el puerto es un registro
+     * FIJO de 4 bytes que se va "agregando" al FIFO circular real, no
+     * sobreescribiendo -- el bucle genérico de abajo (que siempre
+     * escribe al MISMO destino fijo, pisando en vez de encolar) daría
+     * mal este caso, igual que pasaba con el puerto de EEPROM. */
+    if (dst == REG_FIFO_A || dst == REG_FIFO_B) {
+        int channel = (dst == REG_FIFO_A) ? 0 : 1;
+        uint32_t timing = (cnt_h >> DMA_CNTH_TIMING_SHIFT) & 0x3u;
+        if (timing == 3u) {
+            /* Recarga real disparada por "FIFO medio vacio" (timing
+             * "Especial", ver dma_trigger_channel_if_matching() en
+             * audio.c): GBATEK dice que esta SIEMPRE mueve exactamente
+             * AUDIO_FIFO_REFILL_WORDS (4) words, pase lo que pase en
+             * CNT_L -- y la fuente SI tiene que persistir de un pedido
+             * al siguiente (si no, nunca se terminaria de reproducir un
+             * buffer de sonido mas largo que 16 bytes): por eso se
+             * escribe de vuelta en SAD aca mismo en vez de dejar que la
+             * proxima llamada relea el mismo valor viejo del registro. */
+            audio_fifo_dma_append(channel, src, AUDIO_FIFO_REFILL_WORDS);
+            int32_t src_ctrl2bit = (int32_t)((cnt_h >> DMA_CNTH_SRC_CTRL_SHIFT) & 0x3u);
+            int32_t src_step = addr_step(src_ctrl2bit, 4);
+            mem_write32(ch->sad, (uint32_t)((int64_t)src + (int64_t)src_step * (int64_t)AUDIO_FIFO_REFILL_WORDS));
+        } else {
+            /* Fuera del modo "Especial" (ej. un llenado inicial completo
+             * por DMA inmediata antes de arrancar el streaming real): se
+             * comporta como una transferencia comun hacia el FIFO, de a
+             * `count` words reales -- la persistencia de SAD de arriba
+             * no aplica (es un pedido de una sola vez, no streaming). */
+            audio_fifo_dma_append(channel, src, count);
+        }
+        goto after_transfer;
+    }
+
     int32_t size = (cnt_h & DMA_CNTH_32BIT) ? 4 : 2;
     int32_t src_step = addr_step((cnt_h >> DMA_CNTH_SRC_CTRL_SHIFT) & 0x3u, size);
     int32_t dst_step = addr_step((cnt_h >> DMA_CNTH_DST_CTRL_SHIFT) & 0x3u, size);
@@ -51,6 +102,7 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h) {
         dst = (uint32_t)((int64_t)dst + dst_step);
     }
 
+after_transfer:
     if (!(cnt_h & DMA_CNTH_REPEAT)) {
         /* Auto-clear real del bit de enable al terminar una transferencia
          * sin repeat (GBATEK). Se escribe directo el byte alto de CNT_H
@@ -106,4 +158,17 @@ void dma_trigger_timing(uint32_t timing) {
         }
         run_transfer(ch, cnt_h);
     }
+}
+
+void dma_trigger_channel_if_matching(int channel_index, uint32_t timing) {
+    const DmaChannel *ch = &CHANNELS[channel_index];
+    uint16_t cnt_h = mem_read16(ch->cnt_h);
+    if (!(cnt_h & DMA_CNTH_ENABLE)) {
+        return;
+    }
+    uint32_t ch_timing = (cnt_h >> DMA_CNTH_TIMING_SHIFT) & 0x3u;
+    if (ch_timing != timing) {
+        return;
+    }
+    run_transfer(ch, cnt_h);
 }

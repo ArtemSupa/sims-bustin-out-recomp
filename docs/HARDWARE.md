@@ -2132,3 +2132,150 @@ real de VBlank) y sus 8 dependencias; investigar el código sin
 catalogar donde probablemente vive la configuración real de `DISPCNT`
 (el hueco `0x08000400`-`0x08000618`, o el SWI huérfano en
 `0x0804be06`).
+
+## Input (séptimo subsistema)
+
+Implementado en `src/runtime/input.c`/`input.h`. Dos registros reales
+(GBATEK "Keypad Input"):
+
+- **`KEYINPUT`** (`0x04000130`, solo lectura): bit en **0 = tecla
+  presionada** (al revés de lo intuitivo) — `input_set_keys()` recibe
+  una máscara "humana" (bit en 1 = presionada) y la invierte antes de
+  escribirla al registro, para que el resto del runtime (y cualquier
+  función lifteada que lea `KEYINPUT` directo) vea el valor real de
+  hardware.
+- **`KEYCNT`** (`0x04000132`): selecciona qué teclas importan (bits
+  0-9, mismo layout que `KEYINPUT`) y el modo de la condición de IRQ
+  (bit14: 0=OR, cualquiera de las seleccionadas; 1=AND, todas a la
+  vez) más el enable de IRQ (bit15). `input_check_irq()` implementa
+  ambas condiciones reales y levanta `IRQ_KEYPAD` cuando corresponde.
+
+**Deferido a propósito:** nada llama a `input_set_keys()`/
+`input_check_irq()` todavía de forma automática — eso es el loop real
+de lectura de input del usuario (SDL), trabajo de Fase 5.
+
+**Test real** (`tests/runtime/test_input.c`): inversión de
+`KEYINPUT`, las dos condiciones de `KEYCNT` (OR/AND), y el caso de IRQ
+deshabilitado (no hace nada). **131/131 tests en total.**
+
+## Controlador de EEPROM (octavo subsistema — "guardado")
+
+Implementado en `src/runtime/save.c`/`save.h`. Protocolo serie real
+(GBATEK "GBA Cart Backup EEPROM"), verificado contra documentación
+real antes de implementar — ver `docs/DECISIONS.md` (2026-10-19) para
+el detalle completo del formato bit a bit.
+
+**Puerto fijo:** `0x0DFFFF00`-`0x0DFFFFFF` (dentro de la ventana de
+wait-state 2 de la ROM, que `bus.c` ya mapeaba como espejo de solo
+lectura — el chequeo de EEPROM va ANTES del chequeo de ese rango en
+`resolve()`). La comunicación real es serie, 1 bit por cada unidad de
+16 bits transferida por DMA — nunca memoria plana.
+
+**Formato real de los pedidos** (confirmado contra GBATEK):
+- Lectura: header `"11"` + N bits de dirección + bit de parada `"0"`
+  (total 9 bits si N=6, 17 bits si N=14). La respuesta son 68 bits: 4
+  de relleno + 64 de datos.
+- Escritura: header `"10"` + N bits de dirección + 64 bits de datos +
+  bit de parada `"0"` (total 73 bits si N=6, 81 bits si N=14).
+
+**No se pudo confirmar si el chip real de este juego es de 512 bytes**
+(direcciones de 6 bits) **o 8 KB** (14 bits) — ni por búsqueda directa
+ni por el único repo de referencia encontrado (`DaBrown95/tsbodp`, un
+intento de decomp asistido por IA que se auto-describe como
+experimental/no confiable, así que NO se usó como fuente). **Decisión
+de diseño:** el controlador es agnóstico al tamaño del chip — infiere
+el ancho real de dirección (6 o 14 bits) de la cantidad real de bits
+del pedido (9/17 lectura, 73/81 escritura) en vez de asumir uno de los
+dos de antemano, igual que tendría que hacer hardware real/un driver
+real frente a cualquiera de los dos chips.
+
+**Test real de punta a punta** (`tests/runtime/test_save.c`, NO llama
+`save_*` directo): arma el bitstream en RAM y lo manda por un canal de
+DMA real apuntando al puerto fijo, dejando que `dma.c` lo detecte e
+intercepte. Cubre: sondeo directo (listo=1), escritura+lectura
+round-trip con direccionamiento de 6 y de 14 bits (sin pisarse entre
+sí), y un pedido malformado (longitud que no coincide con ningún
+tamaño de chip conocido) ignorado sin crashear. **132/132 tests en
+total.**
+
+## Motor de audio — DMA Sound (noveno y último subsistema)
+
+Implementado en `src/runtime/audio.c`/`audio.h`. **Acotado a propósito
+a los canales A y B de DMA Sound (Direct Sound)** — el pipeline real
+de este juego, confirmado en Fase 1 (ver "Pipeline completo de audio
+identificado" arriba: VBlank → secuenciador → mixer → Timer1 → DMA1/
+DMA2 → FIFO_A/FIFO_B). Los 4 canales PSG clásicos (cuadrada×2, onda
+programable, ruido) no tienen evidencia de uso en este juego —
+quedan deferidos (ver `docs/DECISIONS.md`).
+
+**Registros reales** (GBATEK "GBA Sound Channel A and B - DMA Sound"):
+`SOUNDCNT_H` (`0x04000082`: volumen y selección de Timer por canal,
+bits de reset de FIFO), `SOUNDCNT_X` (`0x04000084`: enable maestro,
+bit7), `SOUNDBIAS` (`0x04000088`: centro de la mezcla final, reset real
+= `0x200`), `FIFO_A`/`FIFO_B` (`0x040000A0`/`0x040000A4`: puertos fijos
+de 4 bytes).
+
+**FIFO circular real de 32 bytes por canal** (8 words de 32 bits,
+GBATEK), consumido un byte (una "muestra actual" `int8_t`, con signo)
+por desborde del Timer que `SOUNDCNT_H` tenga configurado para ese
+canal (0 o 1 — nunca TM2/TM3). `timer.c` llama
+`audio_on_timer_overflow()` en el desborde real de cualquiera de los 4
+timers, pero el motor de audio solo actúa si `timer_index` es 0 o 1.
+La mezcla final (`audio_mix_output()`) suma `SOUNDBIAS` + muestra de A
+(×2 si el bit de volumen 100% está prendido, ×1 si no) + muestra de B
+(mismo esquema), clampeado a 10 bits sin signo (0-0x3FF) — devuelve 0
+directo si el maestro (`SOUNDCNT_X` bit7) está apagado. Mezcla mono
+únicamente (ignora los bits reales de habilitar izquierda/derecha por
+canal).
+
+**Intercepción en `dma.c`**, mismo patrón que el puerto de EEPROM:
+escribir al puerto fijo `FIFO_A`/`FIFO_B` nunca pasa por el bucle
+genérico de copia (que pisaría el mismo destino en vez de encolar).
+
+**Bug real de diseño encontrado y corregido ANTES de escribir el
+test** (no por un test fallando, por leer GBATEK con cuidado antes de
+codear): la sección "Sound DMA Transfers using Timer/FIFO" de GBATEK
+dice que el pedido real de recarga (disparado cuando el FIFO queda a
+la mitad o menos — `AUDIO_FIFO_REFILL_THRESHOLD`=16 bytes, exactamente
+la mitad de los 32 de capacidad) **siempre mueve exactamente 4 words
+(16 bytes), ignorando por completo el campo de cantidad (`CNT_L`) del
+canal** — y que la **dirección fuente (`SAD`) tiene que persistir**
+de un pedido de recarga al siguiente (si no, un buffer de sonido más
+largo que 16 bytes nunca terminaría de reproducirse completo: cada
+recarga releería siempre desde el principio). El motor genérico de
+`dma.c` no persistía `SAD`/`DAD` entre disparos repetidos de ningún
+canal (no hacía falta hasta ahora: los usos previos de modo repeat en
+los tests de PPU usan `count=1` y el propio llamador reescribe la RAM
+en el mismo lugar antes de cada disparo, nunca necesitaron que el
+motor recordara nada). **Corregido, pero acotado exactamente al camino
+real que lo necesita:** dentro de la intercepción de `FIFO_A`/`FIFO_B`
+en `run_transfer()`, si el canal está en timing "Especial" (3, el
+único usado por el disparo real de recarga vía
+`dma_trigger_channel_if_matching()`), se ignora `CNT_L`, se mueven
+exactamente `AUDIO_FIFO_REFILL_WORDS` (4) words, y se escribe de
+vuelta en `SAD` la dirección avanzada. Fuera de timing "Especial" (ej.
+un llenado inicial completo por DMA inmediata antes de arrancar el
+streaming real, un patrón real de driver) se sigue respetando `CNT_L`
+como cualquier transferencia normal — no se generalizó la persistencia
+de `SAD`/`DAD` a TODO el motor de DMA porque no hay evidencia de que
+algún otro uso real (HBlank/VBlank repeat) la necesite todavía.
+
+**Test real de punta a punta** (`tests/runtime/test_audio.c`, nunca
+llama `audio_fifo_dma_append()` directo): llena el FIFO A por DMA real
+inmediato (DMA1) y lo consume byte a byte por desborde de Timer0,
+verificando la mezcla final en cada paso; canal B independiente con
+Timer1; el bit de reset de `SOUNDCNT_H` vacía un solo canal sin tocar
+el otro; y el disparo real de recarga por Timer/FIFO con DMA1 armado
+en timing "Especial" — confirma que la primera recarga trae un bloque
+de 16 bytes distinto al que trae la segunda (prueba directa de que
+`SAD` avanzó y no releyó el mismo bloque). **133/133 tests en total —
+con esto los 9 subsistemas de la Fase 4 (Runtime) están implementados
+y probados, ver `docs/PROGRESS.md`.**
+
+**Deferido a propósito:** los 4 canales PSG clásicos; salida estéreo
+real (bits de habilitar izquierda/derecha); verificación de la fórmula
+exacta de mezcla contra audio real capturado (se implementó fiel a la
+fórmula documentada en GBATEK, sin una referencia de audio real para
+comparar todavía); qué hace hardware real si se escribe al FIFO
+mientras ya está lleno (GBATEK no lo documenta — se eligió descartar
+el exceso sin crashear).

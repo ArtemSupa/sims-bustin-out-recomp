@@ -60,10 +60,21 @@ void dma_notify_cnt_write(uint32_t written_addr);
  * línea, las 228 líneas). Dispara la transferencia de cualquier canal
  * habilitado cuyos bits de timing de CNT_H coincidan -- reusa el mismo
  * motor que una transferencia inmediata (auto-clear si no hay repeat,
- * IRQ si corresponde). `timing`=3 ("Especial": FIFO de audio en DMA1/2,
- * video capture en DMA3) no tiene disparador todavía, ver
- * docs/DECISIONS.md.
+ * IRQ si corresponde).
  */
 void dma_trigger_timing(uint32_t timing);
+
+/* Como dma_trigger_timing(), pero para UN SOLO canal (`channel_index`
+ * 0-3) -- lo usa src/runtime/audio.c para el pedido real de recarga
+ * del FIFO de DMA Sound ("Especial", timing=3): el canal A siempre
+ * recarga por DMA1 (`channel_index`=1), el B por DMA2 (=2), y el
+ * disparo real es específico de CADA FIFO cuando ESE se queda a la
+ * mitad -- no tiene sentido disparar los dos a la vez como haría
+ * dma_trigger_timing(3) si por casualidad ambos canales estuvieran
+ * armados en modo Especial. El video capture de DMA3 ("Especial"
+ * también, otro significado) sigue sin disparador, ver
+ * docs/DECISIONS.md.
+ */
+void dma_trigger_channel_if_matching(int channel_index, uint32_t timing);
 
 #endif /* RECOMP_DMA_H */

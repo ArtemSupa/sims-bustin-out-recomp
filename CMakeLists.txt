@@ -13,12 +13,15 @@ add_executable(sims_recomp
     src/main.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
+    src/runtime/audio.c
     src/runtime/ppu.c
     src/runtime/bg_render.c
     src/runtime/obj_render.c
     src/runtime/compositor.c
+    src/runtime/input.c
 )
 # src/runtime/irq_service.c todavia no se linkea aca: irq_service() llama
 # a func_03001ba0 (una funcion lifteada de generated/, que no se
@@ -58,8 +61,10 @@ add_executable(test_bios
     src/runtime/bios.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
+    src/runtime/audio.c
 )
 target_include_directories(test_bios PRIVATE src/runtime)
 target_compile_definitions(test_bios PRIVATE
@@ -75,8 +80,10 @@ add_executable(test_bus
     tests/runtime/test_bus.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
+    src/runtime/audio.c
 )
 target_include_directories(test_bus PRIVATE src/runtime)
 target_compile_definitions(test_bus PRIVATE
@@ -114,9 +121,11 @@ if(IRQ_TEST_ALL_EXIST)
         tests/runtime/test_irq.c
         src/runtime/bus.c
         src/runtime/dma.c
+        src/runtime/save.c
         src/runtime/irq.c
         src/runtime/irq_service.c
         src/runtime/timer.c
+        src/runtime/audio.c
         src/runtime/dispatch.c
         ${IRQ_TEST_SOURCES}
     )
@@ -140,8 +149,10 @@ if(EXISTS "${DMA_TEST_FUNC_FILE}")
         tests/runtime/test_dma.c
         src/runtime/bus.c
         src/runtime/dma.c
+        src/runtime/save.c
         src/runtime/irq.c
         src/runtime/timer.c
+        src/runtime/audio.c
         "${DMA_TEST_FUNC_FILE}"
     )
     target_include_directories(test_dma PRIVATE src/runtime)
@@ -168,8 +179,10 @@ if(EXISTS "${TIMER_TEST_FUNC_FILE}")
         tests/runtime/test_timer.c
         src/runtime/bus.c
         src/runtime/dma.c
+        src/runtime/save.c
         src/runtime/irq.c
         src/runtime/timer.c
+        src/runtime/audio.c
         "${TIMER_TEST_FUNC_FILE}"
     )
     target_include_directories(test_timer PRIVATE src/runtime)
@@ -191,8 +204,10 @@ add_executable(test_ppu
     tests/runtime/test_ppu.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
+    src/runtime/audio.c
     src/runtime/ppu.c
 )
 target_include_directories(test_ppu PRIVATE src/runtime)
@@ -209,8 +224,10 @@ add_executable(test_bg_render
     tests/runtime/test_bg_render.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
+    src/runtime/audio.c
     src/runtime/bg_render.c
 )
 target_include_directories(test_bg_render PRIVATE src/runtime)
@@ -227,8 +244,10 @@ add_executable(test_obj_render
     tests/runtime/test_obj_render.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
+    src/runtime/audio.c
     src/runtime/obj_render.c
 )
 target_include_directories(test_obj_render PRIVATE src/runtime)
@@ -245,8 +264,10 @@ add_executable(test_compositor
     tests/runtime/test_compositor.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
+    src/runtime/audio.c
     src/runtime/bg_render.c
     src/runtime/obj_render.c
     src/runtime/compositor.c
@@ -260,6 +281,64 @@ else()
     target_compile_options(test_compositor PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME compositor COMMAND test_compositor)
+
+add_executable(test_input
+    tests/runtime/test_input.c
+    src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/save.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+    src/runtime/audio.c
+    src/runtime/input.c
+)
+target_include_directories(test_input PRIVATE src/runtime)
+target_compile_definitions(test_input PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_input PRIVATE /W4)
+else()
+    target_compile_options(test_input PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME input COMMAND test_input)
+
+add_executable(test_save
+    tests/runtime/test_save.c
+    src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/save.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+    src/runtime/audio.c
+)
+target_include_directories(test_save PRIVATE src/runtime)
+target_compile_definitions(test_save PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_save PRIVATE /W4)
+else()
+    target_compile_options(test_save PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME save COMMAND test_save)
+
+add_executable(test_audio
+    tests/runtime/test_audio.c
+    src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/save.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+    src/runtime/audio.c
+)
+target_include_directories(test_audio PRIVATE src/runtime)
+target_compile_definitions(test_audio PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_audio PRIVATE /W4)
+else()
+    target_compile_options(test_audio PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME audio COMMAND test_audio)
 
 # Tests de funciones lifteadas: generated/ nunca se commitea (contiene
 # codigo derivado de la ROM, ver CLAUDE.md principio 5), asi que cada uno

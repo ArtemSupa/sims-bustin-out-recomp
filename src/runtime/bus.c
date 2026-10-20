@@ -46,6 +46,8 @@
 #include "bus.h"
 #include "dma.h"
 #include "timer.h"
+#include "save.h"
+#include "audio.h"
 
 #define BIOS_BASE   UINT32_C(0x00000000)
 #define BIOS_SIZE   UINT32_C(0x00004000)
@@ -178,6 +180,15 @@ static uint8_t *resolve(uint32_t addr, int *read_only) {
     if (addr >= OAM_BASE && addr < OAM_END) {
         return &g_oam[(addr - OAM_BASE) % OAM_SIZE];
     }
+    if (save_is_eeprom_port(addr)) {
+        /* El puerto real de EEPROM cae DENTRO de la ventana de ROM
+         * wait-state 2 -- hay que interceptarlo antes del espejo de
+         * ROM genérico (si no, un acceso directo leería basura de la
+         * ROM real en vez de ir al controlador de EEPROM). El acceso
+         * real (protocolo DMA + sondeo directo) lo maneja
+         * mem_read16()/dma.c, no esta tabla de punteros planos. */
+        return NULL;
+    }
     if ((addr >= ROM_WS0_BASE && addr < ROM_WS0_BASE + ROM_WINDOW_SIZE) ||
         (addr >= ROM_WS1_BASE && addr < ROM_WS1_BASE + ROM_WINDOW_SIZE) ||
         (addr >= ROM_WS2_BASE && addr < ROM_WS2_BASE + ROM_WINDOW_SIZE)) {
@@ -217,6 +228,11 @@ uint8_t mem_read8(uint32_t addr) {
 
 uint16_t mem_read16(uint32_t addr) {
     addr &= ~UINT32_C(1);
+    if (save_is_eeprom_port(addr)) {
+        /* Sondeo directo real de "escritura lista" (GBATEK) -- la
+         * ÚNICA forma real de leer este puerto sin pasar por DMA. */
+        return save_read_port_direct();
+    }
     uint16_t lo = read_byte(addr);
     uint16_t hi = read_byte(addr + 1);
     return (uint16_t)(lo | (hi << 8));
@@ -284,6 +300,9 @@ static void write16_plain_or_special(uint32_t addr, uint16_t value) {
     write_byte(addr + 1, (uint8_t)(value >> 8));
     if (timer_is_cnt_h(addr)) {
         timer_notify_cnt_h_write(addr);
+    }
+    if (addr == REG_SOUNDCNT_H) {
+        audio_notify_soundcnt_h_write();
     }
 }
 

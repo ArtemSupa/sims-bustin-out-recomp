@@ -2,10 +2,35 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
-## Fase actual: Fase 4 — Runtime (arrancando, 2026-10-19)
+## Fase actual: Fase 5 — Primer frame y jugabilidad (sin empezar, 2026-10-20)
 
-Orden sugerido por el CLAUDE.md: bus de memoria → IRQ y VBlank → DMA →
-timers → BIOS (SWI) → PPU → input → guardado → audio.
+Todavía no arrancó — queda documentado acá para que la próxima sesión
+sepa por dónde seguir, pero no se tocó nada de esto sin que el usuario
+lo pida explícitamente (ver "Cómo trabajar" en `CLAUDE.md`).
+
+### Próximos pasos (CLAUDE.md)
+
+1. Bootear hasta el primer frame visible y compararlo contra la traza
+   golden (`tests/golden/boot_120.csv`, ya commiteada desde la Fase 2).
+2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
+   corrigiendo la primera divergencia cada vez.
+3. Esto va a requerir, como mínimo: un main loop real que cuente ciclos
+   de CPU (hoy `timer_step()`/`dma_trigger_timing()` existen pero nada
+   los llama todavía), el dispatcher real de saltos indirectos
+   ejecutando las ~390 funciones lifteadas de punta a punta, y resolver
+   el punto pendiente de "Fase 4" sobre cómo inicializar los literal
+   pools de las funciones copiadas a IWRAM en el arranque (ver
+   `docs/DECISIONS.md`).
+
+## Fase 4 — Runtime (CERRADA, 2026-10-20)
+
+**Criterio de salida cumplido: los 9 subsistemas del orden sugerido por
+el CLAUDE.md (bus de memoria → IRQ y VBlank → DMA → timers → BIOS (SWI)
+→ PPU → input → guardado → audio) están implementados, cada uno con
+test funcional propio basado en documentación real de hardware
+(GBATEK) — 133/133 tests en total.** Avanzar a Fase 5 (primer frame y
+jugabilidad) es el siguiente paso natural, pero no se arrancó todavía
+(ver arriba).
 
 ### Hecho
 
@@ -196,7 +221,69 @@ timers → BIOS (SWI) → PPU → input → guardado → audio.
   modos 2 (fondos afines) y 3-5 (bitmap) solo dibujan sprites sobre el
   backdrop todavía. **130/130 tests en total.**
 
+- **Input real implementado** (`src/runtime/input.c`/`input.h`).
+  `KEYINPUT` tiene la semántica real de hardware (bit en 0 = tecla
+  presionada, al revés de lo intuitivo): `input_set_keys()` recibe una
+  máscara "humana" (1=presionado) y la invierte antes de escribirla.
+  `input_check_irq()` implementa las dos condiciones reales de
+  `KEYCNT` (OR: cualquiera de las teclas seleccionadas; AND: todas a la
+  vez) y levanta `IRQ_KEYPAD` cuando corresponde. **Deferido a
+  propósito:** nada llama a estas funciones todavía de forma automática
+  -- eso es el loop real de input del usuario, trabajo de Fase 5. Test
+  real: `tests/runtime/test_input.c`. **131/131 tests en total.**
+
+- **Controlador de EEPROM implementado** (`src/runtime/save.c`/
+  `save.h`, octavo subsistema -- "guardado"). Protocolo serie real
+  (GBATEK "GBA Cart Backup EEPROM") verificado contra documentación
+  antes de implementar: 1 bit por cada unidad de 16 bits transferida
+  por DMA hacia/desde el puerto fijo `0x0DFFFF00`-`0x0DFFFFFF`.
+  **No se pudo confirmar si el chip real de este juego es de 512 bytes
+  (direcciones de 6 bits) o 8 KB (14 bits)** (ni por búsqueda ni por el
+  único repo de referencia encontrado, que se descartó por no ser
+  confiable -- ver `docs/DECISIONS.md`): el controlador se diseñó
+  agnóstico al tamaño, infiriendo el ancho real de dirección de la
+  cantidad real de bits de cada pedido (9/17=lectura, 73/81=escritura),
+  igual que hace hardware real. Intercepta `dma.c` en vez de pasar por
+  almacenamiento plano (mismo patrón que usaría después el FIFO de
+  audio). Test real de punta a punta vía DMA real (arma el bitstream en
+  RAM, dispara un canal de DMA real apuntando al puerto fijo):
+  `tests/runtime/test_save.c`. **132/132 tests en total.**
+
+- **Motor de audio (DMA Sound) implementado** (`src/runtime/audio.c`/
+  `audio.h`) -- **noveno y último subsistema, cierra la Fase 4
+  completa.** Acotado a propósito a los canales A/B de DMA Sound (los
+  4 canales PSG clásicos no tienen evidencia de uso en este juego,
+  deferidos -- ver `docs/DECISIONS.md`). FIFO circular real de 32 bytes
+  por canal, reset vía los bits de `SOUNDCNT_H`, consumo de una muestra
+  por desborde de Timer0/Timer1 (elegible independientemente por
+  canal, confirma el mecanismo de hardware ya documentado en Fase 1:
+  "VBlank->secuenciador->mixer->DMA-Timer1"), mezcla final centrada en
+  `SOUNDBIAS` con clamp real a 10 bits sin signo. `dma.c` intercepta
+  `FIFO_A`/`FIFO_B` igual que el puerto de EEPROM.
+  **Bug real de diseño encontrado y corregido ANTES de escribir el
+  test** (no por un test fallando): GBATEK documenta que el pedido
+  real de recarga por Timer/FIFO ("Especial") SIEMPRE mueve exactamente
+  4 words (16 bytes), ignorando `CNT_L` por completo, y que la
+  dirección fuente tiene que persistir entre pedidos sucesivos -- sin
+  eso, un buffer de sonido más largo que 16 bytes nunca terminaría de
+  reproducirse completo. Corregido en `dma.c`, pero **solo para el
+  camino de disparo real "Especial"**: un llenado inmediato fuera de
+  ese modo (ej. el que hace un driver real al arrancar el streaming)
+  sigue respetando `CNT_L` como cualquier otra transferencia normal.
+  `timer.c` ahora llama `audio_on_timer_overflow()` en el desborde real
+  de TM0/TM1. Test real de punta a punta vía DMA real + consumo real
+  (incluye el disparo real de dos recargas sucesivas, confirmando que
+  la segunda no relee el buffer de la primera): `tests/runtime/test_audio.c`.
+  **133/133 tests en total -- con esto los 9 subsistemas de la Fase 4
+  están implementados y probados.**
+
 ### Siguiente paso (al retomar)
+
+Fase 4 cerrada -- ver la sección "Fase actual: Fase 5" más arriba.
+
+<!-- Puntos todavia abiertos dentro del bloque PPU/misc de Fase 4, no
+bloquean el cierre (no eran parte del criterio de salida) pero quedan
+anotados para cuando se retomen en Fase 5 o en una sesion aparte: -->
 
 1. Ampliar el compositor existente (sin rehacerlo): sprites afines,
    fondos afines (modos 1/2), modos bitmap (3-5), mosaico, ventanas,

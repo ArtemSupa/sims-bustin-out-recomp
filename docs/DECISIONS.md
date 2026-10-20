@@ -1317,3 +1317,121 @@ inconsistencia a medio resolver.
 **130/130 tests en total. Con esto el bloque de "PPU" de la Fase 4
 tiene sus 4 piezas centrales (timing real, fondos, sprites,
 compositado) funcionando juntas.**
+
+## 2026-10-20 — Input: semántica invertida de KEYINPUT, nada lo llama
+## todavía (loop real es Fase 5)
+
+Séptimo subsistema, el más chico de la fase. Lo único no obvio:
+`KEYINPUT` tiene bit en **0 = presionado** (GBATEK) — al revés de
+cualquier API "humana" razonable. Se decidió que `input_set_keys()`
+reciba la máscara intuitiva (1=presionado) y la invierta internamente
+antes de escribir el registro real, en vez de forzar a cada futuro
+llamador (el loop de SDL de Fase 5) a acordarse de invertir él mismo.
+`input_check_irq()` implementa las dos condiciones reales de `KEYCNT`
+(OR/AND) tal cual GBATEK, sin atajos.
+
+**Deferido a propósito, consistente con el resto de la fase:** nada
+llama a estas dos funciones de forma automática todavía — igual que
+`timer_step()`/`dma_trigger_timing()`, son primitivas listas para el
+main loop real de Fase 5, no un loop en sí. **131/131 tests en
+total.**
+
+## 2026-10-20 — EEPROM: protocolo verificado contra GBATEK, diseño
+## agnóstico al tamaño real del chip (no se pudo confirmar cuál usa
+## este juego)
+
+Octavo subsistema ("guardado"). El protocolo bit-serie de EEPROM
+(GBATEK "GBA Cart Backup EEPROM") se verificó contra documentación
+real ANTES de escribir código — mismo criterio que sprites/
+compositor. El puerto fijo (`0x0DFFFF00`-`0x0DFFFFFF`) cae DENTRO del
+rango de espejo de ROM wait-state-2 que `bus.c` ya mapeaba desde el
+paso "bus de memoria" — se resolvió agregando el chequeo de EEPROM
+ANTES del chequeo de ese rango en `resolve()`, nunca modificando el
+rango de ROM en sí.
+
+**No se pudo confirmar si el chip real de este juego es de 512 bytes
+(6 bits de dirección) o 8 KB (14 bits).** Se intentó: búsqueda directa
+(sin resultado concreto) y revisar `DaBrown95/tsbodp` en GitHub (un
+intento de decompilación de este juego asistido por IA) — descartado
+como fuente porque el propio repo se autodescribe como experimental/
+no confiable, y el CLAUDE.md prohíbe apoyarse en fuentes sin verificar.
+**Decisión:** en vez de adivinar o hardcodear uno de los dos tamaños
+(lo cual violaría el principio de "nunca hacer trampa para que algo
+calce"), el controlador infiere el ancho real de dirección de la
+cantidad real de bits que trae cada pedido (9/17=lectura, 73/81=
+escritura) — exactamente lo que tendría que hacer un driver real
+frente a cualquiera de los dos chips, así que es correcto sin importar
+cuál termine siendo el real. Si en algún momento se confirma el chip
+exacto (ej. leyendo el header real de la ROM o un driver conocido),
+esto sigue funcionando sin cambios — simplemente nunca se ejercitará
+la otra rama.
+
+**Problema de diseño evitado por inspección (no por un test que
+fallara):** el pedido de escritura puede llegar a 81 bits, más de lo
+que entra en un `uint64_t` con margen cómodo para operar bit a bit sin
+cuidado — se evitó por completo acumulando en un entero ancho,
+procesando el bitstream bit por bit con un helper (`request_bit_at()`)
+en su lugar. **132/132 tests en total.**
+
+## 2026-10-20 — Audio (DMA Sound): alcance acotado a canales A/B,
+## cierra la Fase 4 completa — bug real de GBATEK encontrado antes de
+## escribir el test (CNT_L ignorado + persistencia de SAD)
+
+Noveno y último subsistema. **Alcance deliberadamente acotado a DMA
+Sound (canales A/B)**, no a los 4 canales PSG clásicos: el pipeline
+real de audio de este juego ya se había confirmado en Fase 1
+(VBlank → secuenciador → mixer → Timer1 → DMA1/DMA2 → FIFO_A/FIFO_B,
+ver `docs/HARDWARE.md`), y no hay evidencia de que el juego use PSG
+en ningún punto investigado hasta ahora. Implementar los 4 canales PSG
+sin evidencia de uso real sería trabajo especulativo, en contra del
+criterio de "una tarea por vez, con verificación" del CLAUDE.md.
+
+**Verificado contra GBATEK antes de implementar** (mismo criterio que
+sprites/EEPROM): direcciones y bits de `SOUNDCNT_H`/`SOUNDCNT_X`/
+`SOUNDBIAS`/`FIFO_A`/`FIFO_B`, capacidad real del FIFO (32 bytes/8
+words), y umbral real de "medio vacío" (16 bytes) que dispara la
+recarga.
+
+**Bug real de diseño encontrado y corregido ANTES de escribir un solo
+test** (la verificación contra documentación, no un test fallando,
+atrapó esto): la sección de GBATEK sobre "Sound DMA Transfers using
+Timer/FIFO" dice dos cosas que el diseño inicial (copiado del patrón
+ya usado para EEPROM) no cubría:
+1. El pedido real de recarga **siempre mueve exactamente 4 words (16
+   bytes), ignorando el campo de cantidad (`CNT_L`) del canal por
+   completo** — no es "la cantidad que el canal diga", es un valor fijo
+   de hardware.
+2. La **dirección fuente (`SAD`) tiene que persistir** de un pedido de
+   recarga al siguiente. El motor genérico de `dma.c` nunca escribía
+   de vuelta `SAD`/`DAD` tras una transferencia (no hacía falta: el
+   único uso previo de modo repeat, en `test_ppu.c`, usa `count=1` y
+   el propio test reescribe la RAM en el mismo lugar antes de cada
+   disparo). Sin corregir esto, cada recarga real releería siempre
+   desde el mismo byte inicial — un buffer de sonido más largo que 16
+   bytes nunca terminaría de reproducirse completo, silenciosamente
+   mal sin que ningún test ingenuo lo detectara.
+
+**Corrección acotada exactamente al camino que la necesita:** dentro
+de la intercepción de `FIFO_A`/`FIFO_B` en `run_transfer()` (`dma.c`),
+se chequea el campo de timing del canal; si es "Especial" (3 — el
+único que usa el disparo real `dma_trigger_channel_if_matching()`), se
+ignora `CNT_L`, se mueven exactamente `AUDIO_FIFO_REFILL_WORDS` (4)
+words, y se escribe la dirección fuente avanzada de vuelta en `SAD`.
+Fuera de timing "Especial" (ej. un llenado inicial completo por DMA
+inmediata, patrón real de driver antes de arrancar el streaming) se
+sigue respetando `CNT_L` normalmente, sin la persistencia de `SAD` (es
+un pedido de una sola vez). **Deliberadamente no se generalizó** la
+persistencia de `SAD`/`DAD` a todo el motor de DMA — no hay evidencia
+todavía de que el modo repeat de HBlank/VBlank (usado para efectos de
+scroll, no de audio) la necesite, y hacerlo sin esa evidencia sería
+alcance especulativo.
+
+**Test real de punta a punta** (`tests/runtime/test_audio.c`, nunca
+llama a las funciones de `audio.c` directo salvo las dos que SON la
+interfaz real con `timer.c`/el mixer): confirma el disparo real de DOS
+recargas sucesivas con contenido distinto en cada una, probando que la
+segunda no relee el bloque de la primera — la prueba directa de que la
+persistencia de `SAD` funciona. **133/133 tests en total — con esto
+los 9 subsistemas del orden de la Fase 4 (bus, IRQ/VBlank, DMA,
+timers, BIOS, PPU, input, guardado, audio) están implementados y
+probados, cerrando la fase (ver `docs/PROGRESS.md`).**

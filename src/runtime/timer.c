@@ -1,6 +1,7 @@
 #include "timer.h"
 #include "bus.h"
 #include "irq.h"
+#include "audio.h"
 
 typedef struct {
     uint32_t cnt_l, cnt_h;
@@ -62,6 +63,12 @@ static void tick_once(int idx) {
         }
         if (idx < 3 && channel_enabled(idx + 1) && channel_cascade(idx + 1)) {
             tick_once(idx + 1);
+        }
+        /* Solo TM0/TM1 pueden ser el reloj de muestreo de DMA Sound
+         * (SOUNDCNT_H bit10/bit14 elige entre esos dos nomas, GBATEK) --
+         * TM2/TM3 nunca disparan nada de audio. */
+        if (idx == 0 || idx == 1) {
+            audio_on_timer_overflow(idx);
         }
     }
     sync_visible(idx);

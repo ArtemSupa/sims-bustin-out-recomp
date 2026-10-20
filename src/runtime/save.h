@@ -1,0 +1,55 @@
+#ifndef RECOMP_SAVE_H
+#define RECOMP_SAVE_H
+
+#include <stdint.h>
+
+/* Chip de guardado real: EEPROM (confirmado en Fase 0/1 — strings
+ * `EEPROM_V124`/`EEPROM_NOWAIT` reales en la ROM, ver docs/HARDWARE.md).
+ * Octavo subsistema de la Fase 4 ("guardado"). Protocolo real
+ * confirmado contra documentación (GBATEK "GBA Cart Backup EEPROM",
+ * ver docs/DECISIONS.md 2026-10-19 para el detalle completo):
+ *
+ * El chip se accede por un puerto serie de 1 bit por "unidad" de 16
+ * bits (solo el bit0 importa), SIEMPRE vía DMA3 (una lectura/escritura
+ * manual con LDRH/STRH no mantiene las señales reales del bus activas
+ * todo el tiempo que hace falta) — EXCEPTO el sondeo de "escritura
+ * lista", que SÍ es una lectura directa normal.
+ *
+ * - Pedido de LECTURA: 2 bits "11" + N bits de dirección (6 o 14 según
+ *   el tamaño real del chip, MSB primero) + 1 bit "0" = 9 o 17 bits.
+ *   Respuesta (DMA de lectura, aparte): 4 bits de relleno (ignorados,
+ *   se devuelven en 0) + 64 bits de datos reales (MSB primero) = 68.
+ * - Pedido de ESCRITURA: 2 bits "10" + N bits de dirección + 64 bits
+ *   de datos (MSB primero) + 1 bit "0" = 73 o 81 bits.
+ *
+ * Este controlador NO asume de antemano si el chip real de este juego
+ * es de 512 bytes (dirección de 6 bits) o 8 KB (14 bits) -- lo infiere
+ * de la cantidad real de bits que mandó el DMA en cada pedido (9/17
+ * para lectura, 73/81 para escritura), que es exactamente lo que hace
+ * el hardware real también (el chip no "sabe" su propio tamaño, es el
+ * driver del juego el que decide cuántos bits mandar). Ver
+ * docs/DECISIONS.md para el motivo completo.
+ */
+#define EEPROM_PORT_BASE UINT32_C(0x0DFFFF00)
+#define EEPROM_PORT_END  UINT32_C(0x0E000000)
+
+/* True si `addr` cae en el puerto real de EEPROM (dentro de la
+ * ventana de wait-state 2 de ROM -- se intercepta ANTES de caer en el
+ * espejo de ROM, ver bus.c). */
+int save_is_eeprom_port(uint32_t addr);
+
+/* Lectura DIRECTA (no vía DMA) del puerto -- el único uso real es el
+ * sondeo de "escritura lista" (GBATEK). No se simula latencia real de
+ * escritura (devuelve "lista" siempre) -- ver docs/DECISIONS.md. */
+uint16_t save_read_port_direct(void);
+
+/* Transferencias reales vía DMA3 (ver el protocolo completo arriba).
+ * `count` es la cantidad real de unidades de 16 bits que pidió el
+ * canal de DMA (su propio registro CNT_L) -- de ahí se infiere el
+ * tamaño de dirección real. Pedidos con una longitud que no coincide
+ * con ninguna combinación real conocida se ignoran (no hay evidencia
+ * de qué deberían hacer, no se inventa nada). */
+void save_eeprom_dma_write(uint32_t src_addr, uint32_t count);
+void save_eeprom_dma_read(uint32_t dst_addr, uint32_t count);
+
+#endif /* RECOMP_SAVE_H */
