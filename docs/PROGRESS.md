@@ -138,10 +138,28 @@ timers → BIOS (SWI) → PPU → input → guardado → audio.
   sin llamador confirmado más allá del wrapper trivial).
   **126/126 tests en total** (incluidos los 3 de Fase 3 corregidos).
 
+- **Timing real de la PPU implementado — primer corte** (de un
+  subsistema mucho más grande, ver `docs/DECISIONS.md` para la
+  justificación del recorte): `src/runtime/ppu.c`/`ppu.h`, el contador
+  real de scanline/dot (`VCOUNT`/`DISPSTAT`) y el disparo de
+  VBlank/HBlank/VCount-match. Cierra dos cosas deferidas en pasos
+  anteriores sin trabajo extra: IRQ real de esos 3 tipos, y los modos
+  de inicio VBlank/HBlank del motor de DMA (`dma_trigger_timing()`
+  nueva, reusa el motor inmediato ya existente).
+  **Bug real de diseño encontrado por el primer test:** `advance_line()`
+  sumaba una línea de más (doble incremento) — el síntoma fue sutil,
+  algunos asserts pasaban por casualidad. Corregido. Ver
+  `docs/DECISIONS.md` (2026-10-19) para el detalle completo.
+  **Deferido a propósito:** renderización real de píxeles (fondos,
+  sprites, blend, ventanas — la parte grande de "PPU"), `DISPCNT`, modo
+  "Especial" de DMA.
+  **127/127 tests en total.**
+
 ### Siguiente paso (al retomar)
 
-1. PPU (sexto subsistema del orden sugerido) — el más grande que
-   queda, lo que falta para ver el primer píxel en pantalla.
+1. Renderización real de píxeles (fondos de texto, sprites) — empezar
+   por averiguar qué modo de video y qué capas usa de verdad el juego
+   (`DISPCNT`) antes de implementar nada.
 2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM (ver el hallazgo en `docs/DECISIONS.md`) — relevante para cuando
    el runtime real tenga que reproducir el copy-to-IWRAM del arranque.

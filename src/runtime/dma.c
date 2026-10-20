@@ -80,13 +80,30 @@ void dma_notify_cnt_write(uint32_t written_addr) {
         }
         uint32_t timing = (cnt_h >> DMA_CNTH_TIMING_SHIFT) & 0x3u;
         if (timing != 0) {
-            /* VBlank/HBlank/Especial: queda armado, disparo real
-             * pendiente del driver de timing correspondiente (PPU para
-             * VBlank/HBlank, FIFO de audio para Especial) -- ninguno
-             * existe todavia, ver docs/DECISIONS.md. */
+            /* VBlank/HBlank/Especial: queda armado, el disparo real pasa
+             * por dma_trigger_timing() (ver abajo), llamada por ppu.c en
+             * cada entrada a VBlank/HBlank -- ya existe desde que se
+             * implemento el timing real de la PPU. "Especial" (DMA1/2 =
+             * FIFO de audio, DMA3 = video capture) sigue sin disparador,
+             * ver docs/DECISIONS.md. */
             return;
         }
         run_transfer(ch, cnt_h);
         return;
+    }
+}
+
+void dma_trigger_timing(uint32_t timing) {
+    for (int i = 0; i < 4; i++) {
+        const DmaChannel *ch = &CHANNELS[i];
+        uint16_t cnt_h = mem_read16(ch->cnt_h);
+        if (!(cnt_h & DMA_CNTH_ENABLE)) {
+            continue;
+        }
+        uint32_t ch_timing = (cnt_h >> DMA_CNTH_TIMING_SHIFT) & 0x3u;
+        if (ch_timing != timing) {
+            continue;
+        }
+        run_transfer(ch, cnt_h);
     }
 }

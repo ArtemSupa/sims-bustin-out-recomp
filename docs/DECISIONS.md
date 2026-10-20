@@ -1082,3 +1082,65 @@ aproximación de punto fijo específica, no la función trigonométrica
 exacta) y no hay forma de verificarlo sin esa tabla — hubiera sido
 "inventar" un comportamiento sin poder confirmarlo, en contra del
 CLAUDE.md principio 2.
+
+## 2026-10-19 — PPU: alcance del primer corte (timing real, no píxeles
+## todavía) + bug real de doble incremento de línea
+
+**Decisión de alcance:** "PPU" es, de lejos, el subsistema más grande
+del orden sugerido por el CLAUDE.md — incluye timing de scanline,
+fondos (modos de texto y afines), sprites (OAM), ventanas, mosaico y
+blend, compositado final a framebuffer. Se decidió partirlo: este
+primer corte es SOLO el contador de scanline/dot real (`VCOUNT`/
+`DISPSTAT`) y el disparo de VBlank/HBlank/VCount-match — exactamente lo
+que IRQ y DMA (sesiones anteriores de esta misma fase) dejaron
+explícitamente deferido ("no existe ningún contador de scanline
+todavía"). La renderización real de píxeles (fondos/sprites/blend) es
+un bloque mucho más grande, para sesiones futuras — mismo criterio de
+tareas chicas que el resto de la Fase 4 (CLAUDE.md principio 3).
+
+**Beneficio real inmediato de este corte:** cierra DOS cosas que
+quedaron deferidas en pasos anteriores sin trabajo extra — el motor de
+DMA ya soportaba los modos de inicio VBlank/HBlank en su lógica de
+registros, solo le faltaba quién los disparara; `dma_trigger_timing()`
+(nueva, en `dma.c`) reusa el mismo `run_transfer()` interno que ya
+existía para el modo inmediato.
+
+**Bug real de diseño encontrado por el primer test (no por inspección
+esta vez):** `advance_line()` calculaba la línea nueva como
+`ppu_current_line() + 1`, pero `ppu_step()` YA actualiza
+`g_frame_cycle` al valor de la línea siguiente ANTES de llamar a
+`advance_line()` — así que `ppu_current_line()` en ese punto ya
+reflejaba la línea correcta, y sumarle 1 la duplicaba. El síntoma fue
+sutil: los asserts que comparaban contra `ppu_current_line()`
+directamente (ej. "llegó a la línea X") pasaban igual, porque esa
+función siempre fue fiel a `g_frame_cycle`; los que dependían del valor
+interno `line` usado DENTRO de `advance_line()` (la bandera de VBlank,
+el VCount-match, y el propio registro `VCOUNT` escrito con ese valor)
+quedaban una línea adelantados. Se encontró con 2 de los primeros 6
+asserts fallando (`VBlank sigue prendido en la línea 226` y la bandera
+de VCount-match) — se leyó el código paso a paso para la transición
+línea0→línea1 a mano, confirmando el doble incremento, antes de
+"corregir" cualquier assert. Corregido eliminando el `+1` — `line =
+ppu_current_line();` directo.
+
+**Bug real de TEST (no del motor), encontrado después del bug
+anterior:** el escenario de integración con DMA armó `DMA0CNT_H` sin
+el bit de 32 bits (`DMA_CNTH_32BIT`), así que el motor hizo
+correctamente una transferencia de 16 bits — el test esperaba el word
+completo de 32 bits. Corregido agregando el bit que faltaba al armar
+el escenario, no el motor (que ya hacía exactamente lo que el registro
+armado decía).
+
+**Deferido a propósito, igual que los pasos anteriores:**
+- `DISPCNT` (modo de video, capas activas): no se lee ni usa todavía —
+  es trabajo de la renderización real.
+- Modo de inicio "Especial" de DMA (`0x3`: FIFO de audio en DMA1/2,
+  video capture en DMA3): sigue sin disparador, necesita el paso de
+  audio o una implementación de video capture que no se ha investigado.
+- Bits de `DISPSTAT` 0-2 (banderas de estado) NO están protegidos
+  contra una escritura de software que las pisara directo — no hay
+  evidencia todavía de ningún código real del juego que escriba
+  `DISPSTAT` sin hacer antes un read-modify-write (confirmado en
+  `FUN_0801f8a8`), así que no se implementó la protección a propósito
+  (mismo criterio de "no proteger contra un caso sin evidencia real"
+  usado en toda la Fase 4) — documentado como simplificación conocida.

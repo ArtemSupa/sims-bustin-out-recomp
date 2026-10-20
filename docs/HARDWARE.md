@@ -1930,5 +1930,69 @@ CpuFastSet (incluido el truncamiento real a múltiplo de 8).
 
 **126/126 tests en total** (incluidos los 3 de Fase 3 corregidos).
 
-**Siguiente paso:** PPU (sexto subsistema del orden sugerido) — el más
-grande que queda, es lo que falta para ver el primer píxel en pantalla.
+## Timing real de la PPU (sexto subsistema, primer corte)
+
+Implementado en `src/runtime/ppu.c`/`ppu.h`. "PPU" es, de lejos, el
+subsistema más grande del orden sugerido — este primer corte es SOLO
+el contador real de scanline/dot (`VCOUNT`/`DISPSTAT`) y el disparo de
+VBlank/HBlank/VCount-match. La renderización real de píxeles (fondos,
+sprites, ventanas, blend, compositado) queda deliberadamente para
+sesiones futuras — ver `docs/DECISIONS.md` (2026-10-19) para la
+justificación completa del recorte.
+
+**Timing real (GBATEK):** 4 ciclos de CPU por dot, 308 dots/línea (240
+visibles + 68 de HBlank) = 1232 ciclos/línea; 228 líneas/frame (160
+visibles + 68 de VBlank) = 280896 ciclos/frame ≈ 59.73 Hz. **Quirk real
+implementado:** la bandera de VBlank (`DISPSTAT` bit0) está prendida en
+las líneas 160-226, pero NO en la 227 (la última línea del frame no
+cuenta como VBlank en hardware real) — confirmado con test, no es un
+detalle inventado.
+
+`ppu_step(cycles)` avanza el timing cruzando tantos límites de
+HBlank/línea/VBlank como corresponda en un solo llamado (no asume que
+`cycles` cabe en una línea) — nada la dispara todavía de forma
+automática, mismo patrón que `timer_step()`: no existe ningún main loop
+que cuente ciclos reales de ejecución (Fase 5).
+
+**Cierra dos cosas que quedaron deferidas en pasos anteriores de esta
+misma fase, sin trabajo extra:**
+- **IRQ real de VBlank/HBlank/VCount-match**, antes solo disparable a
+  mano con `irq_raise()`.
+- **Modos de inicio VBlank/HBlank del motor de DMA**: `dma_trigger_timing()`
+  (nueva en `dma.c`) reusa el `run_transfer()` interno que ya existía
+  para el modo inmediato — un canal armado en modo VBlank/HBlank ahora
+  se dispara de verdad al entrar al evento correspondiente, con *repeat*
+  real (sigue disparándose cada ocurrencia hasta que se desactive a
+  mano) o auto-clear si no tiene *repeat*, igual que el modo inmediato.
+
+**Bug real de diseño encontrado por el primer test:** `advance_line()`
+calculaba la línea nueva como `ppu_current_line() + 1`, pero
+`ppu_step()` ya actualiza el contador interno de ciclos a la línea
+siguiente ANTES de llamar a `advance_line()` — sumar 1 de más
+duplicaba el avance para toda decisión de VBlank/VCount-match (quedaban
+una línea adelantadas respecto de lo que `ppu_current_line()` reportaba
+de verdad). Corregido eliminando el `+1`. Detalle completo, incluido
+por qué el síntoma fue sutil (algunos asserts pasaban por casualidad),
+en `docs/DECISIONS.md`.
+
+**Deferido a propósito:**
+- `DISPCNT` (modo de video, capas activas): no se lee ni usa todavía.
+- Modo de inicio "Especial" de DMA (FIFO de audio / video capture): sin
+  disparador.
+- Protección de los bits de estado de `DISPSTAT` (0-2) contra una
+  escritura de software que los pisara directo: sin evidencia todavía
+  de que el juego lo haga mal (confirmado que `FUN_0801f8a8` hace
+  read-modify-write), no se implementó.
+
+**Test real** (`tests/runtime/test_ppu.c`): HBlank dentro de una línea,
+VBlank real al entrar a la línea 160 + el quirk de la línea 227,
+VCount-match, e integración real con el motor de DMA (timing HBlank con
+*repeat*, disparado dos líneas seguidas).
+
+**127/127 tests en total.**
+
+**Siguiente paso:** la renderización real de píxeles (fondos de texto,
+sprites) — empezar por averiguar qué modo de video y qué capas usa de
+verdad el juego (`DISPCNT`), antes de implementar nada. Candidata para
+sesión aparte, no bloquea nada de lo de arriba: decodificar
+`FUN_0801f680` (el handler real de VBlank) y sus 8 dependencias.

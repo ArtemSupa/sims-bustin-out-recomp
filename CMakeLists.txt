@@ -15,6 +15,7 @@ add_executable(sims_recomp
     src/runtime/dma.c
     src/runtime/irq.c
     src/runtime/timer.c
+    src/runtime/ppu.c
 )
 # src/runtime/irq_service.c todavia no se linkea aca: irq_service() llama
 # a func_03001ba0 (una funcion lifteada de generated/, que no se
@@ -182,6 +183,24 @@ else()
         "'python tools/lifter/lift.py --function 08049870' para "
         "generarlo y habilitar el test timer")
 endif()
+
+add_executable(test_ppu
+    tests/runtime/test_ppu.c
+    src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+    src/runtime/ppu.c
+)
+target_include_directories(test_ppu PRIVATE src/runtime)
+target_compile_definitions(test_ppu PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_ppu PRIVATE /W4)
+else()
+    target_compile_options(test_ppu PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME ppu COMMAND test_ppu)
 
 # Tests de funciones lifteadas: generated/ nunca se commitea (contiene
 # codigo derivado de la ROM, ver CLAUDE.md principio 5), asi que cada uno

@@ -54,4 +54,16 @@
  */
 void dma_notify_cnt_write(uint32_t written_addr);
 
+/* Llamada por el driver de timing real (src/runtime/ppu.c) cuando
+ * ocurre un evento de sincronismo: `timing`=1 al ENTRAR a VBlank (una
+ * sola vez por frame), `timing`=2 al ENTRAR a HBlank (una vez por
+ * línea, las 228 líneas). Dispara la transferencia de cualquier canal
+ * habilitado cuyos bits de timing de CNT_H coincidan -- reusa el mismo
+ * motor que una transferencia inmediata (auto-clear si no hay repeat,
+ * IRQ si corresponde). `timing`=3 ("Especial": FIFO de audio en DMA1/2,
+ * video capture en DMA3) no tiene disparador todavía, ver
+ * docs/DECISIONS.md.
+ */
+void dma_trigger_timing(uint32_t timing);
+
 #endif /* RECOMP_DMA_H */
