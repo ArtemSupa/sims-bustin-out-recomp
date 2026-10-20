@@ -1566,3 +1566,65 @@ todo el CMakeLists): confirma las 390/390 direcciones registradas, más
 dos casos puntuales ya confirmados (VCount, `_user_irq_handler`) y una
 dirección inventada que correctamente NO aparece. **134/134 tests en
 total.**
+
+## 2026-10-20 — Fase 5: primer intento real de boot completo —
+## encontrado (no resuelto) el primer bloqueo real, un cuelgue dentro
+## de una función sin investigar (`FUN_0804ca80`)
+
+**Contexto:** con `VBlankIntrWait` real y la tabla de dispatch completa
+ya en su lugar, se intentó por primera vez ejecutar la cadena de
+arranque real de punta a punta: `func_08000000` (entry point) con el
+bus/DMA/IRQ/timers/PPU/BIOS reales y las 390 funciones lifteadas
+linkeadas (`tests/runtime/test_boot.c`, nuevo — exploratorio a
+propósito, igual que describe el CLAUDE.md para esta fase: "corrigiendo
+la primera divergencia cada vez").
+
+**Lo que SÍ funciona, confirmado con un backtest real (gdb, ver
+abajo):** la cadena completa corre de verdad hasta una profundidad
+considerable sin abortar ni crashear — `func_08000000` →
+`func_080000c0` → `func_080000ec` (el memcpy real ROM→IWRAM/EWRAM) →
+`dispatch_call` real → `func_08025c0c` (`main`, con sus 29 funciones
+reales de inicialización) → varias funciones reales encadenadas
+(`func_08037c0c` → `func_08037f54` → `func_0803801c` → `func_0804ccb0`
+→ `func_0804cc78`) antes de llegar al bloqueo. Esto confirma que la
+arquitectura completa (bus, dispatch, BIOS, el copy-to-IWRAM real)
+funciona de punta a punta para la parte que alcanzó a ejecutar.
+
+**El bloqueo: `FUN_0804ca80` (928 líneas, nunca investigada) no
+termina.** Diagnosticado adjuntando `gdb` al proceso colgado (no con un
+debugger paso a paso desde el principio — más rápido para una primera
+foto del problema): dos capturas de backtrace con 3 segundos de
+diferencia muestran el mismo punto de la pila de llamadas, con el PC
+moviéndose DENTRO de un rango acotado de líneas (572-868 del archivo
+generado) que corresponde a un `goto` hacia atrás real (confirmado
+leyendo el `.c` generado, no una suposición) — un loop real, no una
+sucesión de llamadas distintas. El cuerpo del loop compara dos valores
+de 16 bits relativos a `sp` (no registros de hardware ni memoria
+mapeada) — tiene la forma de una rutina de ordenamiento/inserción
+sobre datos locales de la pila, consistente con lo que `docs/HARDWARE.md`
+ya tenía anotado como "sin investigar" para esta misma cadena
+(`FUN_0803801c` itera `count` veces llamando a `FUN_0804ccb0`, que a su
+vez llega a esta función).
+
+**No resuelto en esta sesión — queda documentado para la próxima.**
+Hipótesis sin confirmar (ninguna descartada ni asumida como cierta):
+(a) un bug real en el lifter que traduce mal alguna instrucción de esta
+función específica, (b) una divergencia ACUMULADA de una función
+anterior en la cadena (ej. `count` en `FUN_0803801c` llega con un valor
+real distinto al esperado, o un parámetro empaquetado se interpreta
+mal), o (c) simplemente una rutina real grande/lenta que, con el
+`count` real de esta ROM, tarda mucho más de lo que alcanzó a correr en
+esta sesión (no necesariamente infinita). Investigar esto a fondo
+(leer el resto de la función, decodificar los literal pools que usa en
+`0x804ca9c` y `0x804cb6c`, y confirmar el valor real de `count` que
+llega desde `FUN_0803801c`) es la tarea pendiente más inmediata de la
+Fase 5.
+
+**`tests/runtime/test_boot.c` queda commiteado tal cual, FALLANDO a
+propósito por timeout de CTest** (`set_tests_properties(boot PROPERTIES
+TIMEOUT 30)`) — un fallo real y honesto en vez de dejar que cuelgue la
+suite entera en cualquier corrida futura de `ctest`, y en vez de sacar
+el test del árbol para "esconder" el problema (CLAUDE.md principio 2:
+nunca hacer trampa para que algo "pase"). El resto de la suite sigue en
+verde (134/134); este test nuevo es el único rojo, a propósito,
+documentando el estado real.

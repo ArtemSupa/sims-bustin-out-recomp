@@ -390,11 +390,49 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         target_compile_options(test_dispatch_table PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME dispatch_table COMMAND test_dispatch_table)
+    # Test exploratorio de boot real (Fase 5, primer intento): el MISMO
+    # generated/dispatch_table.c + TODOS los .c de generated/, pero con
+    # el bus/DMA/IRQ/timers/PPU/BIOS REALES (no mem_test_double.c) --
+    # ejecuta func_08000000 (entry point real) de punta a punta. Ver
+    # tests/runtime/test_boot.c para el detalle completo.
+    add_executable(test_boot
+        tests/runtime/test_boot.c
+        src/runtime/bus.c
+        src/runtime/dma.c
+        src/runtime/save.c
+        src/runtime/irq.c
+        src/runtime/irq_service.c
+        src/runtime/timer.c
+        src/runtime/audio.c
+        src/runtime/ppu.c
+        src/runtime/scheduler.c
+        src/runtime/bios.c
+        "${DISPATCH_TABLE_FILE}"
+        ${ALL_GENERATED_FUNCS}
+    )
+    target_include_directories(test_boot PRIVATE src/runtime)
+    target_compile_definitions(test_boot PRIVATE
+        ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+    if(MSVC)
+        target_compile_options(test_boot PRIVATE /W4)
+    else()
+        target_compile_options(test_boot PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME boot COMMAND test_boot)
+    # Hallazgo real (2026-10-20, ver docs/DECISIONS.md): el boot real
+    # hoy se CUELGA dentro de una funcion sin investigar todavia
+    # (FUN_0804ca80), asi que este test falla por timeout a proposito
+    # -- un limite real de CTest, no una condicion que el test mismo
+    # pueda detectar (un `for` sin llamadas a dispatch_call/BIOS no
+    # tiene ningun punto donde instrumentar un corte limpio). Mejor un
+    # fallo claro y honesto (TIMEOUT) que dejar que cuelgue la suite
+    # entera en cualquier corrida futura de ctest.
+    set_tests_properties(boot PROPERTIES TIMEOUT 30)
 else()
     message(STATUS "generated/dispatch_table.c no existe -- correr "
         "'python tools/lifter/gen_dispatch_table.py' (despues de "
-        "tools/lifter/lift_all.py) para generarlo y habilitar el test "
-        "dispatch_table")
+        "tools/lifter/lift_all.py) para generarlo y habilitar los tests "
+        "dispatch_table y boot")
 endif()
 
 # Tests de funciones lifteadas: generated/ nunca se commitea (contiene

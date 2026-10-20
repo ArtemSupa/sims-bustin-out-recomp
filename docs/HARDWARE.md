@@ -2380,6 +2380,49 @@ que exista `generated/dispatch_table.c`): lee `symbols/functions.csv`
 en tiempo de ejecución y confirma las 390/390 direcciones registradas.
 **134/134 tests en total.**
 
-**Siguiente paso:** el resto de Fase 5 (main loop real que arranque
-desde `FUN_08000000`, bootear hasta el primer frame y comparar contra
-`tests/golden/boot_120.csv`) sigue sin empezar — ver `docs/PROGRESS.md`.
+## Fase 5 — Primer intento real de boot completo (tercera pieza,
+## encuentra el primer bloqueo real, sin resolver)
+
+Con la tabla de dispatch completa y `VBlankIntrWait` real ya en su
+lugar, `tests/runtime/test_boot.c` (nuevo, exploratorio a propósito)
+intenta ejecutar `func_08000000` (entry point real) de punta a punta
+con el bus/DMA/IRQ/timers/PPU/BIOS reales y las 390 funciones
+lifteadas linkeadas.
+
+**Confirma que funciona de punta a punta hasta una profundidad real
+considerable** (diagnosticado con `gdb` adjunto al proceso, no un
+debugger paso a paso): `func_08000000` → `func_080000c0` →
+`func_080000ec` (el memcpy real ROM→IWRAM/EWRAM) → `dispatch_call` real
+→ `func_08025c0c` (`main`, con sus 29 funciones reales de
+inicialización, nunca individualmente investigadas hasta ahora) →
+`func_08037c0c` → `func_08037f54` → `func_0803801c` → `func_0804ccb0`
+→ `func_0804cc78` — todo esto corre de verdad, sin abortar.
+
+**El bloqueo: `FUN_0804ca80` (928 líneas, nunca investigada) no
+termina.** Dos capturas de backtrace con `gdb` (3 segundos de
+diferencia) muestran el PC moviéndose dentro de un rango acotado
+(líneas 572-868 del `.c` generado) que corresponde a un `goto` hacia
+atrás real — un loop real, confirmado leyendo el código generado, no
+una sospecha. El cuerpo compara dos valores de 16 bits relativos a
+`sp` (datos locales de la pila, no hardware) — tiene la forma de una
+rutina de ordenamiento/inserción. Consistente con lo que el barrido de
+dependencias de Fase 3 ya había anotado como "sin investigar" para esta
+misma cadena: `FUN_0803801c` (46B) itera `count` veces llamando a
+`FUN_0804ccb0` (62B, sin investigar), que llega hasta acá.
+
+**NO resuelto todavía.** Hipótesis abiertas, ninguna confirmada ni
+descartada: bug real del lifter en esta función específica, una
+divergencia acumulada de una función anterior en la cadena (el
+`count` real podría no ser el esperado), o una rutina real
+simplemente grande/lenta con el `count` real de esta ROM. Investigar
+el resto de la función (literal pools en `0x804ca9c`/`0x804cb6c`, y el
+valor real de `count`) es la tarea pendiente más inmediata.
+
+**`test_boot` queda commiteado fallando a propósito** (timeout real de
+CTest, `TIMEOUT 30` — ver `docs/DECISIONS.md` para por qué: un fallo
+honesto en vez de colgar la suite entera o esconder el problema). El
+resto de la suite sigue en verde (134/134).
+
+**Siguiente paso:** investigar `FUN_0804ca80` a fondo; el resto de
+Fase 5 (bootear hasta el primer frame real y comparar contra
+`tests/golden/boot_120.csv`) sigue bloqueado por esto.

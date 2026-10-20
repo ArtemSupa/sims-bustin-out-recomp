@@ -54,27 +54,45 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
   (`tests/runtime/test_dispatch_table.c`): confirma las 390/390
   direcciones de `symbols/functions.csv` registradas, leyendo ese CSV
   en tiempo de ejecución. **134/134 tests en total.**
+- **Primer intento real de boot completo** (`tests/runtime/
+  test_boot.c`, nuevo, exploratorio a propósito — tercera pieza de
+  Fase 5): ejecuta `func_08000000` (entry point real) de punta a punta
+  con el bus/DMA/IRQ/timers/PPU/BIOS reales y las 390 funciones
+  linkeadas. **Confirma que funciona hasta una profundidad real
+  considerable** (el memcpy real ROM→IWRAM/EWRAM, `main` con sus 29
+  funciones de inicialización, varias funciones reales encadenadas más
+  allá) antes de encontrar el primer bloqueo real: **`FUN_0804ca80`
+  (928 líneas, nunca investigada) no termina** — un loop real
+  (confirmado con `gdb`, no una sospecha) que compara datos locales de
+  la pila, con forma de rutina de ordenamiento/inserción. **NO resuelto
+  todavía** — detalle completo y las 3 hipótesis abiertas (sin
+  confirmar ni descartar ninguna) en `docs/HARDWARE.md` y
+  `docs/DECISIONS.md`. `test_boot` queda commiteado FALLANDO a
+  propósito por timeout real de CTest (30s) — un fallo honesto, no un
+  cuelgue de la suite ni un test escondido. **134/134 del resto de la
+  suite siguen en verde; `test_boot` es el único rojo, a propósito.**
 
 ### Próximos pasos (CLAUDE.md)
 
-1. Un main loop real que cuente ciclos de CPU y arranque desde el
-   entry point real (`FUN_08000000` → `FUN_080000c0` → `FUN_080000ec`
-   → ... → `main` en `0x08025C0C`, toda la cadena ya confirmada en
-   Fase 3 — ver `docs/HARDWARE.md`). Ahora que la tabla de dispatch
-   completa existe (ver "Hecho" arriba), este es el siguiente bloqueo
-   real.
+1. **Investigar `FUN_0804ca80` a fondo** (bloqueo real actual, ver
+   "Hecho" arriba): leer el resto de la función, decodificar los
+   literal pools en `0x804ca9c`/`0x804cb6c`, y confirmar el valor real
+   de `count` que llega desde `FUN_0803801c`.
 2. Resolver el punto pendiente de Fase 3/4 sobre cómo inicializar los
    literal pools de las funciones copiadas a IWRAM en el arranque (ver
-   `docs/DECISIONS.md`).
-3. Bootear hasta el primer frame visible y compararlo contra la traza
-   golden (`tests/golden/boot_120.csv`, ya commiteada desde la Fase 2).
+   `docs/DECISIONS.md`) — puede que ya no haga falta nada especial,
+   dado que el memcpy real + las copias DMA3 reales ya se confirmaron
+   funcionando solas durante el intento de boot de arriba.
+3. Una vez resuelto el bloqueo: bootear hasta el primer frame visible
+   y compararlo contra la traza golden (`tests/golden/boot_120.csv`,
+   ya commiteada desde la Fase 2).
 4. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 5. Investigar `FUN_0801f680` (el handler real de VBlank, 342 bytes) y
    sus 8 dependencias sigue deferido — necesario para que el juego
    avance su simulación real una vez por frame, no solo para que
    `VBlankIntrWait` "funcione" (que ya funciona, probado con un
-   sustituto, ver "Hecho" arriba).
+   sustituto, ver más arriba).
 
 ## Fase 4 — Runtime (CERRADA, 2026-10-20)
 
