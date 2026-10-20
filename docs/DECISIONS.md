@@ -1435,3 +1435,79 @@ persistencia de `SAD` funciona. **133/133 tests en total — con esto
 los 9 subsistemas del orden de la Fase 4 (bus, IRQ/VBlank, DMA,
 timers, BIOS, PPU, input, guardado, audio) están implementados y
 probados, cerrando la fase (ver `docs/PROGRESS.md`).**
+
+## 2026-10-20 — Fase 5: el código lifteado avanza instantáneo, el
+## hardware solo avanza en los puntos reales donde el juego espera a
+## la BIOS — `VBlankIntrWait` es el único con llamador real confirmado
+
+**Contexto:** primera pieza de la Fase 5 ("primer frame y
+jugabilidad"). Antes de escribir código hubo que resolver una decisión
+de arquitectura real, no solo chica: ¿cómo se entrelaza la ejecución
+de las ~390 funciones lifteadas (que corren como llamadas a C
+normales, instantáneas) con el tiempo real de hardware (PPU/timers/
+DMA, que necesitan avanzar en ciclos reales)?
+
+**Decisión:** el lifter (Fase 3) nunca emitió información de costo en
+ciclos por instrucción — el p-code de Ghidra que usa como entrada no
+la trae de forma directamente utilizable para esto, y agregarla
+retroactivamente a las ~390 funciones ya lifteadas sería una tarea
+enorme fuera de alcance. Alternativa descartada: reescribir el lifter
+para contar ciclos por instrucción (Opción B) — inviable sin rehacer
+buena parte de la Fase 3. **Opción elegida (A):** tratar el código
+lifteado como si ejecutara en tiempo cero, y avanzar el hardware real
+SOLO en los puntos donde el juego real le cede el control a la BIOS
+para esperar algo. Se investigó cuáles de esos puntos tienen de verdad
+un llamador real en esta ROM (`tools/analysis/ghidra_scripts/
+FindSwiCalls.java`, ya corrido en la Fase 4): de toda la familia
+Halt/Stop/IntrWait (`swi 0x02-0x05`), **únicamente `VBlankIntrWait`
+(0x05) tiene un llamador real confirmado** (`FUN_0804c8ec`, el no-op
+aparente de `main()` que en realidad es este wrapper — ver "HLE de
+BIOS" en `docs/HARDWARE.md`). Esto no es una limitación arbitraria: es
+precisamente la confirmación de que esta arquitectura es correcta para
+ESTE juego — su propio bucle principal literalmente solo usa
+`VBlankIntrWait` para sincronizarse, lo que es exactamente el único
+punto de sincronización que esta arquitectura necesita.
+
+**Confirmación adicional de que esto es el diseño correcto, no un
+atajo:** el slot de VBlank en la tabla real de 13 sub-handlers apunta
+a `FUN_0801f680` — la función de **lógica de juego** (gestión de
+"sims", 8 subsistemas) que hace avanzar la simulación un paso por
+frame. Es decir, el mecanismo de hardware real (VBlank IRQ →
+`_user_irq_handler` → sub-handler) **es** el mecanismo por el cual el
+juego real avanza su lógica una vez por frame — `VBlankIntrWait` no es
+un atajo que inventamos, es el punto de sincronización real que el
+juego ya usa.
+
+**Implementado:** `src/runtime/scheduler.c`/`scheduler.h`
+(`scheduler_wait_vblank()`) + el caso `swi 0x05` en
+`src/runtime/bios.c` — detalle técnico completo en
+`docs/HARDWARE.md` ("Fase 5 — Scheduler real y VBlankIntrWait").
+
+**Decisión de diseño menor, mismo criterio que la división por cero de
+la BIOS (Fase 4):** NO se reproduce el cuelgue real de hardware que
+pasaría si un juego llamara `VBlankIntrWait` sin haber habilitado antes
+el IRQ de VBlank — sin llamador real en esta ROM que dependa de ese
+comportamiento, reproducirlo fielmente solo agregaría riesgo de dejar
+el runtime colgado sin ninguna señal clara de por qué.
+
+**Hallazgo real durante el testing (no un bug de este runtime —
+confirmado leyendo los bytes reales de la ROM):** `_user_irq_handler`
+reescribe `IE` después de CADA despacho con una máscara fija
+(`0x20F4`, en su propio literal pool de IWRAM `0x03001ce0`) que NO
+incluye `VBlank`/`HBlank`/`Timer0`/`DMA0-3`/`Keypad` — tras servir
+`VBlank`, `IE` queda en 0 para ese bit. El primer intento de test
+(`tests/runtime/test_bios.c`) asumía que una segunda llamada a
+`VBlankIntrWait` sin re-armar `IE` a mano debía volver a despachar
+igual — **falló, y se investigó la causa raíz en vez de ajustar el
+test para que "pasara igual"** (CLAUDE.md principio 2): se leyó el
+literal pool real byte a byte desde la ROM (offset dentro del blob que
+la copia DMA3 real puebla en IWRAM, ya documentado en Fase 3) y se
+confirmó que es comportamiento REAL, no una falla de `scheduler.c`. El
+test se corrigió para re-armar `IE` entre llamadas (lo que un juego
+real también necesita hacer en algún punto de su propio código, sin
+investigar todavía dónde). Detalle completo en `docs/HARDWARE.md`,
+sección "Controlador de IRQ".
+
+**133/133 tests en total** (se extendió `tests/runtime/test_bios.c`
+existente en vez de agregar un test nuevo — ahora condicional a los 3
+`.c` generados que necesita, mismo patrón que `test_irq`).

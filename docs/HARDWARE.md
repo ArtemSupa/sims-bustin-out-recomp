@@ -1635,6 +1635,27 @@ sub-handlers ya identificada en Fase 1/3.
   tabla real de sub-handlers, y hace el ack de IF; no se reimplementa
   nada de esa lógica en `irq.c`.
 
+**Hallazgo real confirmado en Fase 5 (2026-10-20), leyendo los bytes
+reales de la ROM — no es un bug de este runtime:** `_user_irq_handler`
+tiene un literal pool propio en IWRAM `0x03001ce0` (dentro del blob que
+la copia DMA3 real puebla, ver "Código copiado a IWRAM" más abajo) que
+vale **`0x20F4`** — una máscara que el handler usa, DESPUÉS de servir
+CUALQUIER tipo de interrupción, para reescribir `IE` como
+`mascara & (IE_original & ~bit_recien_servido)`. `0x20F4` solo cubre
+`VCount`/`Timer1`/`Timer2`/`Timer3`/`Serial`/`GamePak` — **no incluye
+`VBlank`, `HBlank`, `Timer0` ni `DMA0-3`/`Keypad`**. Efecto real: apenas
+se sirve, por ejemplo, un `VBlank` real, `IE` queda en `0` para ese bit
+(y para cualquier otro que no esté en la máscara), no solo acked en
+`IF`. Un juego real que dependa de que `VBlank` siga disparando IRQ
+frame tras frame necesariamente tiene que volver a escribir `IE` en
+algún punto de su propio código entre un frame y el siguiente (no se
+investigó todavía DÓNDE — candidato para cuando se investigue
+`FUN_0801f680`, el handler real de VBlank, hoy deferido). Confirmado
+desde `tests/runtime/test_bios.c` (la escena de `VBlankIntrWait`, ver
+"Scheduler" más abajo): una segunda llamada sin re-armar `IE` a mano
+simplemente no vuelve a despachar nada — comportamiento real, no un
+timeout ni un error.
+
 **No hace falta simular el banco de registros IRQ del ARM7TDMI** (modo de
 CPU, `spsr_irq`, etc.): en hardware real, la BIOS (HLE pendiente, no
 shippeada) hace ese trabajo en su propio vector de excepción y después
@@ -2279,3 +2300,68 @@ fórmula documentada en GBATEK, sin una referencia de audio real para
 comparar todavía); qué hace hardware real si se escribe al FIFO
 mientras ya está lleno (GBATEK no lo documenta — se eligió descartar
 el exceso sin crashear).
+
+## Fase 5 — Scheduler real y `VBlankIntrWait` (primera pieza)
+
+**Decisión de arquitectura (ver `docs/DECISIONS.md` para el detalle
+completo):** el código lifteado ejecuta como llamadas a C normales,
+sin costo de ciclos de CPU modelado instrucción por instrucción (el
+lifter nunca emitió esa información). El hardware real (PPU/timers/
+DMA) solo puede avanzar en los puntos donde el juego real le cede el
+control a la BIOS para esperar algo — y el ÚNICO de esos puntos con un
+llamador real confirmado en esta ROM es `VBlankIntrWait` (`swi 0x05`,
+único llamador real: `FUN_0804c8ec`, ver "HLE de BIOS" más arriba).
+`Halt`/`Stop`/`IntrWait` genérico (`swi 0x02-0x04`) siguen sin HLE —
+cero llamadores reales confirmados en toda la ROM, a diferencia de
+`VBlankIntrWait`.
+
+**`src/runtime/scheduler.c`/`scheduler.h` (nuevo):**
+`scheduler_wait_vblank(cpu)` avanza `ppu_step()`+`timer_step()` una
+línea (1232 ciclos) a la vez hasta el próximo cruce estructural a la
+línea 160 (VBlank real), sirviendo CUALQUIER IRQ real que quede
+pendiente en el camino (no solo VBlank) vía la cadena completa real
+(`irq_pending()`→`irq_service()`→`_user_irq_handler`→sub-handler real).
+Límite de seguridad de `PPU_LINES_PER_FRAME+16` líneas que aborta con
+diagnóstico claro si nunca se alcanza (bug real del runtime, no un
+timeout esperable — el cruce a línea 160 es estructural, siempre
+ocurre). **A propósito NO reproduce el cuelgue real de hardware** que
+pasaría si un juego llamara `VBlankIntrWait` sin haber habilitado antes
+el IRQ de VBlank (`DISPSTAT` bit3 + `IE` bit0) — ese es un bug real de
+juego sin llamador real en esta ROM que lo dispare, no vale la pena
+reproducirlo fielmente en un recomp (ver `docs/DECISIONS.md`, mismo
+criterio que la división por cero de la BIOS).
+
+**`src/runtime/bios.c`/`bios.h`: hook registrable, no dependencia
+directa.** `bios.c` NO llama a `scheduler_wait_vblank()` directo —
+eso forzaría `irq_service.c` (y por lo tanto `generated/func_03001ba0.c`
++ `dispatch.c` reales) sobre los ~90 tests de funciones lifteadas que
+hoy linkean `bios.c` sin necesitar nada de eso (usan
+`tests/runtime/mem_test_double.c`, no el bus real). En cambio,
+`bios_set_vblank_wait_hook(fn)` registra el callback; si `swi 0x05` se
+ejecuta de verdad sin que nadie lo haya registrado, `bios_swi()` aborta
+con un mensaje claro (mismo criterio que el resto de `bios.c`: nunca
+adivinar ni fallar en silencio). Mismo patrón arquitectónico ya
+establecido por la separación `irq.c`/`irq_service.c` en la Fase 4.
+
+**Test real de punta a punta** (`tests/runtime/test_bios.c`, extendido
+— ahora condicional a que existan `generated/func_03001ba0.c`/
+`func_0801fa28.c`/`func_0804ccf0.c`, mismo patrón que `test_irq`): usa
+el mismo truco de sustituto ya establecido en `test_irq.c` (slot de
+VBlank, +0x04 en la tabla real de 13, apuntando a `FUN_0801fa28` en vez
+del handler real de VBlank `FUN_0801f680`, que sigue deferido por ser
+lógica de juego sin investigar). Confirma: la espera real llega a la
+línea 160, el IRQ real se dispara (por `ppu.c`, no simulado a mano) y
+se sirve por la cadena completa, `IF` queda ackeado de verdad, y es
+repetible frame tras frame (re-armando `IE` entre llamadas — ver el
+hallazgo de la máscara `0x20F4` en "Controlador de IRQ" más arriba).
+También confirma el caso borde: sin el IRQ de VBlank habilitado en
+`DISPSTAT`, la espera estructural llega igual a línea 160 sin colgarse,
+simplemente sin servir ningún IRQ en el camino. **133/133 tests en
+total** (mismo número que al cerrar la Fase 4 — este test ya existía,
+se extendió en vez de agregar uno nuevo).
+
+**Siguiente paso:** el resto de Fase 5 (main loop real que arranque
+desde `FUN_08000000`, auto-generar la tabla de dispatch desde
+`symbols/functions.csv` en vez de mantenerla a mano, bootear hasta el
+primer frame y comparar contra `tests/golden/boot_120.csv`) sigue sin
+empezar — ver `docs/PROGRESS.md`.

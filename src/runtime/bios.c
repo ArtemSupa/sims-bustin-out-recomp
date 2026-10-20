@@ -10,13 +10,15 @@
  * triviales ("svc N; bx lr") en 0x0804c8c0-0x0804c8f0.
  *
  * Implementadas: Div, CpuSet, CpuFastSet (deterministas, sin depender
- * de ningun loop de ejecucion que no existe todavia). DEFERIDAS a
- * proposito, documentadas en docs/DECISIONS.md (2026-10-19):
- * VBlankIntrWait (necesita el loop real de Fase 5 para "esperar" de
- * verdad), ObjAffineSet (necesita la tabla de seno real de la BIOS, que
- * no se shippea), LZ77UnCompVram/RLUnCompVram (algoritmos de
- * descompresion reales, sin ningun llamador confirmado todavia mas
- * alla del wrapper trivial).
+ * de ningun loop de ejecucion) y VBlankIntrWait (0x05, primera pieza de
+ * la Fase 5 -- via un hook registrable, ver bios.h/scheduler.c, para no
+ * forzar esa dependencia sobre los tests que no la necesitan). DEFERIDAS
+ * a proposito, documentadas en docs/DECISIONS.md: Halt/Stop/IntrWait
+ * generico (0x02-0x04, sin ningun llamador real confirmado en esta ROM,
+ * a diferencia de VBlankIntrWait), ObjAffineSet (necesita la tabla de
+ * seno real de la BIOS, que no se shippea), LZ77UnCompVram/RLUnCompVram
+ * (algoritmos de descompresion reales, sin ningun llamador confirmado
+ * todavia mas alla del wrapper trivial).
  *
  * Numeros sin HLE: abortan con un mensaje claro en vez de seguir como
  * si nada (mismo criterio que dispatch_call() para direcciones no
@@ -88,6 +90,12 @@ static void swi_cpuset_common(CpuState *cpu, int is_fast) {
     }
 }
 
+static BiosVBlankWaitHook g_vblank_wait_hook = NULL;
+
+void bios_set_vblank_wait_hook(BiosVBlankWaitHook hook) {
+    g_vblank_wait_hook = hook;
+}
+
 void bios_swi(CpuState *cpu, uint32_t number) {
     switch (number) {
         case 0x06:
@@ -98,6 +106,23 @@ void bios_swi(CpuState *cpu, uint32_t number) {
             return;
         case 0x0C:
             swi_cpuset_common(cpu, 1);
+            return;
+        case 0x05:
+            /* VBlankIntrWait: unico llamador real confirmado de toda la
+             * familia Halt/Stop/IntrWait en esta ROM (FUN_0804c8ec, ver
+             * docs/HARDWARE.md) -- Halt (0x02)/Stop (0x03)/IntrWait
+             * generico (0x04) siguen sin HLE, caen al default de abajo,
+             * consistente con "no implementar sin llamador real". */
+            if (!g_vblank_wait_hook) {
+                fprintf(stderr,
+                    "bios_swi: VBlankIntrWait (0x05) llamada de verdad "
+                    "pero nadie registro bios_set_vblank_wait_hook() "
+                    "todavia -- hace falta linkear src/runtime/scheduler.c "
+                    "y registrarlo antes de ejecutar codigo lifteado real "
+                    "(ver docs/DECISIONS.md)\n");
+                abort();
+            }
+            g_vblank_wait_hook(cpu);
             return;
         default:
             fprintf(stderr,

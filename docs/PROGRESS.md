@@ -2,25 +2,67 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
-## Fase actual: Fase 5 — Primer frame y jugabilidad (sin empezar, 2026-10-20)
+## Fase actual: Fase 5 — Primer frame y jugabilidad (arrancada, 2026-10-20)
 
-Todavía no arrancó — queda documentado acá para que la próxima sesión
-sepa por dónde seguir, pero no se tocó nada de esto sin que el usuario
-lo pida explícitamente (ver "Cómo trabajar" en `CLAUDE.md`).
+### Hecho
+
+- **Decisión de arquitectura resuelta** (ver `docs/DECISIONS.md` para
+  el detalle completo): el código lifteado ejecuta instantáneo (sin
+  costo de ciclos modelado), y el hardware real (PPU/timers/DMA) solo
+  avanza en los puntos donde el juego real le cede el control a la
+  BIOS para esperar algo — de toda la familia Halt/Stop/IntrWait (`swi
+  0x02-0x05`), solo `VBlankIntrWait` (0x05) tiene un llamador real
+  confirmado en esta ROM. Confirmado además que esto ES el mecanismo
+  real por el que el juego avanza su simulación un paso por frame (el
+  slot de VBlank de la tabla de 13 sub-handlers apunta a la función de
+  lógica de juego real, `FUN_0801f680`), no un atajo inventado.
+- **`VBlankIntrWait` (`swi 0x05`) implementado**
+  (`src/runtime/scheduler.c`/`scheduler.h`, nuevo módulo — primer
+  subsistema de Fase 5): avanza PPU+timers línea por línea hasta el
+  próximo VBlank real, sirviendo cualquier IRQ real pendiente en el
+  camino vía la cadena completa (`irq_service()` → `_user_irq_handler`
+  real → sub-handler real). Conectado a `src/runtime/bios.c` vía un
+  hook registrable (`bios_set_vblank_wait_hook()`) para no forzar esa
+  dependencia sobre los ~90 tests de funciones lifteadas que linkean
+  `bios.c` sin necesitarla.
+- **Hallazgo real durante el testing** (no un bug de este runtime,
+  confirmado leyendo los bytes reales de la ROM): `_user_irq_handler`
+  reescribe `IE` después de cada despacho con una máscara fija
+  (`0x20F4`) que no incluye `VBlank`/`HBlank`/`Timer0`/`DMA0-3`/
+  `Keypad` — un juego real necesita re-armar `IE` entre un frame y el
+  siguiente. Detalle completo en `docs/HARDWARE.md`, sección
+  "Controlador de IRQ".
+- **Test real de punta a punta** (`tests/runtime/test_bios.c`,
+  extendido — ahora condicional a 3 `.c` generados, mismo patrón que
+  `test_irq`): espera real hasta línea 160, IRQ real disparado por
+  `ppu.c` y servido por la cadena completa, `IF` ackeado de verdad,
+  repetible frame tras frame, y el caso borde sin IRQ habilitado
+  (llega igual a línea 160 sin colgarse). **133/133 tests en total**
+  (mismo número que al cerrar la Fase 4 — se extendió un test
+  existente, no se agregó uno nuevo).
 
 ### Próximos pasos (CLAUDE.md)
 
-1. Bootear hasta el primer frame visible y compararlo contra la traza
-   golden (`tests/golden/boot_120.csv`, ya commiteada desde la Fase 2).
-2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
-   corrigiendo la primera divergencia cada vez.
-3. Esto va a requerir, como mínimo: un main loop real que cuente ciclos
-   de CPU (hoy `timer_step()`/`dma_trigger_timing()` existen pero nada
-   los llama todavía), el dispatcher real de saltos indirectos
-   ejecutando las ~390 funciones lifteadas de punta a punta, y resolver
-   el punto pendiente de "Fase 4" sobre cómo inicializar los literal
-   pools de las funciones copiadas a IWRAM en el arranque (ver
+1. Un main loop real que cuente ciclos de CPU y arranque desde el
+   entry point real (`FUN_08000000` → `FUN_080000c0` → `FUN_080000ec`
+   → ... → `main` en `0x08025C0C`, toda la cadena ya confirmada en
+   Fase 3 — ver `docs/HARDWARE.md`).
+2. Auto-generar la tabla de dispatch (`src/runtime/dispatch.c`) desde
+   `symbols/functions.csv` en vez de mantenerla a mano (hoy solo tiene
+   1 entrada) — bloquea poder ejecutar cualquier salto indirecto real
+   más allá de los que ya se investigaron a mano en Fase 3/4.
+3. Resolver el punto pendiente de Fase 3/4 sobre cómo inicializar los
+   literal pools de las funciones copiadas a IWRAM en el arranque (ver
    `docs/DECISIONS.md`).
+4. Bootear hasta el primer frame visible y compararlo contra la traza
+   golden (`tests/golden/boot_120.csv`, ya commiteada desde la Fase 2).
+5. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
+   corrigiendo la primera divergencia cada vez.
+6. Investigar `FUN_0801f680` (el handler real de VBlank, 342 bytes) y
+   sus 8 dependencias sigue deferido — necesario para que el juego
+   avance su simulación real una vez por frame, no solo para que
+   `VBlankIntrWait` "funcione" (que ya funciona, probado con un
+   sustituto, ver "Hecho" arriba).
 
 ## Fase 4 — Runtime (CERRADA, 2026-10-20)
 

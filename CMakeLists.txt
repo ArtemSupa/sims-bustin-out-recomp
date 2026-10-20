@@ -56,25 +56,50 @@ else()
 endif()
 add_test(NAME pcode_ops COMMAND test_pcode_ops)
 
-add_executable(test_bios
-    tests/runtime/test_bios.c
-    src/runtime/bios.c
-    src/runtime/bus.c
-    src/runtime/dma.c
-    src/runtime/save.c
-    src/runtime/irq.c
-    src/runtime/timer.c
-    src/runtime/audio.c
-)
-target_include_directories(test_bios PRIVATE src/runtime)
-target_compile_definitions(test_bios PRIVATE
-    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
-if(MSVC)
-    target_compile_options(test_bios PRIVATE /W4)
-else()
-    target_compile_options(test_bios PRIVATE -Wall -Wextra)
+# Test del HLE de BIOS (src/runtime/bios.c): desde que swi 0x05
+# (VBlankIntrWait, primera pieza de la Fase 5) se prueba con la cadena
+# REAL de dispatch (igual que test_irq -- ver ese target para el
+# detalle completo del patron), este target tambien necesita los 3
+# mismos .c generados y se omite si no existen todavia.
+set(BIOS_TEST_FUNCS 03001ba0 0801fa28 0804ccf0)
+set(BIOS_TEST_SOURCES "")
+set(BIOS_TEST_ALL_EXIST TRUE)
+foreach(FUNC_ADDR ${BIOS_TEST_FUNCS})
+    set(GEN_FILE "${CMAKE_SOURCE_DIR}/generated/func_${FUNC_ADDR}.c")
+    if(NOT EXISTS "${GEN_FILE}")
+        set(BIOS_TEST_ALL_EXIST FALSE)
+        message(STATUS "generated/func_${FUNC_ADDR}.c no existe -- correr "
+            "'python tools/lifter/lift.py --function ${FUNC_ADDR}' para "
+            "generarlo y habilitar el test bios")
+    endif()
+    list(APPEND BIOS_TEST_SOURCES "${GEN_FILE}")
+endforeach()
+if(BIOS_TEST_ALL_EXIST)
+    add_executable(test_bios
+        tests/runtime/test_bios.c
+        src/runtime/bios.c
+        src/runtime/bus.c
+        src/runtime/dma.c
+        src/runtime/save.c
+        src/runtime/irq.c
+        src/runtime/irq_service.c
+        src/runtime/timer.c
+        src/runtime/audio.c
+        src/runtime/ppu.c
+        src/runtime/scheduler.c
+        src/runtime/dispatch.c
+        ${BIOS_TEST_SOURCES}
+    )
+    target_include_directories(test_bios PRIVATE src/runtime)
+    target_compile_definitions(test_bios PRIVATE
+        ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+    if(MSVC)
+        target_compile_options(test_bios PRIVATE /W4)
+    else()
+        target_compile_options(test_bios PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME bios COMMAND test_bios)
 endif()
-add_test(NAME bios COMMAND test_bios)
 
 add_executable(test_bus
     tests/runtime/test_bus.c
