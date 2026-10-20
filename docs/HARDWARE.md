@@ -897,7 +897,7 @@ un test — son candidatos fuertes, no hechos verificados):**
 | `FUN_08039588` (sin probar todavía, mismo patrón que `FUN_080393d4`) | `BLDCNT`, `BLDY` | Candidato fuerte a ser otro `SetFade`, sin confirmar |
 | `FUN_0800109c`, `FUN_08016a48` (llamadas por `main`), `FUN_08049718` | `FIFO_A`/`FIFO_B`, `SOUNDCNT_*`, `DMA1SAD`, `DMA2CNT_H`, `TM1CNT_L`, `DMA3SAD` | Driver de Direct Sound / DMA Sound (mismo mecanismo Timer1+DMA1/DMA2 ya confirmado en Fase 1 — esto parece ser el código de **inicialización**, no el retrigger en IRQ que ya conocíamos en `0x03000004`) |
 | `FUN_0803d45c`, `FUN_0803d850`, `FUN_0803e3a8` | `SIOCNT`, `SIODATA8`, `RCNT`, `IE`, `TM3CNT_H` | Comunicación serie / link cable — coincide con la opción **"GCN Link"** del menú principal (ver traza de Fase 2, `tools/trace/inputs/to_main_menu.csv`). `FUN_0803d6c0` (llamada SIN condición al principio de `FUN_08027cac`, cada vuelta "pesada") **ya CONFIRMADA con test funcional** — ver sección dedicada más arriba. |
-| `FUN_08049870` | `IE`, `TM0CNT_H` | Configuración de Timer0 (posible tick del secuenciador de música, separado del Timer1 de DMA Sound) |
+| `FUN_08049870` | `IE`, `TM0CNT_H` | **CONFIRMADO con test funcional real** (Fase 4, "Motor de timers" más abajo): arranca `TM0` (`TM0CNT_H=0x80`, enable+prescaler `/1`) pero habilita en `IE` el bit de **Timer1** (`0x10`), no el de Timer0 — patrón real de cascada TM0→TM1 para un tick de baja frecuencia útil para el secuenciador de música. |
 | `FUN_0800d3b0` (llamada por `main`) | `BG0CNT`, `BG0HOFS`, `BG0VOFS`, `BG2PA`, `BG3PA` | Inicialización de fondos (scroll + parámetros afines de BG2/BG3) |
 | `FUN_080486b8` | `WIN0H`, `WIN0V` | Configuración de ventanas de recorte (windowing) |
 | `FUN_0801f9f0`, `FUN_0801fa60`, `FUN_0801fa88` | `IE`/`IF` (mismo patrón que `FUN_0801fa28`, la VCount confirmada) | **CONFIRMADO** (re-volcando la tabla real + el bit de IE/IF que cada uno escribe — ver "Código copiado a IWRAM" arriba): `HBlank`, `Timer0` y `Timer3\|Serial` respectivamente. Ya no es hipótesis. |
@@ -1745,4 +1745,73 @@ halfwords desde la misma dirección) + **`FUN_0803513c` real**
 lifteada que dispara una transferencia real de hardware tiene un efecto
 observable más allá de sus propios registros de CPU.
 
-**Siguiente paso:** timers (cuarto subsistema del orden sugerido).
+## Motor de timers (cuarto subsistema)
+
+Implementado en `src/runtime/timer.c`/`timer.h`. 4 canales, direcciones
+reales (GBATEK "Timer Registers") — `TM0CNT_H = 0x04000102` confirmado
+contra datos reales del juego (`FUN_08049870`, 26 bytes, ver abajo).
+
+**Hallazgo real al decodificar `FUN_08049870` (antes documentada de
+forma genérica como "Configuración de Timer0"):** escribe `TM0CNT_H =
+0x80` (enable + prescaler `/1`) — eso sí es configuración de TM0 — pero
+el bit de IRQ que habilita en `IE` es **`0x10` (bit4 = Timer1), NO
+`0x08` (bit3 = Timer0)**. Esto no es un error de la función ni del
+análisis: es el patrón real de "timer de alta precisión por cascada"
+usado en audio GBA — TM0 corre rápido (prescaler `/1`) como contador de
+bajo orden, y cuando TM1 está en modo *count-up* (cascada), TM1 solo
+se incrementa cada vez que TM0 desborda, actuando como el orden alto de
+un contador de 32 bits efectivo — y es TM1 (no TM0) el que dispara el
+IRQ cuando ÉL desborda, dando un tick mucho menos frecuente y útil para
+el secuenciador de música. (No se investigó todavía si TM1 realmente
+queda en modo cascada en otro lugar del código — ese detalle completo
+del driver de audio queda para cuando le toque el turno a ese
+subsistema; lo que importa para ESTA tarea es que el layout de bits de
+`IE`/`TM0CNT_H` que ya se usaba en `irq.h` es correcto, confirmado
+contra datos reales.)
+
+**Modelo del motor** (estado interno en `timer.c`, no solo registros):
+cada canal mantiene `reload` (el valor "latcheado" al escribir
+`CNT_L`), `counter` (el valor en vivo, reflejado en el registro visible
+vía `mem_write8` directo — nunca vía `mem_write16`/`32`, mismo motivo
+que el auto-clear de DMA: evitar re-entrar al motor) y `subticks` (el
+acumulador fraccionario del prescaler, para que llamadas sucesivas con
+cantidades de ciclos que no son múltiplos exactos del prescaler no
+pierdan ni inventen ticks).
+
+- **Escribir `CNT_L`:** siempre actualiza `reload`. Si el canal NO está
+  corriendo, también refleja el valor en el contador visible (así se ve
+  en hardware real antes de arrancar); si YA está corriendo, la
+  escritura no toca el contador en vivo — documentado en GBATEK.
+- **Escribir `CNT_H` con transición 0→1 del bit de enable:** recarga el
+  contador desde `reload` y reinicia el acumulador de prescaler —
+  arranque real de hardware.
+- **`timer_step(cycles)`:** avanza los canales habilitados que NO están
+  en modo cascada consumiendo `cycles` a través de su propio prescaler
+  (`/1`, `/64`, `/256`, `/1024`); los canales 1-3 en modo cascada
+  (*count-up*, bit2 de `CNT_H`) NO consumen ciclos propios — solo
+  avanzan cuando el canal anterior desborda (recursivo: un desborde
+  puede encadenar varios canales si todos tienen cascada activa).
+- **Desborde:** recarga desde `reload`, levanta IRQ si el bit
+  correspondiente está prendido, y cascada al canal siguiente si
+  corresponde.
+
+**Nada dispara `timer_step()` todavía de forma automática** — no existe
+ningún main loop que cuente ciclos de ejecución real (eso es trabajo de
+la Fase 5). Es la primitiva que ese loop va a llamar; por ahora los
+tests la ejercitan de forma sintética, igual que `irq_raise()`/
+`dma_notify_cnt_write()` en los subsistemas anteriores.
+
+**Bug real de TEST (no del motor) encontrado y corregido:** el primer
+intento de `tests/runtime/test_timer.c` dejó estado (`reload`) de un
+escenario filtrarse al siguiente porque el helper de reset solo apagaba
+`CNT_H`, no limpiaba `CNT_L` — ver `docs/DECISIONS.md` (2026-10-19) para
+el detalle completo (incluye el motivo exacto de cada uno de los 2
+asserts que fallaron).
+
+**Test real** (`tests/runtime/test_timer.c`): desborde+recarga+IRQ,
+prescaler fraccionado entre llamadas, cascada TM0→TM1, y `FUN_08049870`
+real arrancando TM0 por el bus real (confirmando que el motor recarga
+el contador de verdad al ver la transición de enable).
+
+**Siguiente paso:** BIOS — HLE de las SWI usadas (quinto subsistema del
+orden sugerido).

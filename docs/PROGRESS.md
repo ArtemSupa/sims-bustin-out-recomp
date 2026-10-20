@@ -83,9 +83,33 @@ timers → BIOS (SWI) → PPU → input → guardado → audio.
   dispara hardware tiene un efecto observable más allá de sus propios
   registros). **124/124 tests en total.**
 
+- **Motor de timers implementado** (`src/runtime/timer.c`/`timer.h`, 4
+  canales). **Confirmado contra datos reales del juego**:
+  `FUN_08049870` (26 bytes, antes documentada genéricamente como
+  "Configuración de Timer0") en realidad arranca `TM0` (`TM0CNT_H=0x80`)
+  pero habilita en `IE` el bit de **Timer1** (`0x10`), no Timer0 — el
+  patrón real de cascada TM0→TM1 para un tick de baja frecuencia (típico
+  de secuenciadores de audio GBA). `bus.c` dispara el motor desde
+  `mem_write16`/`32` cuando se completa `CNT_L` (redirige entero al
+  motor, nunca almacenamiento plano) o `CNT_H` (plano + aviso). El motor
+  mantiene estado interno (`reload` latcheado, `subticks` fraccionario
+  del prescaler) que NO vive en ningún registro visible — fiel al latch
+  real de hardware documentado en GBATEK.
+  **Bug real de TEST (no del motor) encontrado y corregido:** el reset
+  entre escenarios del test no limpiaba `CNT_L`, dejando un `reload`
+  viejo (`0xFFFF`, elegido para forzar un desborde inmediato) filtrarse
+  al escenario siguiente — ver `docs/DECISIONS.md`.
+  **Test real** (`tests/runtime/test_timer.c`): desborde/recarga/IRQ,
+  prescaler fraccionado entre llamadas, cascada TM0→TM1, y
+  `FUN_08049870` real arrancando TM0 por el bus real. **125/125 tests en
+  total.**
+  **Deferido a propósito** (igual que VBlank/HBlank en DMA/IRQ):
+  `timer_step()` no lo dispara nada automático todavía — no existe
+  ningún main loop que cuente ciclos reales de ejecución (Fase 5).
+
 ### Siguiente paso (al retomar)
 
-1. Timers (cuarto subsistema del orden sugerido).
+1. BIOS — HLE de las SWI usadas (quinto subsistema del orden sugerido).
 2. Decidir cómo inicializar los literal pools de funciones copiadas a
    IWRAM (ver el hallazgo en `docs/DECISIONS.md`) — relevante para cuando
    el runtime real tenga que reproducir el copy-to-IWRAM del arranque.

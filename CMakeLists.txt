@@ -14,6 +14,7 @@ add_executable(sims_recomp
     src/runtime/bus.c
     src/runtime/dma.c
     src/runtime/irq.c
+    src/runtime/timer.c
 )
 # src/runtime/irq_service.c todavia no se linkea aca: irq_service() llama
 # a func_03001ba0 (una funcion lifteada de generated/, que no se
@@ -53,6 +54,7 @@ add_executable(test_bus
     src/runtime/bus.c
     src/runtime/dma.c
     src/runtime/irq.c
+    src/runtime/timer.c
 )
 target_include_directories(test_bus PRIVATE src/runtime)
 target_compile_definitions(test_bus PRIVATE
@@ -92,6 +94,7 @@ if(IRQ_TEST_ALL_EXIST)
         src/runtime/dma.c
         src/runtime/irq.c
         src/runtime/irq_service.c
+        src/runtime/timer.c
         src/runtime/dispatch.c
         ${IRQ_TEST_SOURCES}
     )
@@ -116,6 +119,7 @@ if(EXISTS "${DMA_TEST_FUNC_FILE}")
         src/runtime/bus.c
         src/runtime/dma.c
         src/runtime/irq.c
+        src/runtime/timer.c
         "${DMA_TEST_FUNC_FILE}"
     )
     target_include_directories(test_dma PRIVATE src/runtime)
@@ -131,6 +135,34 @@ else()
     message(STATUS "generated/func_0803513c.c no existe -- correr "
         "'python tools/lifter/lift.py --function 0803513c' para "
         "generarlo y habilitar el test dma")
+endif()
+
+# Test del motor de timers (src/runtime/timer.c): escenario sintetico
+# (timer_step) + FUN_08049870 real (configura TM0CNT_H, ya lifteada)
+# por el bus real.
+set(TIMER_TEST_FUNC_FILE "${CMAKE_SOURCE_DIR}/generated/func_08049870.c")
+if(EXISTS "${TIMER_TEST_FUNC_FILE}")
+    add_executable(test_timer
+        tests/runtime/test_timer.c
+        src/runtime/bus.c
+        src/runtime/dma.c
+        src/runtime/irq.c
+        src/runtime/timer.c
+        "${TIMER_TEST_FUNC_FILE}"
+    )
+    target_include_directories(test_timer PRIVATE src/runtime)
+    target_compile_definitions(test_timer PRIVATE
+        ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+    if(MSVC)
+        target_compile_options(test_timer PRIVATE /W4)
+    else()
+        target_compile_options(test_timer PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME timer COMMAND test_timer)
+else()
+    message(STATUS "generated/func_08049870.c no existe -- correr "
+        "'python tools/lifter/lift.py --function 08049870' para "
+        "generarlo y habilitar el test timer")
 endif()
 
 # Tests de funciones lifteadas: generated/ nunca se commitea (contiene

@@ -45,6 +45,7 @@
 
 #include "bus.h"
 #include "dma.h"
+#include "timer.h"
 
 #define BIOS_BASE   UINT32_C(0x00000000)
 #define BIOS_SIZE   UINT32_C(0x00004000)
@@ -267,18 +268,34 @@ void bus_raise_if(uint16_t mask) {
     }
 }
 
-void mem_write16(uint32_t addr, uint16_t value) {
-    addr &= ~UINT32_C(1);
+/* Escritura de 16 bits que puede ser CNT_L de un timer (se redirige
+ * ENTERA al motor, ver timer.c) o CNT_H de un timer (escritura plana
+ * normal + aviso al motor DESPUES) o cualquier otra direccion
+ * (escritura plana sin mas). Factorizado aparte porque mem_write32
+ * necesita el mismo tratamiento partido en sus dos mitades de 16 bits
+ * (ej. un `REG_DMA3CNT = ...`/`REG_TM1CNT = ...` combinado de 32 bits,
+ * patron real ya confirmado para DMA en Fase 3 -- ver dma.c). */
+static void write16_plain_or_special(uint32_t addr, uint16_t value) {
+    if (timer_is_cnt_l(addr)) {
+        timer_notify_cnt_l_write(addr, value);
+        return;
+    }
     write_byte(addr, (uint8_t)(value & 0xFF));
     write_byte(addr + 1, (uint8_t)(value >> 8));
+    if (timer_is_cnt_h(addr)) {
+        timer_notify_cnt_h_write(addr);
+    }
+}
+
+void mem_write16(uint32_t addr, uint16_t value) {
+    addr &= ~UINT32_C(1);
+    write16_plain_or_special(addr, value);
     dma_notify_cnt_write(addr);
 }
 
 void mem_write32(uint32_t addr, uint32_t value) {
     addr &= ~UINT32_C(3);
-    write_byte(addr, (uint8_t)(value & 0xFF));
-    write_byte(addr + 1, (uint8_t)((value >> 8) & 0xFF));
-    write_byte(addr + 2, (uint8_t)((value >> 16) & 0xFF));
-    write_byte(addr + 3, (uint8_t)((value >> 24) & 0xFF));
+    write16_plain_or_special(addr, (uint16_t)(value & 0xFFFF));
+    write16_plain_or_special(addr + 2, (uint16_t)(value >> 16));
     dma_notify_cnt_write(addr);
 }

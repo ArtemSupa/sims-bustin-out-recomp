@@ -962,3 +962,46 @@ dependencia de flags de build a todo el proyecto por un problema de
 organización de código, y oculta la señal real (que `irq_service()` es
 conceptualmente una pieza aparte, con una dependencia que las otras dos
 funciones no tienen) detrás de una opción de compilador.
+
+## 2026-10-19 — Motor de timers: bug real de TEST (no del motor), estado
+## que se filtraba entre escenarios
+
+**Contexto:** al escribir el primer test del motor de timers
+(`tests/runtime/test_timer.c`), dos de los 6 escenarios fallaron al
+primer intento.
+
+**Causa real, confirmada antes de tocar el motor:** `timer.c` guarda el
+valor de recarga (`reload`) como estado INTERNO persistente (no vive en
+ningún registro de memoria visible — es, a propósito, la representación
+del "latch" real de hardware que GBATEK documenta). El helper
+`reset_timers()` del test apagaba los 4 canales (`CNT_H = 0`) entre
+escenarios pero NO volvía a escribir `CNT_L` a 0 — así que el `reload`
+de un escenario quedaba pegado para el siguiente. Dos síntomas
+concretos:
+1. El escenario de cascada usó `TM0CNT_L = 0xFFFF` (para forzar un
+   desborde en el primer tick) y después, en el MISMO escenario, nunca
+   apagó TM0 antes de pedirle al motor que avanzara 5000 ciclos más —
+   con recarga `0xFFFF`, CADA tick individual desborda de inmediato, así
+   que esos 5000 ciclos desbordaron 5000 veces, cascadeando 5000
+   incrementos hacia TM1 (el valor obtenido, `0x1393` = 5011 = 11 + 5000,
+   confirma exactamente esto).
+2. El escenario siguiente (`FUN_08049870` real) heredó ese mismo
+   `reload = 0xFFFF` de TM0 sin darse cuenta — al arrancar el timer real
+   vía la función lifteada, el motor recargó el contador a `0xFFFF`
+   (correcto, fiel al estado que de verdad tenía) y un solo tick lo hizo
+   desbordar de inmediato en vez de llegar a `1` como esperaba el test.
+
+**No es un bug del motor:** en ambos casos el motor hizo exactamente lo
+que su propio estado interno (fielmente mantenido) decía que tenía que
+hacer — el error fue del arnés de prueba, por no re-inicializar un
+estado que vive fuera de los registros visibles. Corregido agregando la
+limpieza de `CNT_L` (que sí resetea `reload` a 0) a `reset_timers()`, y
+apagando explícitamente TM0 antes de la comprobación de "TM1 no se
+mueve por ciclos propios" en el escenario de cascada.
+
+**Lección reforzada (ya aplicada varias veces en Fase 3, ahora en
+infraestructura de runtime):** cuando una pieza del motor mantiene
+estado que NO es visible en un registro de memoria (aquí, el `reload`
+latcheado), cualquier arnés de prueba que reutilice el mismo proceso
+entre escenarios tiene que limpiarlo explícitamente — no alcanza con
+resetear solo lo que se ve por `mem_read`.
