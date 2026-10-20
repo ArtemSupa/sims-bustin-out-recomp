@@ -65,9 +65,44 @@ class FunctionLifter:
                     return True
         return False
 
-    def _is_last_op(self, insn_addr: int, op: PcodeOp) -> bool:
-        last_insn = self.instructions[-1]
-        return insn_addr == last_insn.address and op is last_insn.ops[-1]
+    def _is_stack_pop_then_branch(self, insn_addr: int) -> bool:
+        """True si la instruccion INMEDIATAMENTE ANTERIOR a `insn_addr`
+        (en orden de programa) hace un LOAD que referencia el registro
+        `sp` en algun punto de su computo de direccion -- el idiom real
+        Thumb-1 "pop {rN}; bx rN" (dos instrucciones separadas: primero
+        el LOAD que saca rN de la pila, FUERA de esta instruccion;
+        recien despues, en la instruccion siguiente, el BRANCHIND que
+        salta a ese valor).
+
+        Distingue un retorno real de un DESPACHO real a una tabla (ej.
+        el sub-handler de interrupciones real en `_user_irq_handler`,
+        que TAMBIEN guarda `lr` en algun punto -- para su PROPIO
+        retorno, mas adelante -- pero el valor al que hace BRANCHIND
+        sale de leer `tabla[indice]` en memoria, nunca de la pila).
+        Encontrado como bug real en Fase 5 (ver docs/DECISIONS.md
+        2026-10-20): `saves_lr` solo no alcanza, porque una funcion
+        puede guardar lr para SU PROPIO epilogo y, en un punto
+        anterior, tambien despachar a otra direccion por una razon
+        completamente distinta."""
+        try:
+            idx = next(i for i, insn in enumerate(self.instructions) if insn.address == insn_addr)
+        except StopIteration:
+            return False
+        if idx == 0:
+            return False
+        prev_insn = self.instructions[idx - 1]
+        has_load = False
+        touches_sp = False
+        for op in prev_insn.ops:
+            if op.opcode == "LOAD":
+                has_load = True
+            for vn in op.inputs:
+                if vn.space == "REG" and vn.key == "sp":
+                    touches_sp = True
+            if op.output is not None and op.output.space == "REG" and op.output.key == "sp":
+                touches_sp = True
+        return has_load and touches_sp
+
 
     # ---- helpers de expresion -------------------------------------------------
 
@@ -258,18 +293,30 @@ class FunctionLifter:
             addr_expr = e(0)
             self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
         elif op.opcode == "BRANCHIND":
-            # Heuristica: un BRANCHIND que es la ULTIMA operacion de la
-            # ULTIMA instruccion de la funcion, Y la funcion en algun
-            # momento guardo lr en memoria (push {..., lr} en el
-            # prologo), es el idiom de retorno de Thumb-1/ARMv4T
+            # Heuristica (corregida 2026-10-20 dos veces, ver
+            # docs/DECISIONS.md -- el primer intento fue DEMASIADO
+            # amplio, el segundo lo acota bien):
+            #
+            # Un BRANCHIND es el idiom de retorno Thumb-1/ARMv4T
             # "pop {rN}; bx rN" (no se puede hacer "pop {pc}" directo en
-            # ese ISA) -- no un salto indirecto real. Las dos condiciones
-            # son necesarias: una funcion de una sola instruccion como
-            # "bx r0" (trampolin) tambien tiene su unico BRANCHIND al
-            # final, pero NUNCA guardo lr, asi que no puede ser un
-            # retorno -- es un salto indirecto genuino. Documentado en
-            # docs/DECISIONS.md.
-            if self.saves_lr and self._is_last_op(insn_addr, op):
+            # ese ISA) solo si la funcion en algun momento guardo lr en
+            # memoria (`saves_lr`, para tener algo que restaurar) Y la
+            # instruccion INMEDIATAMENTE ANTERIOR hizo un LOAD que
+            # referencia `sp` (el "pop" real que puso el valor en rN) --
+            # `_is_stack_pop_then_branch()`. Las DOS condiciones hacen
+            # falta: una funcion de una sola instruccion "bx r0"
+            # (trampolin) nunca guardo lr, asi que no puede ser un
+            # retorno. Y una funcion real puede guardar lr para SU
+            # PROPIO epilogo mas adelante, pero tener un BRANCHIND
+            # ANTERIOR que sea un despacho genuino a otra direccion
+            # (ej. `_user_irq_handler` despachando al sub-handler real
+            # leido de una tabla en memoria, NO de la pila) -- exigir
+            # SOLO `saves_lr` clasifico mal ese caso real como retorno
+            # (encontrado y corregido durante la Fase 5: rompia
+            # `_user_irq_handler` de verdad). El chequeo de "la anterior
+            # hizo LOAD desde sp" distingue ambos casos sin necesitar
+            # rastrear el valor completo de principio a fin.
+            if self.saves_lr and self._is_stack_pop_then_branch(insn_addr):
                 self.lines.append("    return;")
             else:
                 addr_expr = e(0)

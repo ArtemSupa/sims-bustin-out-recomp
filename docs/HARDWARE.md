@@ -2444,12 +2444,31 @@ IWRAM-only, igual que pasó con `_user_irq_handler` en su momento — ver
 diagnóstico claro, no por timeout — igual de honesto, solo que ahora
 el fallo es casi instantáneo en vez de tardar 30 segundos).
 
-**Siguiente paso:** agregar `0x03000bf0` a `symbols/functions.csv`
-(dirección real en ROM `0x08FDB068`), liftearlo
-(`tools/lifter/lift.py`), y volver a generar la tabla de dispatch
-(`tools/lifter/gen_dispatch_table.py`) — tarea clásica de Fase 1/3,
-Ghidra ya está disponible en este entorno (`C:/ghidra`). El resto de
-Fase 5 (bootear hasta el primer frame real y comparar contra
-`tests/golden/boot_120.csv`) sigue bloqueado hasta resolver esto, pero
-el patrón ya es conocido y mecánico (puede repetirse varias veces más
-a medida que aparezcan más funciones IWRAM sin descubrir).
+**`FUN_03000bf0` ya lifteada** (helper chico del mixer Sappy/M4A, 88
+bytes, justo antes de `FUN_03000c48` — ver `docs/DECISIONS.md` para el
+detalle completo, incluido un error real cometido y recuperado durante
+el proceso de sembrarla en Ghidra, y un segundo bug real del lifter
+encontrado y corregido de paso). Nuevo script de recuperación
+`tools/analysis/ghidra_scripts/SeedAllFromCsv.java`: re-siembra TODAS
+las funciones de `symbols/functions.csv` de una sola vez (idempotente)
+— útil cada vez que el proyecto de Ghidra necesite reconstruirse desde
+la lista curada en vez de descubrir todo de cero con auto-análisis.
+
+**Bug real del lifter encontrado y corregido (dos veces) durante este
+episodio** (ver `docs/DECISIONS.md` para el detalle completo): el
+heurístico de `BRANCHIND` (cuándo un salto indirecto es un retorno
+real vs. un despacho real) no distinguía bien un retorno anticipado
+legítimo (función con VARIOS puntos de salida) de un despacho real a
+una tabla en una función que TAMBIÉN guarda `lr` para su propio
+epílogo (como `_user_irq_handler`). Corregido verificando que la
+instrucción INMEDIATAMENTE ANTERIOR al `BRANCHIND` haga un `LOAD` real
+desde `sp` (el `pop` real), no solo que la función guarde `lr` en
+algún punto.
+
+**Avanzando: `test_boot` llega ahora a un bloqueo nuevo** —
+`dispatch_call` no resuelve `0x08027EE0` (dirección de ROM, no IWRAM
+esta vez). Mismo patrón mecánico que `0x03000bf0`: agregar a
+`symbols/functions.csv`, liftear, regenerar la tabla de dispatch. El
+resto de Fase 5 (bootear hasta el primer frame real y comparar contra
+`tests/golden/boot_120.csv`) sigue bloqueado hasta terminar de resolver
+esta cadena de funciones sin descubrir, pero el patrón ya es conocido.

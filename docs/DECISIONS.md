@@ -1678,3 +1678,123 @@ análisis estático (igual que `_user_irq_handler` en su momento). Su
 dirección real en ROM es `0x08FDA478 + 0xBF0 = 0x08FDB068` —
 pendiente: agregarla a `symbols/functions.csv` y liftearla (tarea de
 Fase 1/3 clásica, no de Fase 5 en sí).
+
+## 2026-10-20 — `FUN_03000bf0` lifteada (helper real del mixer Sappy/
+## M4A), un bug real del lifter encontrado y corregido DOS veces, y un
+## error real cometido y recuperado durante el proceso (transparencia
+## completa, no se esconde nada)
+
+**`FUN_03000bf0` identificada y lifteada.** Modo ARM (confirmado:
+empieza EXACTO donde termina `FUN_03000b38`, 184 bytes, y el siguiente
+vecino conocido es `FUN_03000c48` — sin huecos, mismo patrón contiguo
+que el resto del blob IWRAM de la copia 1). Tamaño real: 88 bytes
+(`0x03000c48 - 0x03000bf0`). Resultó ser un helper chico del mixer
+Sappy/M4A (escribe un campo de 5 bits en 4 structs de 8 bytes
+contiguos, justo antes de `FUN_03000c48`, el mixer de 1048 bytes) —
+lógica de motor de sonido, no infraestructura de hardware, consistente
+con estar DENTRO del mismo blob IWRAM que el resto del pipeline de
+audio ya documentado.
+
+**Para liftearla hizo falta que Ghidra tuviera una función real
+definida en esa dirección de IWRAM** — no alcanza con que
+`symbols/functions.csv` la liste, Ghidra necesita haberla
+`disassemble()`+`createFunction()` sobre bytes reales. Nuevo script
+`tools/analysis/ghidra_scripts/SeedFunctionAt.java` (ya existía de una
+sesión anterior, reusado) hace esto para una dirección puntual.
+
+**Error real cometido durante el proceso, y cómo se recuperó (sin
+esconderlo):** para sembrar `0x03000BF0`, el primer intento construyó
+un dump sintético de IWRAM cubriendo SOLO la copia 1 (5552 bytes desde
+ROM `0x08FDA478`, el resto en cero) y lo importó con
+`ImportIwramSnapshot.java` — que **reemplaza el bloque IWRAM
+ENTERO**, no lo combina con lo que había. Esto borró el snapshot real
+(capturado con BizHawk en una sesión de Fase 1 anterior, nunca
+guardado en disco — era un archivo de scratch temporal) que cubría
+OTRAS funciones IWRAM reales fuera del rango de la copia 1 (ej.
+`_user_irq_handler` en `0x03001ba0`, y varias en `0x03003xxx`
+pobladas por un mecanismo todavía sin identificar). Resultado:
+`tools/lifter/lift_all.py` pasó de 390/390 a 371/391 (18 funciones
+reales dejaron de poder re-lifterarse).
+
+**Intento de arreglo que lo empeoró todavía más:** para recuperar una
+captura REAL de IWRAM, se corrió `tools/trace/run_trace.py` (BizHawk
+real, SÍ disponible en este entorno) y se consiguió un dump real de
+32KB — pero al reimportarlo se usó
+`tools/analysis/run_ghidra_analysis.py --overwrite --iwram-dump ...`,
+que hace un **`-import` completo con `-overwrite`**: NO actualiza el
+proyecto existente, lo **destruye y lo vuelve a crear desde cero**,
+corriendo el auto-análisis de Ghidra de nuevo desde el principio. Esto
+sobreescribió **todo** el refinamiento manual acumulado a lo largo de
+las Fases 1 y 3 (decenas de `SeedFunctionAt.java` puntuales para
+destinos de `BRANCHIND` resueltos a mano, correcciones de límites de
+función, etc. — trabajo investigativo de varias sesiones, no
+reproducible con un solo comando). Consecuencias reales, descubiertas
+recién al verificar con la suite completa (no se dieron por buenas
+sin probar):
+1. `symbols/functions.csv` quedó SOBREESCRITO por el postScript
+   `ExportFunctionsCsv.java` (327 funciones "redescubiertas" solo con
+   auto-análisis, perdiendo las 391 curadas) — **recuperado con
+   `git checkout -- symbols/functions.csv`** (el archivo SÍ está
+   commiteado, a diferencia de `generated/`/`build/`) y volviendo a
+   aplicar a mano la única adición legítima (`FUN_03000bf0`).
+2. `lift_all.py` cayó a 323/391 (68 funciones reales "perdidas" de la
+   vista de Ghidra, ya no reconocidas como funciones aunque los bytes
+   siguieran ahí).
+
+**Recuperación real, sin adivinar ni regenerar nada a ciegas:**
+`symbols/functions.csv` (ya restaurado desde git) es la fuente de
+verdad real de qué direcciones+modo son funciones reales conocidas —
+no hacía falta "redescubrir" nada, solo decirle a Ghidra de nuevo
+dónde ya se sabía que había una función. Script nuevo
+`tools/analysis/ghidra_scripts/SeedAllFromCsv.java`: lee
+`symbols/functions.csv` completo y vuelve a sembrar (disassemble +
+createFunction, idempotente) cada una de las 391 entradas en una sola
+corrida. Resultado: `lift_all.py` volvió a 391/391 de punta a punta.
+
+**Verificación real post-recuperación (no se asumió que "391/391 al
+generar" significara "correcto"):** al correr la suite completa con
+todo recompilado, aparecieron 4 regresiones reales
+(`bios`/`irq`/`test_func_03001ba0`/`test_func_0803a41c`) — **un
+segundo bug real, distinto, en el fix del heurístico de `BRANCHIND`**
+(ver el punto siguiente), no relacionado con el incidente de Ghidra en
+sí. Encontrarlas y corregirlas ANTES de dar por cerrado este episodio
+es exactamente el criterio de "nada se da por bueno sin una prueba"
+del CLAUDE.md — no se commiteó nada hasta que la suite completa volvió
+a estar en 134/135 verde (el único rojo es `test_boot`, que avanza más
+lejos que antes, el estado esperado).
+
+## 2026-10-20 — Heurístico de `BRANCHIND` corregido una SEGUNDA vez:
+## el primer arreglo (misma fecha, más arriba) fue demasiado amplio
+
+**El primer intento de arreglo** (quitar la condición `_is_last_op`,
+dejar solo `saves_lr`) resolvió el caso real que lo motivó
+(`FUN_08049968`, un retorno anticipado legítimo) pero **rompió
+`_user_irq_handler` de verdad**: esa función TAMBIÉN guarda `lr` (para
+su propio epílogo, más adelante), pero tiene un `BRANCHIND` ANTERIOR
+que es un **despacho real** a la tabla de 13 sub-handlers (lee
+`tabla[índice]` de memoria, arma un nuevo `lr` de retorno, y salta
+ahí) — `saves_lr` solo no alcanza para distinguir "esto es un
+`pop+bx`" de "esto es un despacho a una dirección leída de una tabla".
+
+**Corrección precisa (sin volver al heurístico viejo, que SÍ tenía el
+bug original):** nueva función `_is_stack_pop_then_branch()` en
+`tools/lifter/codegen.py` — un `BRANCHIND` es un retorno real solo si,
+ADEMÁS de `saves_lr`, la instrucción INMEDIATAMENTE ANTERIOR (en orden
+de programa, no la última del archivo) hace un `LOAD` cuya dirección
+referencia el registro `sp` en algún punto de su cómputo — el `pop`
+real que puso el valor en el registro branchado. Verificado
+estructuralmente en ambos casos reales antes de aplicar el cambio (no
+se adivinó):
+- `FUN_08049968` (retorno real): la instrucción anterior hace
+  `mult_addr = sp; r0 = mem_read32(mult_addr)` — SÍ tiene `LOAD` y SÍ
+  referencia `sp`.
+- `_user_irq_handler` (despacho real): la instrucción anterior arma
+  `push {lr}` (solo `STORE`, nunca un `LOAD`) para preparar el
+  retorno DESPUÉS del sub-handler — no pasa el chequeo, clasificado
+  correctamente como despacho.
+
+**134/135 tests en total tras la corrección** (el único rojo,
+`test_boot`, sigue avanzando más lejos en la cadena real de boot cada
+vez que se resuelve un bloqueo — ya no es una regresión, es el
+bloqueo siguiente real: un salto a `0x08027EE0` sin liftear
+todavía).

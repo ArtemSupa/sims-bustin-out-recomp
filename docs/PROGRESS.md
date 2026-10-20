@@ -72,21 +72,41 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
   `0x0D000000`-`0x0DFFFFFF`. Corregido en `src/runtime/save.h`. **El
   boot YA NO SE CUELGA.** Detalle completo (incluida la técnica de
   diagnóstico con `gdb`) en `docs/HARDWARE.md` y `docs/DECISIONS.md`.
-- **Nuevo bloqueo, mucho más simple:** con el fix de arriba, el boot
-  avanza más y choca con `dispatch_call: dirección no resuelta:
-  0x03000BF0` — una función real copiada a IWRAM (mismo memcpy ya
-  confirmado) que nunca apareció en `symbols/functions.csv` (análisis
-  estático no ve código IWRAM-only, igual que pasó con
-  `_user_irq_handler`). Su dirección real en ROM es
-  `0x08FDA478 + 0xBF0 = 0x08FDB068`. **134/134 del resto de la suite
-  sigue en verde; `test_boot` sigue fallando, ahora por un `abort()`
-  limpio e instantáneo en vez de timeout.**
+- **`0x03000BF0` identificada y lifteada** — resultó ser un helper
+  chico del mixer Sappy/M4A (88 bytes, justo antes del mixer real de
+  1048 bytes ya conocido). **Incidente real durante el proceso (ver
+  `docs/DECISIONS.md` para transparencia completa, no se esconde
+  nada):** el primer intento de sembrarla en Ghidra sobreescribió sin
+  querer el snapshot de IWRAM real de una sesión anterior (perdiendo
+  18 funciones reales), y el intento de arreglarlo con
+  `run_ghidra_analysis.py --overwrite` lo empeoró (destruyó TODO el
+  proyecto de Ghidra, perdiendo el refinamiento manual acumulado de
+  Fases 1 y 3 — `symbols/functions.csv` llegó a sobreescribirse con
+  solo 327 funciones auto-descubiertas). **Recuperado por completo**:
+  `git checkout` restauró `symbols/functions.csv` (391 entradas
+  curadas, commiteado); nuevo script
+  `tools/analysis/ghidra_scripts/SeedAllFromCsv.java` re-sembró las
+  391 funciones reales de una sola vez en el proyecto de Ghidra
+  reconstruido. **Verificado con la suite completa, no se asumió que
+  "compila" significara "correcto".**
+- **Bug real del lifter encontrado y corregido (dos veces) durante la
+  recuperación:** el heurístico de `BRANCHIND` (¿es un retorno o un
+  salto indirecto real?) no distinguía bien un retorno anticipado
+  legítimo de un despacho real a una tabla en una función que TAMBIÉN
+  guarda `lr` para su propio epílogo (rompía `_user_irq_handler` de
+  verdad — 4 tests regresaron: `bios`/`irq`/`test_func_03001ba0`/
+  `test_func_0803a41c`). Corregido verificando que la instrucción
+  INMEDIATAMENTE ANTERIOR al `BRANCHIND` haga un `LOAD` real desde
+  `sp`, no solo que la función guarde `lr` en algún punto. **134/135
+  tests en total** (el único rojo es `test_boot`, que ahora avanza
+  más lejos: un salto a `0x08027EE0` sin liftear todavía).
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Agregar `0x03000bf0` a `symbols/functions.csv`** (dirección real
-   en ROM `0x08FDB068`), liftearlo con `tools/lifter/lift.py`, y volver
-   a correr `tools/lifter/gen_dispatch_table.py` — Ghidra ya está
+1. **Agregar `0x08027EE0` a `symbols/functions.csv`** (dirección de
+   ROM esta vez, no IWRAM — más simple), liftearlo con
+   `tools/lifter/lift.py`, y volver a correr
+   `tools/lifter/gen_dispatch_table.py` — Ghidra ya está
    disponible en este entorno (`C:/ghidra`). Patrón mecánico que puede
    repetirse varias veces más a medida que aparezcan otras funciones
    IWRAM sin descubrir.
