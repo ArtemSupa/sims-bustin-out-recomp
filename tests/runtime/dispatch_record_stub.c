@@ -28,3 +28,8 @@ void dispatch_call(CpuState *cpu, uint32_t target) {
     }
     g_dispatch_call_count++;
 }
+
+int dispatch_is_registered(uint32_t addr) {
+    (void)addr;
+    return 0;
+}

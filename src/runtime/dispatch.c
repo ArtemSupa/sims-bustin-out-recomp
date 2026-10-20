@@ -52,3 +52,12 @@ void dispatch_call(CpuState *cpu, uint32_t target) {
         target);
     abort();
 }
+
+int dispatch_is_registered(uint32_t addr) {
+    for (int i = 0; i < DISPATCH_TABLE_LEN; i++) {
+        if (DISPATCH_TABLE[i].address == addr) {
+            return 1;
+        }
+    }
+    return 0;
+}

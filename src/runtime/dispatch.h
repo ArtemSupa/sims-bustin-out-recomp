@@ -17,4 +17,15 @@
  */
 void dispatch_call(CpuState *cpu, uint32_t target);
 
+/* True si `addr` esta en la tabla de esta implementacion particular de
+ * dispatch_call() (sin llamar nada) -- usada por tests/runtime/
+ * test_dispatch_table.c para verificar que generated/dispatch_table.c
+ * (autogenerado, ver tools/lifter/gen_dispatch_table.py) registro TODAS
+ * las funciones conocidas sin tener que ejecutarlas una por una. Las
+ * otras 3 implementaciones de dispatch_call() (dispatch.c, chica y a
+ * mano; dispatch_stub.c/dispatch_record_stub.c, de prueba) tambien la
+ * implementan por consistencia de API, aunque nada mas las llame hoy.
+ */
+int dispatch_is_registered(uint32_t addr);
+
 #endif /* RECOMP_DISPATCH_H */

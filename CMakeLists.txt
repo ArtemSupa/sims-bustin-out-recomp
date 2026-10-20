@@ -365,6 +365,38 @@ else()
 endif()
 add_test(NAME audio COMMAND test_audio)
 
+# Test de la tabla de dispatch COMPLETA (generated/dispatch_table.c,
+# autogenerada por tools/lifter/gen_dispatch_table.py -- primer paso
+# real de la Fase 5): a diferencia de src/runtime/dispatch.c (tabla
+# chica a mano, la usan los tests de abajo), esta linkea TODAS las
+# funciones conocidas de generated/ de una. Se omite si no existe
+# todavia (correr el script despues de lift_all.py).
+set(DISPATCH_TABLE_FILE "${CMAKE_SOURCE_DIR}/generated/dispatch_table.c")
+if(EXISTS "${DISPATCH_TABLE_FILE}")
+    file(GLOB ALL_GENERATED_FUNCS "${CMAKE_SOURCE_DIR}/generated/func_*.c")
+    add_executable(test_dispatch_table
+        tests/runtime/test_dispatch_table.c
+        tests/runtime/mem_test_double.c
+        src/runtime/bios.c
+        "${DISPATCH_TABLE_FILE}"
+        ${ALL_GENERATED_FUNCS}
+    )
+    target_include_directories(test_dispatch_table PRIVATE src/runtime)
+    target_compile_definitions(test_dispatch_table PRIVATE
+        SYMBOLS_CSV_PATH="${CMAKE_SOURCE_DIR}/symbols/functions.csv")
+    if(MSVC)
+        target_compile_options(test_dispatch_table PRIVATE /W4)
+    else()
+        target_compile_options(test_dispatch_table PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME dispatch_table COMMAND test_dispatch_table)
+else()
+    message(STATUS "generated/dispatch_table.c no existe -- correr "
+        "'python tools/lifter/gen_dispatch_table.py' (despues de "
+        "tools/lifter/lift_all.py) para generarlo y habilitar el test "
+        "dispatch_table")
+endif()
+
 # Tests de funciones lifteadas: generated/ nunca se commitea (contiene
 # codigo derivado de la ROM, ver CLAUDE.md principio 5), asi que cada uno
 # tiene que regenerarse localmente con tools/lifter/lift.py antes de que

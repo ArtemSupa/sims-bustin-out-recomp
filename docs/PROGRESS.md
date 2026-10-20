@@ -40,25 +40,37 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
   (llega igual a línea 160 sin colgarse). **133/133 tests en total**
   (mismo número que al cerrar la Fase 4 — se extendió un test
   existente, no se agregó uno nuevo).
+- **Tabla de dispatch autogenerada** (`tools/lifter/
+  gen_dispatch_table.py`, nuevo — segunda pieza de Fase 5): lee
+  `symbols/functions.csv`, confirma qué direcciones ya tienen un
+  `generated/func_<dirección>.c` real, y escribe
+  `generated/dispatch_table.c` (gitignored, hay que correr el script
+  localmente) — una implementación COMPLETA de `dispatch_call()`
+  (390/390 en esta ROM) que CONVIVE con la tabla chica a mano de
+  `src/runtime/dispatch.c` sin reemplazarla (esa la siguen usando los
+  ~90 tests de funciones individuales que no necesitan las 390). Nueva
+  función `dispatch_is_registered(addr)` permite verificar la tabla
+  sin ejecutar ninguna función. **Test nuevo**
+  (`tests/runtime/test_dispatch_table.c`): confirma las 390/390
+  direcciones de `symbols/functions.csv` registradas, leyendo ese CSV
+  en tiempo de ejecución. **134/134 tests en total.**
 
 ### Próximos pasos (CLAUDE.md)
 
 1. Un main loop real que cuente ciclos de CPU y arranque desde el
    entry point real (`FUN_08000000` → `FUN_080000c0` → `FUN_080000ec`
    → ... → `main` en `0x08025C0C`, toda la cadena ya confirmada en
-   Fase 3 — ver `docs/HARDWARE.md`).
-2. Auto-generar la tabla de dispatch (`src/runtime/dispatch.c`) desde
-   `symbols/functions.csv` en vez de mantenerla a mano (hoy solo tiene
-   1 entrada) — bloquea poder ejecutar cualquier salto indirecto real
-   más allá de los que ya se investigaron a mano en Fase 3/4.
-3. Resolver el punto pendiente de Fase 3/4 sobre cómo inicializar los
+   Fase 3 — ver `docs/HARDWARE.md`). Ahora que la tabla de dispatch
+   completa existe (ver "Hecho" arriba), este es el siguiente bloqueo
+   real.
+2. Resolver el punto pendiente de Fase 3/4 sobre cómo inicializar los
    literal pools de las funciones copiadas a IWRAM en el arranque (ver
    `docs/DECISIONS.md`).
-4. Bootear hasta el primer frame visible y compararlo contra la traza
+3. Bootear hasta el primer frame visible y compararlo contra la traza
    golden (`tests/golden/boot_120.csv`, ya commiteada desde la Fase 2).
-5. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
+4. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
-6. Investigar `FUN_0801f680` (el handler real de VBlank, 342 bytes) y
+5. Investigar `FUN_0801f680` (el handler real de VBlank, 342 bytes) y
    sus 8 dependencias sigue deferido — necesario para que el juego
    avance su simulación real una vez por frame, no solo para que
    `VBlankIntrWait` "funcione" (que ya funciona, probado con un

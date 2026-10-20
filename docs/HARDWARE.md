@@ -2360,8 +2360,26 @@ simplemente sin servir ningún IRQ en el camino. **133/133 tests en
 total** (mismo número que al cerrar la Fase 4 — este test ya existía,
 se extendió en vez de agregar uno nuevo).
 
+## Fase 5 — Tabla de dispatch autogenerada (segunda pieza)
+
+`src/runtime/dispatch.c` (la tabla a mano de Fase 3) seguía teniendo
+**una sola entrada** (`func_0801fa28`) — suficiente para los tests
+puntuales de Fase 3/4, pero bloqueante para ejecutar cualquier otro
+salto indirecto real. `tools/lifter/gen_dispatch_table.py` (nuevo) lee
+`symbols/functions.csv`, confirma cuáles direcciones ya tienen un
+`generated/func_<dirección>.c` real, y escribe
+`generated/dispatch_table.c` — una implementación COMPLETA alternativa
+de `dispatch_call()` (390/390 registradas en esta ROM), que CONVIVE
+con `dispatch.c` sin reemplazarla (ver `docs/DECISIONS.md` para el
+porqué). Nueva función `dispatch_is_registered(addr)` en la API
+(`dispatch.h`) permite verificar la tabla completa sin ejecutar
+ninguna de las 390 funciones con un `CpuState` arbitrario.
+
+**Test nuevo** (`tests/runtime/test_dispatch_table.c`, condicional a
+que exista `generated/dispatch_table.c`): lee `symbols/functions.csv`
+en tiempo de ejecución y confirma las 390/390 direcciones registradas.
+**134/134 tests en total.**
+
 **Siguiente paso:** el resto de Fase 5 (main loop real que arranque
-desde `FUN_08000000`, auto-generar la tabla de dispatch desde
-`symbols/functions.csv` en vez de mantenerla a mano, bootear hasta el
-primer frame y comparar contra `tests/golden/boot_120.csv`) sigue sin
-empezar — ver `docs/PROGRESS.md`.
+desde `FUN_08000000`, bootear hasta el primer frame y comparar contra
+`tests/golden/boot_120.csv`) sigue sin empezar — ver `docs/PROGRESS.md`.

@@ -13,3 +13,8 @@ void dispatch_call(CpuState *cpu, uint32_t target) {
     fprintf(stderr, "dispatch_stub: salto indirecto no esperado en los tests, destino=0x%08X\n", target);
     abort();
 }
+
+int dispatch_is_registered(uint32_t addr) {
+    (void)addr;
+    return 0;
+}

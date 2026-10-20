@@ -1511,3 +1511,58 @@ sección "Controlador de IRQ".
 **133/133 tests en total** (se extendió `tests/runtime/test_bios.c`
 existente en vez de agregar un test nuevo — ahora condicional a los 3
 `.c` generados que necesita, mismo patrón que `test_irq`).
+
+## 2026-10-20 — Fase 5: tabla de dispatch autogenerada (no reemplaza
+## la tabla chica a mano, convive con ella)
+
+**Contexto:** `src/runtime/dispatch.c` (el dispatcher real para saltos
+indirectos) tenía desde la Fase 3 una `DISPATCH_TABLE` mantenida 100% a
+mano, con **una sola entrada** (`func_0801fa28`, la VCount) — su propio
+comentario de cabecera ya marcaba esto como pendiente: "todavía no hay
+automatización que la genere sola a partir de symbols/functions.csv".
+Sin resolver esto, cualquier intento de ejecutar código lifteado real
+más allá de los pocos casos investigados a mano en Fase 3/4 (saltos
+indirectos a direcciones no registradas) abortaría de inmediato.
+
+**Decisión: NO tocar `src/runtime/dispatch.c`.** Sigue siendo la tabla
+chica a mano, y la siguen usando los ~90 tests de funciones
+individuales (`add_lifted_function_test(... REAL_DISPATCH)`) que solo
+necesitan linkear un puñado de funciones, no las ~390 completas —
+cambiar ese archivo para incluir las 390 forzaría que CADA uno de esos
+~90 tests linkee los 390 `.c` de `generated/`, un cambio de alcance
+mucho mayor al problema que resuelve cada uno de ellos.
+
+**En cambio: `tools/lifter/gen_dispatch_table.py` (nuevo)** lee
+`symbols/functions.csv`, chequea cuáles de esas direcciones YA tienen
+un `generated/func_<dirección>.c` real, y escribe
+`generated/dispatch_table.c` — una implementación COMPLETA alternativa
+de `dispatch_call()` (mismo nombre de función, mismo header
+`dispatch.h`, intercambiable con `dispatch.c` a nivel de link, mismo
+patrón ya establecido por `dispatch_stub.c`/`dispatch_record_stub.c`).
+**Este archivo de salida vive en `generated/` (gitignored) y no se
+commitea** — aunque no embebe datos de la ROM en sí, es código
+DERIVADO de qué funciones existen localmente en ese momento, mismo
+criterio que el resto de `generated/` (CLAUDE.md principio 5); hay que
+volver a correrlo cada vez que se lifteen funciones nuevas, igual que
+`lift.py`/`lift_all.py`.
+
+**Nueva función en la API: `dispatch_is_registered(addr)`** (agregada
+a `dispatch.h`, implementada en las 4 variantes de `dispatch_call()`
+que ya existían, incluida la nueva) — busca en la tabla SIN llamar
+nada. Permite un test real y seguro de la tabla completa
+(`tests/runtime/test_dispatch_table.c`) que verifica las 390
+direcciones de `symbols/functions.csv` (leído en tiempo de ejecución,
+nunca se desincroniza de la lista real) sin tener que EJECUTAR las 390
+funciones con un `CpuState`/memoria arbitrarios — varias asumen una
+pila o punteros válidos que un setup genérico no puede garantizar, y
+la corrección de cada función individual ya se verifica en su propio
+test de Fase 3 con el setup real que le corresponde; el alcance de
+este test es solo "¿la tabla conoce esta dirección?", no "¿la función
+hace lo correcto?".
+
+**Test nuevo** (`test_dispatch_table`, condicional a que exista
+`generated/dispatch_table.c`, mismo patrón `if(EXISTS)` ya usado en
+todo el CMakeLists): confirma las 390/390 direcciones registradas, más
+dos casos puntuales ya confirmados (VCount, `_user_irq_handler`) y una
+dirección inventada que correctamente NO aparece. **134/134 tests en
+total.**
