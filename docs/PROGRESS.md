@@ -157,25 +157,36 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Mapear la tabla de function-pointers del mixer de audio
-   (`FUN_03000c48`)** — ver `docs/DECISIONS.md` 2026-10-21 (segunda
-   entrada del día): `0x030004da` SÍ se resolvió (no era un `BL` sin
-   fusionar, era un simple `b` hacia una rutina de audio real) pero
-   expuso un bloqueo más interesante: esa rutina usa el `LR` heredado
-   de una llamada por SALTO INDIRECTO (`mov lr,pc`/`bx r6`, no un `bl`
-   fijo) para calcular dinámicamente su destino, y el resultado cae en
-   medio de `_user_irq_handler` — hipótesis fuerte de otro caso de
-   código compartido entre rutinas no relacionadas obviamente, sin
-   confirmar con una segunda fuente de evidencia todavía. Encontrar
-   TODAS las entradas de esa tabla (no solo la alcanzada en esta
-   ejecución de `test_boot`) es el paso real pendiente.
-2. Seguir el patrón mecánico (`discover_and_lift.py`) para cualquier
-   otro salto sin resolver que vaya apareciendo en `test_boot` fuera de
-   este bloqueo.
-3. Una vez resuelto: bootear hasta el primer frame visible y
-   compararlo contra la traza golden (`tests/golden/boot_120.csv`, ya
-   commiteada desde la Fase 2).
-4. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
+1. **`test_boot` llegó al límite real de la arquitectura actual de
+   timing** (ver `docs/DECISIONS.md` 2026-10-21, tercera entrada del
+   día): se mapeó la tabla completa de function-pointers del mixer
+   (16 entradas reales) y se confirmó contra BizHawk real
+   (`tools/trace/exec_probe.lua`/`mem_probe.lua`, nuevos) que el
+   bloqueo en `0x03001C1C` es la misma limitación de timing ya
+   documentada (código lifteado instantáneo) manifestándose de nuevo:
+   el juego real nunca activa esa voz específica de audio en los
+   primeros 300 frames reales, mientras que `test_boot` llega a
+   decidir reproducirla en su primer VBlank. Seguir el camino hasta su
+   conclusión confirma el límite: termina en `dispatch_call(0x0)` (un
+   salto a NULL, código real ejecutado con contexto de IRQ equivocado,
+   no resoluble con más lifting). **Avanzar más allá requiere la
+   decisión de arquitectura mayor ya identificada antes (modelar algún
+   costo de ciclos) — no hay más bloqueos mecánicos que resolver en
+   esta dirección sin eso.**
+2. Si se decide abordar el modelado de ciclos: diseñar el mecanismo
+   (costo aproximado por instrucción/tipo de operación en el lifter,
+   o un esquema distinto de avance de tiempo entre llamadas) — cambio
+   de arquitectura grande, amerita su propia sesión dedicada.
+3. Alternativamente, sin tocar timing: seguir el patrón mecánico
+   (`discover_and_lift.py`) para cualquier OTRO camino de `test_boot`
+   que no pase por el mixer de audio (ej. aumentando `FRAME_LIMIT` en
+   `tests/runtime/test_boot.c` no ayudaría — el problema no es cuántos
+   VBlanks pasan, es que la lógica de audio entre medio corre sin
+   relación al tiempo real).
+4. Una vez resuelto (o evitado): bootear hasta el primer frame visible
+   y compararlo contra la traza golden (`tests/golden/boot_120.csv`,
+   ya commiteada desde la Fase 2).
+5. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 
 ## Fase 4 — Runtime (CERRADA, 2026-10-20)

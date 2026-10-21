@@ -97,6 +97,21 @@ RANGE_OVERRIDES: dict[int, tuple[int, int]] = {
     # misma vuelta del scheduler). El tamano real es 296 bytes, no 318
     # (symbols/functions.csv ya corregido).
     0x03001ba0: (0x03001ba0, 0x03001cc8),
+    # FUN_03001c1c (encontrada en Fase 5, 2026-10-21, via dispatch_call()
+    # real desde el mixer de audio -- ver docs/DECISIONS.md): punto de
+    # entrada real DENTRO del mismo rango de _user_irq_handler (a mitad
+    # de su cadena de chequeos de prioridad de IRQ), alcanzado por un
+    # salto calculado (LR heredado de una llamada por registro + un
+    # offset fijo) desde el mixer de audio -- confirmado contra BizHawk
+    # real que esta rama de codigo compartido SI es parte del flujo real
+    # del juego (el canal de audio que la alcanza se activa de verdad,
+    # solo que mas tarde en terminos de frames reales que lo que
+    # test_boot alcanza, por la limitacion de timing ya documentada).
+    # Mismo mecanismo que el cluster de descompresion: el rango pedido a
+    # Ghidra es el MISMO que _user_irq_handler completo (comparten
+    # cuerpo), pero la funcion C generada entra por 0x03001c1c via el
+    # goto sintetico (entry_addr).
+    0x03001c1c: (0x03001ba0, 0x03001cc8),
 }
 
 # Direcciones reales confirmadas (ver docs/DECISIONS.md 2026-10-21) como

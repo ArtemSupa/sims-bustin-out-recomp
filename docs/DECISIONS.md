@@ -2137,3 +2137,70 @@ se agregó nada para `0x03001C1C` — eso queda pendiente.
 **134/134 tests siguen en verde.** `test_boot` avanza hasta este punto
 (un paso más adentro de la cadena de audio real que antes) y se
 detiene ahí, documentado como el siguiente paso real de investigación.
+
+## 2026-10-21 (continuación) — `0x03001C1C` confirmado: código real
+## compartido entre audio e IRQ, pero `test_boot` lo alcanza con
+## contexto equivocado — LÍMITE REAL de la arquitectura de timing
+## ya documentada, no un bug nuevo
+
+Se mapeó la tabla completa de function-pointers del mixer de audio
+(`FUN_03000c48`, cargada vía el literal `0x03001078` → `0x08D6F4A4`,
+confirmado idéntico en Ghidra y en nuestra ejecución real con gdb): 16
+entradas reales de 4 bytes (64 bytes), agrupadas en 2 bloques de 8
+"slots" — después de la entrada 15 el contenido es literalmente un
+string de metadata RCS/CVS (`$Id: ...`) de una librería de audio
+comercial, confirmando que la tabla termina exactamente ahí. El índice
+real se calcula como la SUMA de dos bytes de la estructura del canal
+(`struct[0x20] + struct[0x21]`) — confirmado con gdb: `8 + 0 = 8`,
+exactamente el slot que alcanza `0x030009b0`.
+
+**Se siguió la cadena de saltos de OTRA voz (slot 0, `0x03000728`) para
+comparar:** `0x03000728` → `0x03000252` → `0x030005f2` → `0x03000aae`
+(`pop {...,pc}` real, retorno normal) — **ninguna instrucción `bl`
+rara, ningún salto hacia código de IRQ.** Esto confirma que el patrón
+extraño es específico del slot 8, no un mecanismo genérico de todas
+las voces.
+
+**Verificado contra BizHawk real con una herramienta nueva
+(`tools/trace/exec_probe.lua`, instrumenta `event.onmemoryexecute` para
+confirmar si una dirección es alcanzada de verdad durante el
+arranque):** el juego real **NUNCA ejecuta `0x03001C1C`, `0x030004da`
+NI `0x030009b0`** en los primeros 40 frames — ni siquiera llega al
+punto del mixer donde se carga `r6` desde la tabla (`0x03000d08`).
+**Confirmado con otra herramienta nueva (`tools/trace/mem_probe.lua`,
+vuelca memoria real tras N frames):** la estructura del canal 0 está
+completamente en CERO (silencio) tras 25 frames reales, y **recién
+tras 300 frames reales el canal 0 se activa** (con datos reales de un
+sonido) — pero **nunca el slot 8**, ni en 300 frames.
+
+**Conclusión: esto es la misma limitación de timing ya documentada
+(código lifteado ejecuta instantáneo, sin costo de ciclos) manifestada
+de una forma nueva, no un bug de traducción.** La lógica de juego que
+decide "reproducir el sonido/voz 8" corre sin relación al paso real
+del tiempo en nuestro modelo — `test_boot` llega a esa decisión en su
+primer VBlank real, mientras que el juego real tardaría muchísimos
+frames reales (más de los que alcanzamos a probar) en llegar al mismo
+punto, si es que ese slot específico se usa en algún momento normal del
+juego. Se lifteó `FUN_03001c1c` igual (mismo mecanismo que el cluster
+de descompresión: `entry_addr`/`--range-start` apuntando dentro del
+rango ya conocido de `_user_irq_handler`, en `tools/lifter/
+lift_all.py`) — es una traducción fiel y correcta de código real, no
+descartable. **Seguirla hasta su conclusión natural confirma el límite
+real:** el código, al ejecutarse con `r1` heredado del contexto de
+audio (no el `IE&IF` real de una interrupción genuina), calcula un
+índice inválido en la tabla real de sub-handlers (`0x03004290`) y
+termina en `dispatch_call(0x0)` — un salto a NULL, un callejón sin
+salida genuino, confirmado con gdb que ocurre exactamente en el punto
+de lectura de esa tabla dentro de `FUN_03001c1c`.
+
+**Esto es el límite práctico real de `test_boot` con la arquitectura
+actual** (sin modelar ciclos de CPU, decisión ya tomada y documentada
+en Fase 5): avanzar más allá requeriría la misma decisión de
+arquitectura mayor ya identificada antes (agregar algún costo
+aproximado de ciclos, o cambiar cómo avanza el tiempo entre llamadas),
+no otro bug puntual para corregir. **134/134 tests, 0 regresiones.**
+Herramientas nuevas reutilizables: `tools/trace/exec_probe.lua`
+(confirma si una dirección se ejecuta de verdad durante N frames
+reales) y `tools/trace/mem_probe.lua` (vuelca memoria real tras N
+frames) — ambas usan la API correcta de esta versión de BizHawk
+(`event.onmemoryexecute`, `emu.frameadvance`/`memory.readbyterange`).
