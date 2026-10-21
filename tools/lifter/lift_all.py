@@ -44,13 +44,21 @@ GENERATED_DIR = ROOT / "generated"
 # el p-code por RANGO (ExportPcodeRange.java) en vez de por el Function
 # de cada una. Tamanos reales y el porque de cada rango en
 # docs/DECISIONS.md (2026-10-19).
-RANGE_OVERRIDES: dict[int, int] = {
-    0x08000334: 0x080003fc,
-    0x080003ac: 0x080003fc,
-    0x080003c8: 0x080003fc,
-    0x030033b8: 0x03003480,
-    0x03003430: 0x03003480,
-    0x0300344c: 0x03003480,
+# Cada valor es (range_start, range_end): el rango real que hace falta
+# pedirle a Ghidra. `range_start` es igual a la direccion (la clave)
+# para los casos originales -- distinto SOLO cuando la propia entrada
+# real salta hacia ATRAS a una direccion anterior a si misma dentro de
+# la MISMA rutina compartida (ver FUN_030034b0 mas abajo y
+# docs/DECISIONS.md 2026-10-20: entry_addr en FunctionLifter/codegen.py
+# hace que la funcion C generada siga entrando por la direccion real
+# aunque el rango exportado arranque antes).
+RANGE_OVERRIDES: dict[int, tuple[int, int]] = {
+    0x08000334: (0x08000334, 0x080003fc),
+    0x080003ac: (0x080003ac, 0x080003fc),
+    0x080003c8: (0x080003c8, 0x080003fc),
+    0x030033b8: (0x030033b8, 0x03003480),
+    0x03003430: (0x03003430, 0x03003480),
+    0x0300344c: (0x0300344c, 0x03003480),
     # FUN_03003370 (encontrada en Fase 5, 2026-10-20, via
     # dispatch_call() real durante el intento de boot): Ghidra, en modo
     # ARM sin auto-analisis completo, le calcula un cuerpo de 608 bytes
@@ -61,7 +69,54 @@ RANGE_OVERRIDES: dict[int, int] = {
     # con el cluster Elias-gamma de 030033b8/03003430/0300344c -- el
     # lifter NO levanto MalformedFunctionBoundaryError, que si hubiera
     # pasado con un solape real).
-    0x03003370: 0x030033b8,
+    0x03003370: (0x03003370, 0x030033b8),
+    # FUN_030034b0 (encontrada en Fase 5, 2026-10-20, via dispatch_call()
+    # real): rutina de descompresion (LZ77/RLE) con varios puntos de
+    # entrada compartidos. Esta entrada en particular salta hacia atras
+    # a 0x03003484 (dentro de su propio flujo, no un error de limites) --
+    # el rango tiene que arrancar ahi para no disparar
+    # MalformedFunctionBoundaryError, pero la funcion C sigue entrando
+    # por 0x030034b0 (goto sintetico al inicio, ver entry_addr en
+    # codegen.py). Comparte el mismo final real (0x03003698, el `bx lr`
+    # autentico) que los 3 lectores de bitstream de arriba -- NO es una
+    # coincidencia: esas 3 son las primitivas de bits que esta rutina
+    # mas grande usa.
+    0x030034b0: (0x03003484, 0x03003698),
+    # _user_irq_handler (0x03001ba0, Fase 4): su tamano original (318
+    # bytes) estaba MAL -- confirmado con evidencia cruzada real
+    # (docs/DECISIONS.md 2026-10-21): la zona 0x03001ca0-0x03001cc8 (el
+    # verdadero final, el `bx lr` real que CIERRA el ciclo
+    # push-dispatch-pop) estaba analizada por Ghidra en modo THUMB en
+    # vez de ARM (heredado de un analisis automatico viejo), generando
+    # p-code sin sentido que el lifter traducia a codigo basura
+    # inalcanzable. Confirmado via volcado crudo de palabras (DumpDwords)
+    # + re-siembra en modo ARM (ReseedFunctionAt): esa zona es real,
+    # contiene la restauracion de IE/SPSR tras despachar al sub-handler
+    # (el `ldmia sp!,{r0,r1,r2,r3,lr}` + `strh` que faltaba, la causa
+    # real de que IE quedara en 0 tras servir VBlank+VCount+Timer1 en la
+    # misma vuelta del scheduler). El tamano real es 296 bytes, no 318
+    # (symbols/functions.csv ya corregido).
+    0x03001ba0: (0x03001ba0, 0x03001cc8),
+}
+
+# Direcciones reales confirmadas (ver docs/DECISIONS.md 2026-10-21) como
+# rutinas de "esperar una interrupcion ya ocurrida" sin pasar por swi --
+# llamadas DIRECTO por otras funciones lifteadas (BL a una direccion ya
+# conocida, resuelto como llamada C directa por el lifter, no via
+# dispatch_call), asi que necesitan presync_addrs (ver codegen.py) para
+# no quedarse esperando por siempre un bit que ningun IRQ real llega a
+# escribir en nuestro modelo de ejecucion instantanea. Cada valor es la
+# direccion de instruccion donde insertar el presync -- la etiqueta del
+# LOOP que chequea el bit, NUNCA el inicio de la funcion (que todavia
+# limpia el flag de una espera anterior, ver codegen.py).
+#
+# FUN_0801f970 (loop en 0x0801f980): limpia bit0 de la palabra de flags
+# de software en IWRAM 0x03001da0 y hace polling de ese mismo bit -- el
+# que FUN_0801f680 (el handler real de VBlank, mismo literal pool
+# 0x03001da0) de verdad pone en 1, con la misma convencion de bits ya
+# confirmada para VCount/HBlank/Timer0/Timer3 en docs/HARDWARE.md.
+PRESYNC_ADDRS_BY_FUNC: dict[int, frozenset[int]] = {
+    0x0801f970: frozenset({0x0801f980}),
 }
 
 
@@ -116,9 +171,9 @@ def main() -> int:
         if RANGE_OVERRIDES:
             print(f"Exportando p-code por rango para {len(RANGE_OVERRIDES)} "
                   "función(es) con límites mal puestos (ver docs/DECISIONS.md)...")
-            for addr, range_end in RANGE_OVERRIDES.items():
+            for addr, (range_start, range_end) in RANGE_OVERRIDES.items():
                 range_path = Path(tmpdir) / f"range_{addr:08x}.txt"
-                export_pcode_range(f"{addr:08x}", f"{range_end:08x}", ghidra_dir, range_path)
+                export_pcode_range(f"{range_start:08x}", f"{range_end:08x}", ghidra_dir, range_path)
                 all_instructions[addr] = parse_pcode_file(str(range_path))
 
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)
@@ -132,7 +187,10 @@ def main() -> int:
             results.append((addr, "sin_pcode", "no se encontraron instrucciones"))
             continue
         try:
-            lifter = FunctionLifter(addr, instructions, known_funcs)
+            entry_addr = addr if addr in RANGE_OVERRIDES else None
+            presync_addrs = PRESYNC_ADDRS_BY_FUNC.get(addr, frozenset())
+            lifter = FunctionLifter(addr, instructions, known_funcs, entry_addr=entry_addr,
+                                     presync_addrs=presync_addrs)
             c_source = lifter.generate()
         except UnsupportedOpcodeError as e:
             results.append((addr, "no_soportado", str(e)))

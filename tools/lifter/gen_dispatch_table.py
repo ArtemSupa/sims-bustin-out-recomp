@@ -50,6 +50,7 @@ HEADER = """/* AUTOGENERADO por tools/lifter/gen_dispatch_table.py -- NO EDITAR 
 
 #include "cpu.h"
 #include "dispatch.h"
+#include "dispatch_hook.h"
 
 """
 
@@ -65,6 +66,7 @@ static const DispatchEntry DISPATCH_TABLE[] = {{
 static const int DISPATCH_TABLE_LEN = (int)(sizeof(DISPATCH_TABLE) / sizeof(DISPATCH_TABLE[0]));
 
 void dispatch_call(CpuState *cpu, uint32_t target) {{
+    dispatch_run_presync_hook(cpu, target);
     for (int i = 0; i < DISPATCH_TABLE_LEN; i++) {{
         if (DISPATCH_TABLE[i].address == target) {{
             DISPATCH_TABLE[i].func(cpu);

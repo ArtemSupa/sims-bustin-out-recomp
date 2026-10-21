@@ -59,6 +59,14 @@ int main(void) {
      * resto en 0 para que la cadena de prioridad (Timer3|Serial, VBlank)
      * no matchee antes y caiga justo en el chequeo de VCount. */
     mem_write32(IE_IF_ADDR, 0x00040004u);
+    /* IME ya tiene que estar en 1 ANTES de llamar: en hardware real, el
+     * handler solo se invoca cuando irq_pending() es verdadero, que
+     * exige IME&1 -- nunca se llega aca con IME=0. El tramo final de la
+     * funcion (confirmado 2026-10-21, ver docs/DECISIONS.md: bug real de
+     * modo ARM/THUMB en 0x03001ca0-0x03001cc8) restaura IME al valor que
+     * tenia AL ENTRAR, asi que dejarlo en 0 (el default del struct)
+     * verificaria un estado que nunca ocurre en la practica. */
+    mem_write16(0x04000208u, 0x0001u);
 
     /* Estado que necesita func_0801fa28 (la VCount real) -- mismo setup
      * que tests/runtime/test_func_0801fa28.c */

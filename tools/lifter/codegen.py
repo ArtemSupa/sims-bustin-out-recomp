@@ -41,8 +41,50 @@ class MalformedFunctionBoundaryError(Exception):
 
 
 class FunctionLifter:
-    def __init__(self, func_addr: int, instructions: list[Instruction], known_funcs: set[int]):
+    def __init__(self, func_addr: int, instructions: list[Instruction], known_funcs: set[int],
+                 entry_addr: int | None = None, presync_addrs: frozenset[int] = frozenset()):
+        """`presync_addrs`: direcciones de INSTRUCCION (no necesariamente
+        el inicio de la funcion) donde insertar una llamada a
+        `dispatch_run_presync_hook()` (src/runtime/dispatch_hook.c) justo
+        antes de traducir esa instruccion puntual -- para las pocas
+        rutinas reales, confirmadas con evidencia cruzada (ver
+        docs/DECISIONS.md 2026-10-21), que son "esperar una interrupcion
+        ya ocurrida" llamadas DIRECTO por otra funcion lifteada (no via
+        dispatch_call -- el lifter emite una llamada C directa para
+        cualquier BL a una direccion ya conocida, asi que el hook de
+        dispatch_call() nunca las ve).
+
+        Tiene que ir en la direccion donde arranca el CHEQUEO del bit
+        (tipicamente la etiqueta de loop, ej. 0x0801f980 dentro de
+        FUN_0801f970), NO al principio de la funcion: estas rutinas
+        primero LIMPIAN su propio flag pendiente (de una espera
+        anterior) y recien despues hacen polling esperando que se
+        vuelva a prender -- si el presync corriera antes de esa limpieza,
+        el real IRQ service que dispara dejaria el bit prendido para
+        despues ser limpiado por la propia funcion, nunca visto por el
+        loop. Puesto en el loop, cada vuelta hace avanzar hardware real
+        antes de chequear, asi que el bit que termina leyendo esa rutina
+        es el que de verdad escribio el IRQ real, nunca un valor
+        inventado.
+
+        `entry_addr`: solo hace falta cuando la ejecucion REAL no
+        arranca en la primera instruccion del rango exportado -- caso
+        real encontrado en Fase 5 (ver docs/DECISIONS.md 2026-10-20):
+        un punto de entrada real (ej. 0x030034b0, un destino autentico
+        de dispatch_call, confirmado NO ser el inicio natural de ningun
+        bloque) cuyo propio flujo salta hacia ATRAS a una direccion
+        ANTERIOR a si mismo, que a su vez tiene que estar incluida en
+        el rango exportado para que ese salto hacia atras no dispare
+        MalformedFunctionBoundaryError (el salto es real, no un error
+        de limites). El rango pedido a Ghidra arranca antes
+        (`--range-start`, lift.py), pero la funcion C generada sigue
+        entrando por `entry_addr` (un `goto` inicial salta directo
+        ahi, sin ejecutar el preambulo que solo hace falta cuando se
+        llega por el salto hacia atras real, no por una llamada
+        externa nueva)."""
         self.func_addr = func_addr
+        self.entry_addr = entry_addr if entry_addr is not None else func_addr
+        self.presync_addrs = presync_addrs
         self.instructions = instructions
         self.known_funcs = known_funcs
         self.insn_addrs = {insn.address for insn in instructions}
@@ -319,9 +361,25 @@ class FunctionLifter:
             if self.saves_lr and self._is_stack_pop_then_branch(insn_addr):
                 self.lines.append("    return;")
             else:
+                # NO agregar "return;" aca (a diferencia del caso de
+                # arriba): un despacho genuino (ej. `_user_irq_handler`
+                # saltando al sub-handler real) es, en la practica, una
+                # LLAMADA que SI vuelve -- el LR fue guardado en pila
+                # ANTES (en el prologo real), y el sub-handler, al
+                # terminar, hace su propio "pop {pc}" que retoma la
+                # ejecucion justo DESPUES de este punto, no al llamador
+                # original. Bug real encontrado en Fase 5
+                # (docs/DECISIONS.md 2026-10-21): con el "return;" de
+                # mas, el codigo generado DESPUES de este punto (ya
+                # traducido, incluida la reescritura real de IE que
+                # restaura el valor completo tras servir una
+                # interrupcion) quedaba generado pero INALCANZABLE --
+                # dispatch_call() ya ejecuta sincronicamente el
+                # sub-handler completo antes de seguir, asi que dejar
+                # que el flujo caiga a la instruccion siguiente (igual
+                # que CALLIND) es lo correcto.
                 addr_expr = e(0)
                 self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
-                self.lines.append("    return;")
         elif op.opcode == "CALLOTHER":
             userop = ins[0].key
             if userop == "0xf":
@@ -384,6 +442,12 @@ class FunctionLifter:
 
     def generate(self) -> str:
         self._scan_branch_targets()
+        if self.entry_addr != self.instructions[0].address:
+            # Entrada real distinta del inicio del rango exportado (ver
+            # __init__): fuerza que su label exista aunque nada DENTRO
+            # del rango lo referencie (el unico que "salta" ahi es el
+            # goto sintetico que se agrega mas abajo).
+            self.branch_targets.add(self.entry_addr)
 
         per_insn_text: dict[int, list[str]] = {}
         for insn in self.instructions:
@@ -399,6 +463,8 @@ class FunctionLifter:
         out.append('#include "pcode_ops.h"')
         out.append('#include "dispatch.h"')
         out.append('#include "bios.h"')
+        if self.presync_addrs:
+            out.append('#include "dispatch_hook.h"')
         out.append("")
         out.append(f"void func_{self.func_addr:08x}(CpuState *cpu);")
         # Prototipos de las funciones que esta funcion llama directo: cada
@@ -409,9 +475,19 @@ class FunctionLifter:
         out.append("")
         out.append(f"void func_{self.func_addr:08x}(CpuState *cpu) {{")
 
+        if self.entry_addr != self.instructions[0].address:
+            # La ejecucion real arranca mas adelante que el inicio del
+            # rango exportado (ver __init__) -- el preambulo entre
+            # ambos solo se ejecuta cuando se llega por un salto hacia
+            # atras real desde mas adelante, nunca en una llamada
+            # nueva desde afuera.
+            out.append(f"    goto L_{self.entry_addr:08x};")
+
         for insn in self.instructions:
             if insn.address in self.branch_targets:
                 out.append(f"L_{insn.address:08x}: ;")
+            if insn.address in self.presync_addrs:
+                out.append(f"    dispatch_run_presync_hook(cpu, UINT32_C(0x{self.func_addr:08x}));")
             out.extend(per_insn_text[insn.address])
 
         out.append("}")

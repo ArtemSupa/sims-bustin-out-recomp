@@ -2492,3 +2492,24 @@ inmediata de Fase 5.
 **134/135 tests en total.** El resto de Fase 5 (bootear hasta el
 primer frame real y comparar contra `tests/golden/boot_120.csv`) sigue
 bloqueado hasta resolver este cluster de descompresión.
+
+## 2026-10-21 — `_user_irq_handler`: tamaño real corregido (296 bytes,
+## no 318) y confirmación completa del ciclo deshabilitar/servir/restaurar
+
+El tamaño registrado desde Fase 4 (318 bytes) estaba mal: la cola real
+de la función (`0x03001ca0`-`0x03001cc8`, 40 bytes) había quedado
+analizada en modo THUMB cuando en realidad es ARM (ver
+`docs/DECISIONS.md` 2026-10-21 para el diagnóstico completo con
+`DumpDwords.java` + BizHawk real como referencia). Confirmado el ciclo
+completo de la rutina maestra de IRQ: al entrar, guarda
+`{r0,r1,r2,r3,lr,spsr}` en pila y pone `IME=1`/recorta `IE` (quitando
+el bit que se va a servir, vía la máscara `0x20F4` ya documentada);
+despacha al sub-handler real (`bx` a una dirección leída de la tabla en
+`0x03004290`, con `lr` apuntando de vuelta a la propia cola de
+`_user_irq_handler`, no al llamador original); al volver, cambia a modo
+IRQ con interrupciones deshabilitadas (`msr cpsr_cf`), hace el pop
+completo de `{r0,r1,r2,r3,lr}`, y **restaura `IE` al valor COMPLETO
+que tenía al entrar** (`strh r2,[r3,#0x0]`, con `r2` el valor
+recién restaurado de pila) + restaura `SPSR` (`msr spsr_cf,r0`) antes
+del `bx lr` final real. Tamaño real: 296 bytes
+(`03001ba0,ARM,296,_user_irq_handler` en `symbols/functions.csv`).

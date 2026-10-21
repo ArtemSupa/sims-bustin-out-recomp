@@ -51,3 +51,49 @@ void scheduler_wait_vblank(CpuState *cpu) {
         last_line = line;
     }
 }
+
+/* Direcciones reales de la ROM identificadas como rutinas de "esperar
+ * una interrupcion ya ocurrida" que NO pasan por swi (ver scheduler.h).
+ * FUN_0801f970: confirmado por evidencia cruzada (docs/DECISIONS.md
+ * 2026-10-21) -- limpia bit0 de IWRAM 0x03001da0 y hace polling de ese
+ * mismo bit, que FUN_0801f680 (handler real de VBlank) de verdad pone
+ * en 1, con la misma convencion de bits ya confirmada para
+ * VCount/HBlank/Timer0/Timer3 en docs/HARDWARE.md. */
+static const uint32_t WAIT_PRIMITIVE_ADDRS[] = {
+    UINT32_C(0x0801f970),
+};
+#define WAIT_PRIMITIVE_COUNT \
+    (sizeof(WAIT_PRIMITIVE_ADDRS) / sizeof(WAIT_PRIMITIVE_ADDRS[0]))
+
+int scheduler_is_wait_primitive(uint32_t addr) {
+    for (size_t i = 0; i < WAIT_PRIMITIVE_COUNT; i++) {
+        if (WAIT_PRIMITIVE_ADDRS[i] == addr) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void scheduler_presync_if_wait_primitive(CpuState *cpu, uint32_t target) {
+    if (scheduler_is_wait_primitive(target)) {
+        /* Esto se inserta a mitad de una secuencia de polling real (sin
+         * ningun bl/swi real en ese punto del codigo original -- ver
+         * presync_addrs en tools/lifter/codegen.py), simulando una
+         * interrupcion ASINCRONA real. En hardware real, una
+         * interrupcion asincrona SIEMPRE preserva el contexto completo
+         * de registros del codigo interrumpido (banking automatico de
+         * CPU + el push/pop del propio handler) -- a diferencia de un
+         * swi real (ver bios_set_vblank_wait_hook/scheduler_wait_vblank
+         * sin este guardado), que SI puede destruir r0-r3/r12 segun la
+         * convencion de llamada real de ARM (caller-saved), porque ahi
+         * SI hay una "llamada" real en el codigo original. Por eso el
+         * guardado/restauracion completo va ACA (especifico a este
+         * mecanismo), no en scheduler_wait_vblank en si -- ver
+         * docs/DECISIONS.md 2026-10-21 (bug real encontrado: sin esto,
+         * el handler de IRQ real pisaba cpu->r3, usado por el loop de
+         * FUN_0801f970 como constante propia entre iteraciones). */
+        CpuState saved = *cpu;
+        scheduler_wait_vblank(cpu);
+        *cpu = saved;
+    }
+}

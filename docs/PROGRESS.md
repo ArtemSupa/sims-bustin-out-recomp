@@ -108,41 +108,67 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
   más `ReseedFunctionAt.java` (nuevo) para corregirlo sin dejar un
   desensamblado viejo pisado.
 - **Segundo cluster real de "límites mal puestos" encontrado en
-  `0x030034b0` — NO resuelto a propósito, para no apurar la
-  investigación.** Resultó ser una rutina real de descompresión
-  (LZ77/RLE) con varios puntos de entrada compartidos, que llama a los
-  3 lectores de bitstream Elias-gamma ya identificados como "mal
-  delimitados" desde Fase 3 — confirma que esas 3 funciones son las
-  PRIMITIVAS de esta rutina más grande. **134/135 tests en total**
-  (el único rojo es `test_boot`, deteniéndose ahora en `0x030034B0`).
+  `0x030034b0` — resuelto** (ver sesión siguiente): rutina real de
+  descompresión (LZ77/RLE) con varios puntos de entrada compartidos,
+  llama a los 3 lectores de bitstream Elias-gamma ya identificados
+  desde Fase 3 — confirma que esas 3 funciones son las PRIMITIVAS de
+  esta rutina más grande.
+- **Sesión 2026-10-21 — cuatro bugs reales arreglados y verificados**
+  (ver `docs/DECISIONS.md` para el diagnóstico completo de cada uno,
+  investigado con BizHawk real como referencia vía
+  `tools/trace/ie_probe.lua`, nuevo):
+  1. `FUN_0801f970`, un segundo "esperar VBlank" paralelo al de la BIOS
+     (llamado DIRECTO, no vía `dispatch_call`) — nuevo segundo punto de
+     sincronización vía `dispatch_hook.c`/`scheduler_presync_if_wait_
+     primitive()`, enganchado en la etiqueta del loop real (no en el
+     inicio de la función).
+  2. El presync corrompía registros del código interrumpido (el
+     handler de IRQ real usa `r0-r3` libremente, pisando una constante
+     de loop) — arreglado guardando/restaurando el `CpuState` completo
+     alrededor del presync, dejando que los efectos en memoria sí
+     persistan.
+  3. Un `return;` espurio en el heurístico de `BRANCHIND` de
+     `tools/lifter/codegen.py` (el caso de despacho genuino de
+     `_user_irq_handler`) dejaba código real ya traducido como
+     inalcanzable.
+  4. El tamaño registrado de `_user_irq_handler` (318 bytes) estaba
+     mal: su cola real (`0x03001ca0`-`0x03001cc8`) había quedado
+     analizada en modo THUMB en vez de ARM desde Fase 4 — corregido a
+     296 bytes, ahora incluye la restauración real de `IE`.
+  `tests/runtime/test_func_03001ba0.c` corregido (esperaba `IME=1` sin
+  nunca setearlo — efecto colateral correcto del fix 4, no una
+  regresión). **134/134 tests, 0 regresiones.**
+- **Con los 4 fixes, `test_boot` llega hasta `swi 0x05`
+  (VBlankIntrWait) REAL dentro del loop principal de `main()`**,
+  sirviendo VBlank de verdad a través de la cadena completa de
+  dispatch. El flujo mecánico (`discover_and_lift.py`) sigue 8
+  funciones más sin incidentes (`0802401c`, `080240d4`, `08037c5c`,
+  `080412b0`, `080412bc`, `080498a0`, `08037ed4`, `030009b0`) hasta un
+  nuevo bloqueo real, sin resolver todavía: `func_030009b0` hace un
+  `bl` cuyo target resuelto por Ghidra (`0x030004da`) cae a mitad de
+  una instrucción ARM coherente — sugiere que Ghidra no fusionó
+  correctamente un idiom de "BL Thumb largo" sin el analizador de
+  constantes completo. `symbols/functions.csv` quedó limpio (sin
+  entradas provisionales).
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Mapear el cluster de descompresión en `0x03003480`-`0x03003600`+**
-   (ver "Hecho" arriba y `docs/DECISIONS.md`): identificar TODOS los
-   puntos de entrada reales (al menos `0x03003480`, `0x03003498`,
-   `0x030034b0`) y dónde termina de verdad la rutina, igual de
-   cuidadoso que el cluster original de Fase 3 — con
-   `ExportRawRange.java` (ya usado) y `--range-end` por cada entrada,
-   compartiendo el mismo final real.
+1. **Resolver `0x030004da`** (ver `docs/DECISIONS.md` 2026-10-21 para
+   el diagnóstico completo): confirmar el target real del `bl` en
+   `func_030009b0` (candidato fuerte: `0x030004b4`, 38 bytes antes,
+   inicio de una función ARM coherente ya vista) — probablemente
+   requiere decodificar a mano el par BL_hi/BL_lo de 32 bits (Thumb) o
+   encontrar la forma correcta de correr el analizador de constantes de
+   Ghidra acotado (`AnalyzeRange.java`, nuevo, ya probado sin destruir
+   el proyecto pero sin resolver este caso todavía).
 2. Seguir el patrón mecánico (`discover_and_lift.py`) para cualquier
-   otro salto sin resolver que vaya apareciendo en `test_boot` fuera
-   de este cluster.
-3. Resolver el punto pendiente de Fase 3/4 sobre cómo inicializar los
-   literal pools de las funciones copiadas a IWRAM en el arranque (ver
-   `docs/DECISIONS.md`) — puede que ya no haga falta nada especial,
-   dado que el memcpy real + las copias DMA3 reales ya se confirmaron
-   funcionando solas durante el intento de boot de arriba.
-4. Una vez resuelto el bloqueo: bootear hasta el primer frame visible
-   y compararlo contra la traza golden (`tests/golden/boot_120.csv`,
-   ya commiteada desde la Fase 2).
-5. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
+   otro salto sin resolver que vaya apareciendo en `test_boot` fuera de
+   este bloqueo.
+3. Una vez resuelto: bootear hasta el primer frame visible y
+   compararlo contra la traza golden (`tests/golden/boot_120.csv`, ya
+   commiteada desde la Fase 2).
+4. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
-6. Investigar `FUN_0801f680` (el handler real de VBlank, 342 bytes) y
-   sus 8 dependencias sigue deferido — necesario para que el juego
-   avance su simulación real una vez por frame, no solo para que
-   `VBlankIntrWait` "funcione" (que ya funciona, probado con un
-   sustituto, ver más arriba).
 
 ## Fase 4 — Runtime (CERRADA, 2026-10-20)
 

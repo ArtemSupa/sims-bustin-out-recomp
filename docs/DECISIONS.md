@@ -1871,3 +1871,213 @@ cuerpo de 492 bytes, antes de descubrir el problema) se sacó de
 rojo sigue siendo `test_boot`, ahora deteniéndose en `0x030034B0`,
 documentado como el siguiente paso real de investigación, no un
 bloqueo mecánico más).
+
+## 2026-10-20 — Fase 5: resuelto el cluster de descompresión —
+## `entry_addr` nuevo en el lifter (un punto de entrada real puede
+## empezar DENTRO de un rango exportado, no solo al principio)
+
+**Investigación completa del cluster, con el desensamblado real (no
+adivinado):** `tools/analysis/ghidra_scripts/ExportRawRange.java`
+sobre `0x03003480`-`0x03003800` mostró la rutina completa. El final
+real es `0x03003698` (`bx lr`, después de un `ldmia sp!,{...,lr}` que
+restaura el banco completo de registros — la función siguiente,
+genuina y sin relación, arranca recién en `0x030036d0` con su propio
+prólogo `stmdb sp!,{...}`). `0x03003480` en sí mismo no es una función
+nueva: es exactamente el mismo `bx lr` compartido que ya usan las 3
+funciones "mal delimitadas" de Fase 3 como su propio final (su
+`--range-end` YA apunta ahí) — confirma que esas 3 son la pieza de
+bits de ESTA rutina de descompresión más grande, no algo aparte.
+
+**El verdadero problema: `0x030034b0` (el único punto de entrada real
+llamado desde afuera, confirmado por `grep` — nada más en
+`generated/*.c` referencia ningún otro punto de este rango) salta
+hacia ATRÁS, dentro de su propio flujo, a direcciones ANTERIORES a sí
+mismo** (`0x03003498`, y más atrás todavía a `0x03003484`) — ninguna
+de las dos es un punto de entrada real por sí sola (nada externo las
+llama), son simples etiquetas de loop internas de la MISMA rutina.
+Esto es distinto del patrón original de Fase 3 (ahí, cada una de las 3
+funciones tenía su PROPIO flujo interno autocontenido, sin saltar
+antes de su propio inicio) — acá hace falta que el RANGO exportado
+arranque antes (`0x03003484`) de donde la ejecución real empieza
+(`0x030034b0`) para que esos saltos reales hacia atrás no disparen
+`MalformedFunctionBoundaryError` (que es real, no un límite mal
+puesto).
+
+**Extensión nueva y bien justificada del lifter (no un parche): `entry_addr`
+en `FunctionLifter` (`tools/lifter/codegen.py`) + `--range-start` en
+`tools/lifter/lift.py`.** Cuando el punto de entrada real (lo que
+`dispatch_call()`/`symbols/functions.csv` necesitan) es DISTINTO del
+primer byte del rango que hace falta pedirle a Ghidra, la función C
+generada arranca con un `goto L_<entry_addr>;` sintético que salta
+directo ahí, dejando el preámbulo intermedio (`0x03003484`-`0x030034ac`
+en este caso) como código presente pero NUNCA ejecutado en una llamada
+nueva desde afuera — solo alcanzable más adelante vía los `goto` reales
+hacia atrás del propio código, exactamente como ya ejecutaría el
+hardware real. Saltar sobre declaraciones de variables con
+inicializador (no VLA) es C válido — mismo principio ya usado en
+`dma.c`/`bus.c` para el patrón "goto after_transfer". **`lift_all.py`
+actualizado:** `RANGE_OVERRIDES` ahora guarda `(range_start, range_end)`
+por entrada (antes solo `range_end`, con `range_start` siempre igual a
+la dirección) — las 6 entradas originales de Fase 3 quedan con
+`range_start == direccion` (sin cambio de comportamiento, verificado
+con sus propios tests).
+
+**`FUN_030034b0` lifteada** (`--range-start 03003484 --range-end
+03003698`): 488 bytes reales desde el punto de entrada. Compila
+limpio, ninguna dependencia nueva sin resolver (solo llama a las 3
+primitivas de bits ya conocidas). `lift_all.py` vuelve a 399/399 de
+punta a punta; **134/135 tests, sin regresiones** (los 6 tests de
+funciones del cluster original de Fase 3 — `030033b8`/`03003430`/
+`0300344c`/`08000334`/`080003ac`/`080003c8` — siguen pasando sin
+cambios, confirmando que el refactor de `RANGE_OVERRIDES` a tuplas no
+rompió nada existente). `test_boot` avanza más allá de `0x030034B0` y
+se detiene en un bloqueo nuevo, simple (`0x08024190`).
+
+## 2026-10-21 — Fase 5: cuatro bugs reales arreglados y verificados
+## (hook de sincronización en medio de un loop, corrupción de registros
+## por una interrupción simulada, `return` espurio en BRANCHIND,
+## modo ARM/THUMB mal puesto en `_user_irq_handler`) — sesión larga,
+## investigación con BizHawk real como referencia
+
+Continuación mecánica de Fase 5 (discover_and_lift.py) hasta 0x0801f970
+— ahí el flujo mecánico se detuvo porque dio con un **cuelgue real, no
+una dirección sin resolver**. Lo que sigue es la investigación completa
+de ese cuelgue, hecha con cuidado (no forzada) porque tocó el núcleo de
+cómo nuestro modelo sincroniza tiempo de hardware con código lifteado.
+
+**Hallazgo 1 — `FUN_0801f970` es un segundo "esperar VBlank", paralelo
+al de la BIOS, que el único punto de sincronización existente
+(`scheduler_wait_vblank()`, enganchado solo a `swi 0x05`) no cubre.**
+Investigado con evidencia cruzada (igual criterio que los handlers de
+IRQ ya confirmados en Fase 1): limpia bit0 de un flags-word de software
+en IWRAM `0x03001da0` y hace polling de ese mismo bit — el bit que el
+handler real de VBlank (`FUN_0801f680`) de verdad pone en 1 (confirmado
+leyendo su literal pool completo, no solo los primeros bytes: ORea bit
+0x1 en `0x03001da0` justo al lado de su ACK real a `REG_IF` y su OR
+real al `INTR_CHECK` de la BIOS en `0x03007ff8`) — la MISMA convención
+de bits ya confirmada para VCount/HBlank/Timer0/Timer3. Como esta
+función es llamada DIRECTO por otro código lifteado (no vía
+`dispatch_call`, el lifter resuelve un `bl` a una dirección ya conocida
+como llamada C directa), el hook de BIOS nunca la ve.
+
+**Fix 1 — segundo punto de sincronización, vía un hook liviano, sin
+forzar `scheduler.c`/`ppu.c` sobre tests que no lo necesitan.**
+`scheduler_is_wait_primitive()`/`scheduler_presync_if_wait_primitive()`
+(`src/runtime/scheduler.c`) registran direcciones conocidas de "esperar
+una interrupción ya ocurrida"; un nuevo módulo chico y sin dependencias
+pesadas, `src/runtime/dispatch_hook.c`/`.h` (mismo patrón que
+`bios_set_vblank_wait_hook`), desacopla `generated/dispatch_table.c`
+(que SÍ necesita llamar al hook) de tener que linkear `scheduler.c`
+completo — solo `test_boot.c` lo registra de verdad
+(`dispatch_set_presync_hook(scheduler_presync_if_wait_primitive)`);
+`test_dispatch_table` queda con el hook en `NULL`, sin costo. Nuevo
+parámetro `presync_addrs` en `FunctionLifter`/`lift.py --presync-at`
+(`tools/lifter/codegen.py`): **el presync va en la dirección del
+CHEQUEO del bit (la etiqueta del loop, `0x0801f980`), nunca en el
+inicio de la función** — la función primero LIMPIA su propio flag
+pendiente (de una espera anterior) y recién después hace polling; poner
+el presync antes de esa limpieza dejaría el bit prendido por el IRQ
+real para que la propia función lo apague sin haberlo visto nunca.
+
+**Hallazgo 2 (encontrado al verificar el Fix 1 con gdb) — el presync
+corrompía registros del código interrumpido.** El hook corre el IRQ
+real DENTRO del mismo `CpuState` que el loop de `FUN_0801f970` todavía
+está usando (`r3`, seteado como constante ANTES de entrar al loop, para
+comparar contra el bit en cada vuelta) — el handler de IRQ usa `r0-r3`
+libremente, como cualquier código real. En hardware real esto nunca
+pasa: una interrupción asíncrona preserva el contexto completo del
+código interrumpido automáticamente (banking de CPU + el push/pop
+propio del handler) — muy distinto de un `swi` real (sí puede destruir
+`r0-r3`/`r12`, es la convención real de llamada, por eso
+`scheduler_wait_vblank()` en sí NO necesita este guardado para el
+camino de `bios_set_vblank_wait_hook`). **Fix 2:** guardar y restaurar
+el `CpuState` completo alrededor de la llamada al scheduler, específico
+a `scheduler_presync_if_wait_primitive()` (no al `scheduler_wait_vblank`
+genérico) — los efectos en MEMORIA (el bit en `0x03001da0`, IE, etc.)
+siguen persistiendo normalmente, solo los registros del código
+interrumpido quedan protegidos. Confirmado con gdb: la primera llamada
+al loop ya sale correctamente en una sola iteración tras este fix.
+
+**Hallazgo 3 — un `return;` espurio en el lifter dejaba código real ya
+traducido como inalcanzable.** Con los fixes 1 y 2, la función sigue
+atascada en una SEGUNDA invocación (la misma `FUN_0801f970`, llamada
+dos veces seguidas desde `FUN_0803961c`) porque las 3 interrupciones
+recién habilitadas (VBlank+VCount+Timer1) se sirven en la misma vuelta
+de reloj y dejan `IE=0` sin que nada lo restaure. Investigando
+`_user_irq_handler` (`0x03001ba0`) se encontró que su `BRANCHIND` de
+despacho genuino (comentado desde Fase 5 temprana como el caso real que
+justificó `_is_stack_pop_then_branch()`) generaba
+`dispatch_call(...); return;` — el `return;` de más. Un despacho
+genuino (`bx` a una dirección leída de tabla, no un `pop{pc}`) es, en
+la práctica, una LLAMADA que sí vuelve (el `lr` fue guardado en pila
+ANTES, el sub-handler hace su propio `pop{pc}` que retoma la ejecución
+JUSTO DESPUÉS de este punto) — `dispatch_call()` ya ejecuta
+sincrónicamente el sub-handler completo antes de seguir, así que dejar
+caer el flujo a la instrucción siguiente (igual que `CALLIND`) es lo
+correcto. **Fix 3:** sacar ese `return;` en `tools/lifter/codegen.py`.
+Confirmado con el archivo generado: había 174 líneas de código YA
+TRADUCIDO después del punto de corte, nunca alcanzable — incluida,
+parcialmente, la restauración real.
+
+**Hallazgo 4 — el tamaño registrado de `_user_irq_handler` (318 bytes)
+estaba mal: la cola real (296 bytes) estaba analizada en el MODO
+EQUIVOCADO.** Verificado contra BizHawk real (`tools/trace/ie_probe.lua`,
+nuevo: usa `event.onmemorywrite`/`event.onmemoryexecute` — la API real
+expuesta por esta versión de BizHawk, no `memory.registerwrite/exec`
+que no existe acá) con `event.onmemorywrite` + `emu.getregisters()`
+para capturar el PC real de cada escritura a `IE`: el juego real
+restaura `IE` al valor completo (`0x15`) inmediatamente después de
+apagar el bit servido — nuestra traducción nunca lo hacía. Con el Fix 3
+aplicado, el c-code SÍ llegaba hasta esa zona (`0x03001ca0`-`0x03001cc8`)
+pero generaba código sin sentido (`r0=r0&r0` repetido, saltos a
+direcciones que no correspondían). Confirmado con un volcado crudo de
+palabras (`DumpDwords.java`, nuevo) que esa dirección es
+`0xE8BD4000` = `pop {lr}` ARM real, no lo que el análisis (heredado de
+una sesión anterior) tenía como THUMB. Re-sembrado en modo ARM
+(`ReseedFunctionAt.java`, ya existente) + `--range-end 03001cc8` (el
+`bx lr` real, el verdadero final): el c-code resultante SÍ tiene la
+restauración real (`ldmia sp!,{r0,r1,r2,r3,lr}` seguido de
+`strh r2,[r3,#0x0]` — exactamente el PC observado en BizHawk,
+`0x03001CC0`, con el offset de pipeline ARM de +8 ya conocido).
+**`symbols/functions.csv` corregido: 296 bytes, no 318.**
+`RANGE_OVERRIDES` en `tools/lifter/lift_all.py` ahora incluye
+`0x03001ba0: (0x03001ba0, 0x03001cc8)`.
+
+**Efecto colateral correcto, no una regresión:** `tests/runtime/
+test_func_03001ba0.c` empezó a fallar (esperaba `IME=1` al final, con
+`IME` nunca inicializado antes de la llamada) — el código real
+RESTAURA `IME` al valor que tenía al entrar, y `IME=0` nunca sería un
+estado real alcanzable (`irq_pending()` exige `IME&1` para siquiera
+invocar el handler). Corregido el test para setear `IME=1` antes de
+llamar, documentando por qué. **134/134 tests, 0 regresiones reales**
+tras los 4 fixes.
+
+**Con los 4 fixes, `test_boot` avanza mucho más lejos: llega hasta
+`swi 0x05` (VBlankIntrWait) REAL, dentro del loop principal de
+`main()`, sirviendo VBlank de verdad a través de la cadena completa de
+dispatch** (confirmado con gdb: `bounded_vblank_wait` → `bios_swi` →
+`scheduler_wait_vblank` → `irq_service` → `_user_irq_handler` →
+`FUN_0801f680` real). Se sigue el flujo mecánico de
+`discover_and_lift.py` por 8 funciones más (`0802401c`, `080240d4`,
+`08037c5c`, `080412b0`, `080412bc`, `080498a0`, `08037ed4`, `030009b0`
+— todas chicas, sin incidentes) hasta un nuevo bloqueo real: `func_030009b0`
+(dentro de la cadena de audio llamada desde `FUN_0801f680`) hace un `bl`
+cuyo target resuelto por Ghidra es `0x030004da` — una dirección que,
+decodificada bit a bit (`DumpHalfwords.java`, nuevo), cae A MITAD de
+una instrucción ARM coherente (`stmdbne sp!,{lr}`, parte de una función
+ARM real que empieza en `0x030004b4`). El destino correcto casi
+seguro es `0x030004b4` mismo (38 bytes antes) — sugiere que Ghidra no
+fusionó correctamente un idiom de "BL Thumb largo" (dos
+medias-instrucciones de 16 bits) sin el analizador de constantes
+completo (`-noanalysis`, usado en todos los scripts de `tools/lifter/`
+para no tocar el proyecto). Se probó un analizador acotado por rango,
+no destructivo (`AnalyzeRange.java`, nuevo: `AutoAnalysisManager.
+reAnalyzeAll()` sobre un `AddressSet` chico, no todo el binario), sin
+resolverlo todavía. **`symbols/functions.csv` quedó limpio** (la
+entrada provisional de `0x030004da` que se había agregado para
+investigar se sacó antes de terminar la sesión) — este es el próximo
+paso real de investigación, no un bloqueo mecánico más.
+
+**134/134 tests** (test_boot sigue siendo el único rojo por diseño,
+ahora deteniéndose mucho más adentro del juego real que al principio de
+esta sesión).

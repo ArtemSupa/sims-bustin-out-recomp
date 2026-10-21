@@ -20,4 +20,17 @@
  */
 void scheduler_wait_vblank(CpuState *cpu);
 
+/* Segundo punto de sincronizacion (ver docs/DECISIONS.md 2026-10-21):
+ * ademas de swi 0x05, esta ROM tiene rutinas reales (ej. FUN_0801f970)
+ * que esperan una interrupcion real sin pasar por la BIOS -- limpian un
+ * bit de la palabra de flags de software en IWRAM 0x03001da0 y hacen
+ * polling de ese mismo bit, bit que el handler real de la interrupcion
+ * correspondiente (confirmado para VBlank: FUN_0801f680) de verdad
+ * escribe. dispatch_call() llama a esto ANTES de ejecutar el cuerpo
+ * lifteado real de una de estas direcciones conocidas -- asi el bit que
+ * termina leyendo esa rutina es el que de verdad puso el IRQ real (via
+ * scheduler_wait_vblank), nunca un valor inventado por direccion. */
+int scheduler_is_wait_primitive(uint32_t addr);
+void scheduler_presync_if_wait_primitive(CpuState *cpu, uint32_t target);
+
 #endif /* RECOMP_SCHEDULER_H */

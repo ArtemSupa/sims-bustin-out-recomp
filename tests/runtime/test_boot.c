@@ -33,6 +33,7 @@
 #include "bus.h"
 #include "bios.h"
 #include "scheduler.h"
+#include "dispatch_hook.h"
 #include "ppu.h"
 
 #ifndef ROM_PATH
@@ -63,6 +64,7 @@ int main(void) {
     }
 
     bios_set_vblank_wait_hook(bounded_vblank_wait);
+    dispatch_set_presync_hook(scheduler_presync_if_wait_primitive);
 
     CpuState cpu;
     memset(&cpu, 0, sizeof(cpu));

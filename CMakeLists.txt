@@ -371,6 +371,13 @@ add_test(NAME audio COMMAND test_audio)
 # chica a mano, la usan los tests de abajo), esta linkea TODAS las
 # funciones conocidas de generated/ de una. Se omite si no existe
 # todavia (correr el script despues de lift_all.py).
+# Sigue usando el bus mock (mem_test_double.c) en vez del real: desde
+# que dispatch_call() puede necesitar sincronizar hardware real antes de
+# ciertas direcciones conocidas (ver src/runtime/dispatch_hook.c y
+# docs/DECISIONS.md 2026-10-21), solo linkea el hook liviano (sin
+# subsistemas pesados) -- queda sin registrar (NULL) aca, igual que
+# bios_set_vblank_wait_hook en los tests que no lo necesitan. Solo
+# test_boot.c, mas abajo, lo registra de verdad.
 set(DISPATCH_TABLE_FILE "${CMAKE_SOURCE_DIR}/generated/dispatch_table.c")
 if(EXISTS "${DISPATCH_TABLE_FILE}")
     file(GLOB ALL_GENERATED_FUNCS "${CMAKE_SOURCE_DIR}/generated/func_*.c")
@@ -378,6 +385,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         tests/runtime/test_dispatch_table.c
         tests/runtime/mem_test_double.c
         src/runtime/bios.c
+        src/runtime/dispatch_hook.c
         "${DISPATCH_TABLE_FILE}"
         ${ALL_GENERATED_FUNCS}
     )
@@ -406,6 +414,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/runtime/audio.c
         src/runtime/ppu.c
         src/runtime/scheduler.c
+        src/runtime/dispatch_hook.c
         src/runtime/bios.c
         "${DISPATCH_TABLE_FILE}"
         ${ALL_GENERATED_FUNCS}

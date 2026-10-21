@@ -87,7 +87,8 @@ def export_pcode_range(start_hex: str, end_hex: str, ghidra_dir: Path, out_path:
         raise RuntimeError(f"Ghidra no pudo exportar el p-code del rango {start_hex}-{end_hex}")
 
 
-def lift_function(func_addr_hex: str, ghidra_dir: Path, range_end_hex: str | None = None) -> Path:
+def lift_function(func_addr_hex: str, ghidra_dir: Path, range_end_hex: str | None = None,
+                   range_start_hex: str | None = None, presync_addrs: frozenset[int] = frozenset()) -> Path:
     func_addr = int(func_addr_hex, 16)
     known_funcs = load_known_functions()
     if func_addr not in known_funcs:
@@ -96,12 +97,22 @@ def lift_function(func_addr_hex: str, ghidra_dir: Path, range_end_hex: str | Non
     with tempfile.TemporaryDirectory(prefix="lift_") as tmpdir:
         pcode_path = Path(tmpdir) / "pcode.txt"
         if range_end_hex is not None:
-            export_pcode_range(func_addr_hex, range_end_hex, ghidra_dir, pcode_path)
+            # `range_start_hex` (ver docs/DECISIONS.md 2026-10-20): un
+            # punto de entrada real cuyo propio flujo salta hacia atras
+            # a una direccion ANTERIOR a si mismo (dentro de la MISMA
+            # rutina compartida) -- el rango que se le pide a Ghidra
+            # arranca ahi (para que ese salto hacia atras no dispare
+            # MalformedFunctionBoundaryError), pero la funcion C sigue
+            # entrando por `func_addr_hex` (ver entry_addr en
+            # FunctionLifter). Por defecto, igual que antes, el rango
+            # arranca en `func_addr_hex` (ningun caso existente cambia).
+            export_pcode_range(range_start_hex or func_addr_hex, range_end_hex, ghidra_dir, pcode_path)
         else:
             export_pcode(func_addr_hex, ghidra_dir, pcode_path)
         instructions = parse_pcode_file(str(pcode_path))
 
-    lifter = FunctionLifter(func_addr, instructions, known_funcs)
+    lifter = FunctionLifter(func_addr, instructions, known_funcs, entry_addr=func_addr,
+                             presync_addrs=presync_addrs)
     c_source = lifter.generate()
 
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)
@@ -118,12 +129,27 @@ def main() -> int:
                          help="Dirección hex donde termina el rango real (exclusiva/el primer byte que ya no es parte de la rutina). "
                               "Exporta p-code por RANGO en vez de por Function de Ghidra -- usar solo para las rutinas de "
                               "entrada múltiple con cola compartida documentadas en docs/DECISIONS.md (2026-10-19).")
+    parser.add_argument("--range-start", default=None,
+                         help="Dirección hex donde arranca el rango real pedido a Ghidra, si es DISTINTA de --function "
+                              "(por defecto, igual que --function). Usar cuando --function (el destino real de "
+                              "dispatch_call) salta hacia ATRAS a una dirección anterior a sí mismo dentro de la MISMA "
+                              "rutina compartida -- el rango tiene que arrancar ahí para que ese salto real no dispare "
+                              "MalformedFunctionBoundaryError, pero la función C generada sigue entrando por --function "
+                              "(ver docs/DECISIONS.md 2026-10-20).")
+    parser.add_argument("--presync-at", action="append", default=[],
+                         help="Dirección hex de INSTRUCCIÓN (ej. la etiqueta de loop, NO necesariamente el inicio de "
+                              "la función) donde insertar una llamada a dispatch_run_presync_hook() antes de esa "
+                              "instrucción puntual -- para rutinas reales de \"esperar una interrupción ya ocurrida\" "
+                              "llamadas DIRECTO por otra función (no vía dispatch_call). Repetible. "
+                              "Ver docs/DECISIONS.md 2026-10-21.")
     args = parser.parse_args()
 
     ghidra_dir = Path(args.ghidra_dir) if args.ghidra_dir else default_ghidra_dir()
 
     try:
-        out_path = lift_function(args.function, ghidra_dir, range_end_hex=args.range_end)
+        presync_addrs = frozenset(int(a, 16) for a in args.presync_at)
+        out_path = lift_function(args.function, ghidra_dir, range_end_hex=args.range_end,
+                                  range_start_hex=args.range_start, presync_addrs=presync_addrs)
     except UnsupportedOpcodeError as e:
         print(f"ERROR: opcode de p-code sin soporte: {e}", file=sys.stderr)
         return 1
