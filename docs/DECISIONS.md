@@ -2081,3 +2081,59 @@ paso real de investigación, no un bloqueo mecánico más.
 **134/134 tests** (test_boot sigue siendo el único rojo por diseño,
 ahora deteniéndose mucho más adentro del juego real que al principio de
 esta sesión).
+
+## 2026-10-21 (continuación) — `0x030004da` resuelto: no era un `BL`
+## sin fusionar, es una rutina de audio compartida con múltiples
+## puntos de entrada, alcanzada por SALTO INDIRECTO (no `bl` fijo)
+
+El bloqueo de `0x030004da` se investigó hasta el fondo. Lo que parecía
+un "par BL Thumb de 32 bits sin fusionar" resultó ser otra cosa: la
+instrucción real en `func_030009b0` es un simple `b 0x030004da`
+(branch incondicional de 16 bits, confirmado reproduciblemente con
+`ExportRawRange.java` tras limpiar y re-sembrar la zona en THUMB desde
+cero) — **no un `bl`, un `b`.** `FUN_030004da` es una función THUMB
+real y bien delimitada de 10 bytes (`add r5,r7,r2` / una instrucción
+rara / `asr r7,r5,#0x4` / `mov r0,#0x88` / `b 0x03000024`), lifteada y
+agregada a `symbols/functions.csv`.
+
+**La instrucción rara del medio (`bl #0xe3c`, decodificación confirmada
+bit a bit: `0xFF1E` tiene el patrón real de BL_lo, `11111xxxxxxxxxxx`)
+es un BL_lo real SIN su BL_hi correspondiente** — no fusionado porque,
+en este camino de ejecución, nunca se ejecuta (se llega aquí por un
+`b` directo, saltándose donde debería estar el BL_hi). El lifter lo
+traduce fielmente como manda el hardware real: `temp = lr_actual +
+(offset_lo<<1)`, usando el valor de LR que YA estaba ahí, sin importar
+su origen — confirmado que esto es la traducción correcta (no un bug),
+rastreando el LR real con gdb: **`func_03000c48` (el mixer de audio,
+1048 bytes) NO llama con un `bl` de dirección fija — llama por SALTO
+INDIRECTO** (`mov lr,pc` / `bx r6`, el idiom ARM clásico pre-BLX para
+llamar a una dirección en un registro, típicamente una tabla de
+function-pointers de "voces"/canales de audio). El `lr` que esa
+llamada deja (`0x03000DE0`, confirmado con gdb: `cpu->lr` al entrar a
+`FUN_030004da` es exactamente ese valor) sumado al offset fijo de la
+instrucción (`0xe3c`) da `0x03001C1C` — **una dirección que cae en
+medio del código de `_user_irq_handler`** (en su cadena de chequeos de
+prioridad, no un punto de entrada obvio).
+
+**No resuelto del todo — queda como hipótesis fuerte, no confirmada:**
+esto sería OTRO caso de rutina real con múltiples puntos de entrada
+compartidos (mismo patrón que el cluster de descompresión y
+`FUN_0801f7d6`), donde el mixer de audio reutiliza deliberadamente una
+sub-parte del código de `_user_irq_handler` por sus efectos
+matemáticos/de registro, no por su propósito original de servir una
+interrupción — un patrón de reutilización extrema de código, coherente
+con el estilo ya visto en esta ROM, pero sorprendente (el audio
+tocando código de IRQ no es intuitivo) y sin confirmar con una segunda
+fuente de evidencia independiente todavía. **Confirmarlo de verdad
+requeriría mapear la tabla completa de function-pointers que usa el
+`bx r6` del mixer** (encontrar TODAS las "voces" que saltan a rutinas
+de esta familia, no solo la que alcanzamos en esta ejecución
+particular de `test_boot`) — trabajo de investigación de la misma
+escala que el resto de esta sesión, dejado para una sesión futura con
+tiempo dedicado. **`symbols/functions.csv` tiene `FUN_030004da`
+agregada** (es una traducción correcta y verificada en sí misma); no
+se agregó nada para `0x03001C1C` — eso queda pendiente.
+
+**134/134 tests siguen en verde.** `test_boot` avanza hasta este punto
+(un paso más adentro de la cadena de audio real que antes) y se
+detiene ahí, documentado como el siguiente paso real de investigación.

@@ -141,26 +141,34 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 - **Con los 4 fixes, `test_boot` llega hasta `swi 0x05`
   (VBlankIntrWait) REAL dentro del loop principal de `main()`**,
   sirviendo VBlank de verdad a través de la cadena completa de
-  dispatch. El flujo mecánico (`discover_and_lift.py`) sigue 8
+  dispatch. El flujo mecánico (`discover_and_lift.py`) sigue 9
   funciones más sin incidentes (`0802401c`, `080240d4`, `08037c5c`,
-  `080412b0`, `080412bc`, `080498a0`, `08037ed4`, `030009b0`) hasta un
-  nuevo bloqueo real, sin resolver todavía: `func_030009b0` hace un
-  `bl` cuyo target resuelto por Ghidra (`0x030004da`) cae a mitad de
-  una instrucción ARM coherente — sugiere que Ghidra no fusionó
-  correctamente un idiom de "BL Thumb largo" sin el analizador de
-  constantes completo. `symbols/functions.csv` quedó limpio (sin
-  entradas provisionales).
+  `080412b0`, `080412bc`, `080498a0`, `08037ed4`, `030009b0`,
+  `030004da`) hasta un bloqueo más interesante, sin resolver del todo:
+  `0x030004da` SÍ se resolvió (era un simple `b`, no un `BL` sin
+  fusionar — hipótesis anterior descartada) y es una rutina real de
+  audio de 10 bytes, pero expone que `func_03000c48` (el mixer) llama
+  por SALTO INDIRECTO (`mov lr,pc`/`bx r6`, tabla de
+  function-pointers), y el `LR` heredado + un offset fijo calcula un
+  destino (`0x03001C1C`) que cae en medio de `_user_irq_handler` —
+  hipótesis fuerte de código compartido entre audio e IRQ, sin
+  confirmar con segunda fuente todavía (ver `docs/DECISIONS.md`
+  2026-10-21, segunda entrada).
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Resolver `0x030004da`** (ver `docs/DECISIONS.md` 2026-10-21 para
-   el diagnóstico completo): confirmar el target real del `bl` en
-   `func_030009b0` (candidato fuerte: `0x030004b4`, 38 bytes antes,
-   inicio de una función ARM coherente ya vista) — probablemente
-   requiere decodificar a mano el par BL_hi/BL_lo de 32 bits (Thumb) o
-   encontrar la forma correcta de correr el analizador de constantes de
-   Ghidra acotado (`AnalyzeRange.java`, nuevo, ya probado sin destruir
-   el proyecto pero sin resolver este caso todavía).
+1. **Mapear la tabla de function-pointers del mixer de audio
+   (`FUN_03000c48`)** — ver `docs/DECISIONS.md` 2026-10-21 (segunda
+   entrada del día): `0x030004da` SÍ se resolvió (no era un `BL` sin
+   fusionar, era un simple `b` hacia una rutina de audio real) pero
+   expuso un bloqueo más interesante: esa rutina usa el `LR` heredado
+   de una llamada por SALTO INDIRECTO (`mov lr,pc`/`bx r6`, no un `bl`
+   fijo) para calcular dinámicamente su destino, y el resultado cae en
+   medio de `_user_irq_handler` — hipótesis fuerte de otro caso de
+   código compartido entre rutinas no relacionadas obviamente, sin
+   confirmar con una segunda fuente de evidencia todavía. Encontrar
+   TODAS las entradas de esa tabla (no solo la alcanzada en esta
+   ejecución de `test_boot`) es el paso real pendiente.
 2. Seguir el patrón mecánico (`discover_and_lift.py`) para cualquier
    otro salto sin resolver que vaya apareciendo en `test_boot` fuera de
    este bloqueo.
