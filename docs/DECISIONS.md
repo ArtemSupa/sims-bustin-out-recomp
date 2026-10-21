@@ -2313,3 +2313,117 @@ investigación separada y explícitamente pendiente (ver
 `tests/golden/` ni se relajó ningún test para que esto "pasara"** —
 `boot` queda documentado como fallando por timeout, con la causa
 entendida hasta donde se investigó.
+
+## 2026-10-21 (continuación) — Investigación a fondo del bloqueo nuevo de
+## `test_boot`: UN bug real encontrado y corregido (sobrecarga de ciclos en
+## el refill de DMA Sound), y la causa raíz REAL identificada (no resuelta:
+## `FUN_0801f970` espera una condición que esta sesión no satisface)
+
+Continuación inmediata de la entrada anterior, a pedido explícito del
+usuario ("investigar ahora"). Se descartaron sistemáticamente,
+instrumentando con gdb en vivo (adjuntando a `test_boot` corriendo,
+sin modificar su comportamiento), tres hipótesis antes de llegar a la
+real:
+
+1. **¿Es un loop sin cota en el mixer de audio (`func_08023f34`)?**
+   Descartado leyendo el .c generado completo: su único loop interno
+   es de 5 iteraciones fijas (`func_08024190`, sin esperas), y llama a
+   `func_080393fc` (que termina en `func_0803961c`, la rutina ya
+   conocida) **UNA SOLA VEZ** por invocación. `func_0803961c` en sí
+   tiene un loop acotado real de ~8 iteraciones (confirmado: `r4` parte
+   de `0x10`, decrementa de a 2). Ninguno de los dos es el origen de
+   las "miles de llamadas".
+2. **¿Hay un bug real en una tabla/loop de inicialización
+   (`func_08049968`, ~1024 iteraciones) que haga explotar los ciclos?**
+   Descartado: su cota (`0x3ff`=1023) es una constante real de ROM, un
+   loop de llenado de tabla (seno/coseno) perfectamente normal y
+   barato.
+3. **¿Hay un bug REAL de sobrecarga de ciclos?** **SÍ — encontrado y
+   corregido.** Instrumentando temporalmente (`fprintf` condicional,
+   sacado después) los 3 lugares de `src/runtime/dma.c` que cobran
+   ciclos, apareció un patrón: `DMA: count=16384` repitiéndose sin
+   parar. Rastreado con gdb hasta `audio_on_timer_overflow()` (TM0,
+   driver real de DMA Sound) → `dma_trigger_channel_if_matching(1, 3u)`
+   (el camino de "FIFO medio vacío", disparado por HARDWARE — el propio
+   desborde del timer — no por ninguna instrucción de CPU). GBATEK es
+   explícito: ese camino **SIEMPRE** mueve exactamente 4 words, **el
+   campo `count` de `CNT_L` es irrelevante ahí** (puede traer basura de
+   un uso previo del canal) — y `run_transfer()` YA sabía esto para la
+   lógica de transferencia real (rama `timing==3u` usa
+   `AUDIO_FIFO_REFILL_WORDS`, no `count`), **pero el cobro de ciclos
+   que se agregó esta sesión (ver entrada anterior) se calculaba ANTES
+   de esa rama, usando siempre el `count` crudo.** Como esto se
+   dispara hasta 1232 veces por línea de PPU (prescaler 0 de TM0), el
+   error amplificaba el costo real (~10 ciclos) por ~3277x, en cada
+   desborde — explicando una explosión de miles de millones de ciclos
+   en segundos reales. **Corregido:** el costo ahora usa
+   `AUDIO_FIFO_REFILL_WORDS` en esa rama especial, nunca el `count`
+   crudo.
+
+**Segundo bug real relacionado, encontrado al verificar la corrección
+anterior con gdb (comparando `g_cpu_cycles` vs `g_hw_cycles` en vivo):
+el modelo cobraba ciclos de CPU por transferencias de DMA disparadas
+por HARDWARE (timer/VBlank/HBlank), no solo por CPU.** Esto crea una
+retroalimentación real: avanzar hardware (`advance_one_line()`) puede
+disparar un DMA (vía `dma_trigger_timing()`/
+`dma_trigger_channel_if_matching()`, llamadas desde `ppu.c`/`audio.c`
+DENTRO del propio avance), y si ESE disparo también cobra
+`g_cpu_cycles`, el propio mecanismo que paga la deuda de ciclos genera
+MÁS deuda de la que pagó. **Corregido:** `run_transfer()` ahora recibe
+un parámetro `charge_cpu_cycles` — verdadero solo desde
+`dma_notify_cnt_write()` (una escritura REAL de CPU a `DMAxCNT_H`,
+timing inmediato), falso desde `dma_trigger_timing()` y
+`dma_trigger_channel_if_matching()` (disparos de HARDWARE, ya
+reflejados en el reloj fijo de `g_hw_cycles` vía
+`PPU_CYCLES_PER_LINE`). Verificado con gdb tras el fix: `g_cpu_cycles`
+y `g_hw_cycles` quedan prácticamente iguales entre sí en todo momento
+(confirmado: 385.586.568 vs 385.652.960 en una muestra, 4.174.311.915
+vs 4.174.455.824 en otra 60s después) — **el modelo converge
+correctamente, no diverge.** **135/136 tests, 0 regresiones** (gate
+re-verificado tras el fix).
+
+**Con ambos bugs corregidos, `test_boot` TODAVÍA cuelga — pero ahora
+se identificó la causa raíz REAL, y no es ninguna de las anteriores:**
+`g_cpu_cycles` sigue creciendo de forma acotada y consistente (~60M
+ciclos/seg de wall-clock real, sin acelerarse ni divergir), lo cual
+por sí solo seria "simulación legítima pero lenta" — **pero contando
+cuántas veces se repite el loop de polling interno de
+`FUN_0801f970`** (breakpoint real en `func_0801f970.c:53`, contador en
+vivo): más de 4000 repeticiones en 25 segundos reales, cada una
+gastando EXACTAMENTE ~280896 ciclos (un VBlank completo) — es decir,
+`FUN_0801f970` está esperando una condición que **nunca se cumple**,
+no corriendo lento. Leyendo el .c generado completo:
+`FUN_0801f970` lee un puntero fijo de literal pool (`0x801f990`) y una
+máscara fija (`0x801f994`, valor real `0xFFFE`), limpia el flags-word
+apuntado, y hace polling de `mask & flags != 0` en un loop que llama
+al presync (y por lo tanto a un `scheduler_wait_vblank()` completo) en
+CADA iteración. **Confirmado con gdb, en vivo, durante una de estas
+esperas: `REG_IME=0x1` pero `REG_IE=0x14` (solo VCount + Timer0
+habilitados — VBlank, bit0, NO está habilitado en este punto).**
+Esto significa que durante estas esperas repetidas, aunque
+`scheduler_wait_vblank()` cruza la línea de VBlank real en cada vuelta
+(confirmado: `ppu_current_line()==160` en las muestras), **el handler
+real de VBlank (`FUN_0801f680`, el único candidato conocido para
+setear el bit que este polling espera) nunca se despacha**, porque
+`irq_pending()` exige `IE & IF`, y IE no tiene el bit de VBlank
+prendido en este contexto. El bit que `FUN_0801f970` espera debe
+depender, en este punto del juego, de VCount o de Timer0 (los dos que
+SÍ están habilitados) — y ninguno de los dos parece estar
+disparándose con la condición correcta en nuestra simulación
+(`DISPSTAT` VCount-match y/o `TMxCNT_H` IRQ-enable), o el handler real
+que setea ese bit vive en un camino que no estamos ejecutando todavía.
+
+**Esto NO es un bug del modelo de ciclos de CPU ni un problema de
+rendimiento — es la MISMA clase de límite ya documentada antes (lógica
+de juego real, `FUN_0801f680`/sub-handlers de VCount/Timer0, cuyo
+contenido completo sigue explícitamente diferido desde la Fase 4/5 por
+ser lógica de juego de cientos de bytes, no hardware simple) ahora
+alcanzada por un camino nuevo.** Resolverlo requeriría decodificar a
+fondo qué handler real (VCount o Timer0) está activo en este contexto y
+qué bit exacto de qué dirección espera `FUN_0801f970` aquí —
+investigación propia, del mismo calibre que decodificar
+`FUN_0801f680` en sí, explícitamente fuera de alcance de esta sesión
+(CLAUDE.md principio 3: tareas chicas). **135/136 tests, 0
+regresiones; `test_boot` sigue documentado como fallando por timeout,
+con la causa ahora entendida con precisión (no solo "lento" ni
+"loop sin identificar") en vez de forzarse una resolución apurada.**

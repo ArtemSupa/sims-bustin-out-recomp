@@ -170,32 +170,51 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
   **135/136 tests, 0 regresiones** (el único "fallo" es `boot`, ver
   siguiente punto — no es una regresión del modelo de ciclos en sí).
 - **`test_boot` ya NO llega al bloqueo anterior** (`dispatch_call(0x0)`
-  en `0x03001c1c`/"voz 8") **pero expone uno NUEVO y más profundo,
-  todavía sin resolver**: con el costo de ciclos activo,
-  `scheduler_wait_vblank()` se invoca miles de veces seguidas sin
-  llegar nunca al primer `VBlankIntrWait` explícito del loop principal
-  — la cadena real es `func_08027e44` → `func_08023f34` (el mixer) →
-  `func_080393fc` → `func_0804ccf4` (trampolín) → `func_0803961c`
-  (loop acotado de ~8 iteraciones, NO es el problema) →
-  `FUN_0801f970` → presync → `scheduler_wait_vblank()`. Confirmado con
-  gdb (y descartado que sea solo lentitud de build Debug — el mismo
-  comportamiento ocurre en Release) que el proceso SÍ progresa
-  (`ppu_current_line()` avanza), simplemente se repite un número muy
-  grande de veces. **Investigación pendiente, explícitamente no
-  resuelta esta sesión:** identificar qué nivel por encima de
-  `func_0803961c` (`func_08023f34` u otro superior) está re-invocando
-  esa cadena repetidamente sin terminar — ¿un loop real de N voces con
-  N grande, o un loop cuya condición de salida depende de algún estado
-  que el modelo de ciclos todavía no hace avanzar correctamente?
+  en `0x03001c1c`/"voz 8") **y se investigó a fondo el bloqueo nuevo
+  (ver `docs/DECISIONS.md` 2026-10-21, última entrada): DOS bugs reales
+  encontrados y corregidos, y la causa raíz REAL identificada (todavía
+  sin resolver, es lógica de juego deferida, no un bug del modelo de
+  ciclos).**
+  - Bug 1 (corregido): el refill de DMA Sound por timer overflow
+    ("Especial", GBATEK: SIEMPRE mueve 4 words, el `count` de CNT_L es
+    irrelevante ahí) se estaba cobrando con el `count` crudo (a veces
+    16384+), amplificando el costo real ~3277x en cada desborde de
+    TM0 (hasta 1232/línea) — explotaba `g_cpu_cycles` a miles de
+    millones en segundos.
+  - Bug 2 (corregido): DMA disparado por HARDWARE (timer/VBlank/HBlank,
+    desde dentro de `advance_one_line()`) cobraba ciclos de CPU además
+    de los de hardware ya contados en `PPU_CYCLES_PER_LINE` —
+    retroalimentación real (avanzar hardware generaba más deuda de la
+    que pagaba). Corregido con un parámetro `charge_cpu_cycles` en
+    `run_transfer()` (verdadero solo para disparo INMEDIATO real de
+    CPU). Verificado con gdb: `g_cpu_cycles`/`g_hw_cycles` quedan
+    prácticamente iguales en todo momento — el modelo converge.
+  - **Causa raíz real, sin resolver:** con ambos bugs corregidos,
+    `test_boot` sigue colgado, pero ahora se sabe POR QUÉ —
+    `FUN_0801f970` (la primitiva de espera ya conocida) hace polling de
+    un bit que depende del handler real de VCount o Timer0 (confirmado
+    con gdb: `IE=0x14` en este punto, VBlank NO habilitado — el handler
+    real de VBlank, `FUN_0801f680`, nunca se despacha aquí), y ese
+    handler (lógica de juego real, explícitamente deferida desde Fase
+    4/5) no está seteando el bit esperado en nuestra simulación.
+    Confirmado con un contador real (breakpoint gdb): más de 4000
+    repeticiones del polling en 25s reales, cada una gastando un
+    VBlank completo — es una espera que NUNCA se satisface, no una
+    simulación lenta.
+  **135/136 tests, 0 regresiones** (gate re-verificado tras ambos
+  fixes).
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Investigar el nuevo bloqueo de `test_boot`** (ver arriba): trazar
-   la cadena de llamadas por ENCIMA de `func_0803961c` (empezando por
-   `func_08023f34`, el mixer) para encontrar el loop real que repite
-   la espera de VBlank miles de veces sin converger. Esto es trabajo
-   NUEVO, no una continuación mecánica — amerita su propia sesión
-   dedicada (CLAUDE.md principio 3, tareas chicas).
+1. **Decodificar qué handler real (VCount o Timer0, los dos únicos
+   habilitados en `IE` en este punto) setea el bit que `FUN_0801f970`
+   espera, y por qué nuestra simulación no lo dispara** (ver
+   `docs/DECISIONS.md` 2026-10-21, última entrada, para el detalle
+   completo de la investigación). Esto es del mismo calibre que
+   decodificar `FUN_0801f680` (342 bytes de lógica de juego real,
+   deferido desde Fase 4) — amerita su propia sesión dedicada
+   (CLAUDE.md principio 3, tareas chicas), no una continuación
+   mecánica.
 2. Calibrar el modelo de ciclos contra BizHawk real una vez resuelto
    el punto 1 (paso 9 del plan de ciclos, no hecho todavía: comparar
    `g_cpu_cycles / PPU_CYCLES_PER_FRAME` en `test_boot` contra el

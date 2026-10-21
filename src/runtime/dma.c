@@ -31,7 +31,7 @@ static int32_t addr_step(uint32_t ctrl2bit, int32_t size) {
     }
 }
 
-static void run_transfer(const DmaChannel *ch, uint16_t cnt_h) {
+static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cycles) {
     uint32_t src = mem_read32(ch->sad);
     uint32_t dst = mem_read32(ch->dad);
 
@@ -41,13 +41,28 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h) {
     }
 
     /* Costo real de la transferencia (GBATEK "DMA Transfers": 2 ciclos
-     * de arranque + 2 ciclos por unidad transferida, independiente del
-     * camino que tome mas abajo -- EEPROM/FIFO/generico son todos
-     * transferencias DMA reales, ver docs/DECISIONS.md 2026-10-21
-     * "modelar ciclos de CPU"). Antes de esto, un DMA de VRAM/paleta
-     * (tipico de una pantalla de carga) era gratis en terminos de
-     * ciclos de CPU. */
-    g_cpu_cycles += 2 + (uint64_t)count * 2u;
+     * de arranque + 2 por unidad) -- SOLO cuando `charge_cpu_cycles` es
+     * verdadero (ver docs/DECISIONS.md 2026-10-21, "modelar ciclos de
+     * CPU", entrada de correccion). Bug real encontrado y corregido esta
+     * sesion: cobrar esto SIEMPRE, sin importar quien dispare la
+     * transferencia, rompe el modelo cuando el disparador es HARDWARE
+     * (timer/VBlank/HBlank, via dma_trigger_timing()/
+     * dma_trigger_channel_if_matching(), llamadas desde DENTRO de
+     * advance_one_line() -- ver scheduler.c) en vez del propio codigo
+     * lifteado escribiendo DMAxCNT_H (timing inmediato, via
+     * dma_notify_cnt_write()): el avance de hardware YA es el reloj real
+     * (g_hw_cycles avanza PPU_CYCLES_PER_LINE fijo por linea,
+     * independiente de que DMA dispare adentro) -- sumarle ADEMAS un
+     * costo a g_cpu_cycles desde ESE mismo camino crea una
+     * retroalimentacion que nunca converge: cada avance de hardware
+     * agrega MAS deuda de la que el propio avance pago, y la recarga del
+     * FIFO de audio (timing "Especial") se dispara hasta 1232 veces por
+     * linea de PPU (ver timer.c tick_once) -- en minutos reales de
+     * wall-clock, esto hizo explotar g_cpu_cycles a miles de millones.
+     * Solo el disparo INMEDIATO (una escritura real de CPU a CNT_H) es
+     * trabajo nuevo que el modelo de ciclos no conocia todavia. */
+    uint64_t fifo_special_cost = 2 + (uint64_t)AUDIO_FIFO_REFILL_WORDS * 2u;
+    uint64_t generic_cost = 2 + (uint64_t)count * 2u;
 
     /* El protocolo real de EEPROM (ver docs/DECISIONS.md 2026-10-19)
      * transmite 1 bit por cada unidad de 16 bits transferida, siempre
@@ -57,10 +72,12 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h) {
      * transferencia de una", no byte a byte -- de ahí que se maneje
      * aparte del bucle genérico de abajo. */
     if (save_is_eeprom_port(dst)) {
+        if (charge_cpu_cycles) { g_cpu_cycles += generic_cost; }
         save_eeprom_dma_write(src, count);
         goto after_transfer;
     }
     if (save_is_eeprom_port(src)) {
+        if (charge_cpu_cycles) { g_cpu_cycles += generic_cost; }
         save_eeprom_dma_read(dst, count);
         goto after_transfer;
     }
@@ -82,7 +99,12 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h) {
              * al siguiente (si no, nunca se terminaria de reproducir un
              * buffer de sonido mas largo que 16 bytes): por eso se
              * escribe de vuelta en SAD aca mismo en vez de dejar que la
-             * proxima llamada relea el mismo valor viejo del registro. */
+             * proxima llamada relea el mismo valor viejo del registro.
+             * Este camino SIEMPRE es disparo de hardware (timer
+             * overflow), nunca CPU directo -- charge_cpu_cycles sera
+             * falso en la practica, pero se deja el chequeo por si
+             * algun dia algo real lo dispara distinto. */
+            if (charge_cpu_cycles) { g_cpu_cycles += fifo_special_cost; }
             audio_fifo_dma_append(channel, src, AUDIO_FIFO_REFILL_WORDS);
             int32_t src_ctrl2bit = (int32_t)((cnt_h >> DMA_CNTH_SRC_CTRL_SHIFT) & 0x3u);
             int32_t src_step = addr_step(src_ctrl2bit, 4);
@@ -93,10 +115,13 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h) {
              * comporta como una transferencia comun hacia el FIFO, de a
              * `count` words reales -- la persistencia de SAD de arriba
              * no aplica (es un pedido de una sola vez, no streaming). */
+            if (charge_cpu_cycles) { g_cpu_cycles += generic_cost; }
             audio_fifo_dma_append(channel, src, count);
         }
         goto after_transfer;
     }
+
+    if (charge_cpu_cycles) { g_cpu_cycles += generic_cost; }
 
     int32_t size = (cnt_h & DMA_CNTH_32BIT) ? 4 : 2;
     int32_t src_step = addr_step((cnt_h >> DMA_CNTH_SRC_CTRL_SHIFT) & 0x3u, size);
@@ -150,7 +175,7 @@ void dma_notify_cnt_write(uint32_t written_addr) {
              * ver docs/DECISIONS.md. */
             return;
         }
-        run_transfer(ch, cnt_h);
+        run_transfer(ch, cnt_h, 1); /* timing inmediato: disparo REAL de CPU */
         return;
     }
 }
@@ -166,7 +191,10 @@ void dma_trigger_timing(uint32_t timing) {
         if (ch_timing != timing) {
             continue;
         }
-        run_transfer(ch, cnt_h);
+        /* Disparo de HARDWARE (VBlank/HBlank, llamado por ppu.c desde
+         * adentro de advance_one_line()) -- no cobrar, ver comentario
+         * en run_transfer(). */
+        run_transfer(ch, cnt_h, 0);
     }
 }
 
@@ -180,5 +208,8 @@ void dma_trigger_channel_if_matching(int channel_index, uint32_t timing) {
     if (ch_timing != timing) {
         return;
     }
-    run_transfer(ch, cnt_h);
+    /* Disparo de HARDWARE (timer overflow, llamado por audio.c desde
+     * adentro de advance_one_line()) -- no cobrar, ver comentario en
+     * run_transfer(). */
+    run_transfer(ch, cnt_h, 0);
 }
