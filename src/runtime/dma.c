@@ -3,6 +3,7 @@
 #include "irq.h"
 #include "save.h"
 #include "audio.h"
+#include "cycle_hook.h"
 
 typedef struct {
     uint32_t sad, dad, cnt_l, cnt_h;
@@ -38,6 +39,15 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h) {
     if (count == 0) {
         count = ch->max_count;
     }
+
+    /* Costo real de la transferencia (GBATEK "DMA Transfers": 2 ciclos
+     * de arranque + 2 ciclos por unidad transferida, independiente del
+     * camino que tome mas abajo -- EEPROM/FIFO/generico son todos
+     * transferencias DMA reales, ver docs/DECISIONS.md 2026-10-21
+     * "modelar ciclos de CPU"). Antes de esto, un DMA de VRAM/paleta
+     * (tipico de una pantalla de carga) era gratis en terminos de
+     * ciclos de CPU. */
+    g_cpu_cycles += 2 + (uint64_t)count * 2u;
 
     /* El protocolo real de EEPROM (ver docs/DECISIONS.md 2026-10-19)
      * transmite 1 bit por cada unidad de 16 bits transferida, siempre

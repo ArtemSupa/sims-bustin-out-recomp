@@ -34,6 +34,7 @@
 #include "bios.h"
 #include "scheduler.h"
 #include "dispatch_hook.h"
+#include "cycle_hook.h"
 #include "ppu.h"
 
 #ifndef ROM_PATH
@@ -46,11 +47,21 @@ extern void func_08000000(CpuState *cpu);
 
 static jmp_buf g_escape;
 static int g_frames_done = 0;
+static uint64_t g_cycles_prev_frame = 0;
 
 static void bounded_vblank_wait(CpuState *cpu) {
     scheduler_wait_vblank(cpu);
     g_frames_done++;
-    printf("  frame %d: VCOUNT=%u\n", g_frames_done, ppu_current_line());
+    /* Ciclos de CPU gastados por la logica de juego lifteada durante
+     * ESTE frame (ver docs/DECISIONS.md 2026-10-21, "modelar ciclos de
+     * CPU") -- sirve para calibrar contra BizHawk mas adelante (paso 9
+     * del plan): cuanto mas cerca de PPU_CYCLES_PER_FRAME, mas realista
+     * el pacing entre decisiones de juego y VBlanks reales. */
+    uint64_t cycles_this_frame = g_cpu_cycles - g_cycles_prev_frame;
+    g_cycles_prev_frame = g_cpu_cycles;
+    printf("  frame %d: VCOUNT=%u, ciclos de CPU este frame=%llu (hw/frame=%u)\n",
+        g_frames_done, ppu_current_line(),
+        (unsigned long long)cycles_this_frame, (unsigned)PPU_CYCLES_PER_FRAME);
     if (g_frames_done >= FRAME_LIMIT) {
         longjmp(g_escape, 1);
     }
@@ -65,6 +76,7 @@ int main(void) {
 
     bios_set_vblank_wait_hook(bounded_vblank_wait);
     dispatch_set_presync_hook(scheduler_presync_if_wait_primitive);
+    cycle_set_tick_hook(scheduler_tick);
 
     CpuState cpu;
     memset(&cpu, 0, sizeof(cpu));

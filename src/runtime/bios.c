@@ -29,6 +29,7 @@
 
 #include "bios.h"
 #include "bus.h"
+#include "cycle_hook.h"
 
 /* swi 0x06 (Div), GBATEK "Div": r0=dividendo, r1=divisor (ambos con
  * signo) -> r0=cociente (trunca hacia cero), r1=resto, r3=|cociente|.
@@ -76,6 +77,16 @@ static void swi_cpuset_common(CpuState *cpu, int is_fast) {
     if (is_fast) {
         count &= ~UINT32_C(7); /* CpuFastSet: multiplo de 8, el resto no se copia */
     }
+
+    /* Costo real de la SWI (GBATEK "BIOS Memory and Struct Fields" /
+     * "SWI CpuSet(Fast)"): CpuFastSet siempre mueve words de a 2 ciclos
+     * c/u (acceso secuencial a 32 bits); CpuSet depende del tamaño real
+     * de la transferencia (3 por word, 2 por halfword, acceso no
+     * secuencial) -- ver docs/DECISIONS.md 2026-10-21, "modelar ciclos
+     * de CPU". Sin esto, una pantalla de carga (tipicamente CpuFastSet
+     * sobre buffers grandes) seria gratis, justo el caso que el modelo
+     * de ciclos busca evitar. */
+    g_cpu_cycles += (uint64_t)count * (uint64_t)(is_fast ? 2 : (word32 ? 4 : 3));
 
     for (uint32_t i = 0; i < count; i++) {
         if (word32) {

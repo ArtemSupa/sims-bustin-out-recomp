@@ -155,38 +155,56 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
   confirmar con segunda fuente todavía (ver `docs/DECISIONS.md`
   2026-10-21, segunda entrada).
 
+- **Modelo de ciclos de CPU implementado y verificado** (ver
+  `docs/DECISIONS.md` 2026-10-21, última entrada, para el detalle
+  completo): contador global `g_cpu_cycles` (`src/runtime/
+  cycle_hook.{h,c}`, nuevo), costo derivado del p-code en
+  `estimate_cycles()` (`tools/lifter/codegen.py`), `cycle_tick(cpu)`
+  tras cada label de loop, y un tercer punto de sincronización real
+  `scheduler_tick()` (`src/runtime/scheduler.c`) que avanza PPU/timers/
+  IRQ cuando la lógica lifteada se adelanta al hardware ya simulado —
+  además de cobrar ciclos reales de CpuSet/CpuFastSet (`bios.c`) y DMA
+  (`dma.c`), antes gratis. **Nuevo test dedicado**
+  (`tests/runtime/test_scheduler.c`, 4 casos contra hardware real).
+  Las 428 funciones se re-lifteron limpio (428/428, dos veces).
+  **135/136 tests, 0 regresiones** (el único "fallo" es `boot`, ver
+  siguiente punto — no es una regresión del modelo de ciclos en sí).
+- **`test_boot` ya NO llega al bloqueo anterior** (`dispatch_call(0x0)`
+  en `0x03001c1c`/"voz 8") **pero expone uno NUEVO y más profundo,
+  todavía sin resolver**: con el costo de ciclos activo,
+  `scheduler_wait_vblank()` se invoca miles de veces seguidas sin
+  llegar nunca al primer `VBlankIntrWait` explícito del loop principal
+  — la cadena real es `func_08027e44` → `func_08023f34` (el mixer) →
+  `func_080393fc` → `func_0804ccf4` (trampolín) → `func_0803961c`
+  (loop acotado de ~8 iteraciones, NO es el problema) →
+  `FUN_0801f970` → presync → `scheduler_wait_vblank()`. Confirmado con
+  gdb (y descartado que sea solo lentitud de build Debug — el mismo
+  comportamiento ocurre en Release) que el proceso SÍ progresa
+  (`ppu_current_line()` avanza), simplemente se repite un número muy
+  grande de veces. **Investigación pendiente, explícitamente no
+  resuelta esta sesión:** identificar qué nivel por encima de
+  `func_0803961c` (`func_08023f34` u otro superior) está re-invocando
+  esa cadena repetidamente sin terminar — ¿un loop real de N voces con
+  N grande, o un loop cuya condición de salida depende de algún estado
+  que el modelo de ciclos todavía no hace avanzar correctamente?
+
 ### Próximos pasos (CLAUDE.md)
 
-1. **`test_boot` llegó al límite real de la arquitectura actual de
-   timing** (ver `docs/DECISIONS.md` 2026-10-21, tercera entrada del
-   día): se mapeó la tabla completa de function-pointers del mixer
-   (16 entradas reales) y se confirmó contra BizHawk real
-   (`tools/trace/exec_probe.lua`/`mem_probe.lua`, nuevos) que el
-   bloqueo en `0x03001C1C` es la misma limitación de timing ya
-   documentada (código lifteado instantáneo) manifestándose de nuevo:
-   el juego real nunca activa esa voz específica de audio en los
-   primeros 300 frames reales, mientras que `test_boot` llega a
-   decidir reproducirla en su primer VBlank. Seguir el camino hasta su
-   conclusión confirma el límite: termina en `dispatch_call(0x0)` (un
-   salto a NULL, código real ejecutado con contexto de IRQ equivocado,
-   no resoluble con más lifting). **Avanzar más allá requiere la
-   decisión de arquitectura mayor ya identificada antes (modelar algún
-   costo de ciclos) — no hay más bloqueos mecánicos que resolver en
-   esta dirección sin eso.**
-2. Si se decide abordar el modelado de ciclos: diseñar el mecanismo
-   (costo aproximado por instrucción/tipo de operación en el lifter,
-   o un esquema distinto de avance de tiempo entre llamadas) — cambio
-   de arquitectura grande, amerita su propia sesión dedicada.
-3. Alternativamente, sin tocar timing: seguir el patrón mecánico
-   (`discover_and_lift.py`) para cualquier OTRO camino de `test_boot`
-   que no pase por el mixer de audio (ej. aumentando `FRAME_LIMIT` en
-   `tests/runtime/test_boot.c` no ayudaría — el problema no es cuántos
-   VBlanks pasan, es que la lógica de audio entre medio corre sin
-   relación al tiempo real).
-4. Una vez resuelto (o evitado): bootear hasta el primer frame visible
-   y compararlo contra la traza golden (`tests/golden/boot_120.csv`,
-   ya commiteada desde la Fase 2).
-5. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
+1. **Investigar el nuevo bloqueo de `test_boot`** (ver arriba): trazar
+   la cadena de llamadas por ENCIMA de `func_0803961c` (empezando por
+   `func_08023f34`, el mixer) para encontrar el loop real que repite
+   la espera de VBlank miles de veces sin converger. Esto es trabajo
+   NUEVO, no una continuación mecánica — amerita su propia sesión
+   dedicada (CLAUDE.md principio 3, tareas chicas).
+2. Calibrar el modelo de ciclos contra BizHawk real una vez resuelto
+   el punto 1 (paso 9 del plan de ciclos, no hecho todavía: comparar
+   `g_cpu_cycles / PPU_CYCLES_PER_FRAME` en `test_boot` contra el
+   frame real donde ocurre alguna decisión de juego ya conocida, con
+   `tools/trace/exec_probe.lua`/`mem_probe.lua`).
+3. Una vez resuelto: bootear hasta el primer frame visible y
+   compararlo contra la traza golden (`tests/golden/boot_120.csv`, ya
+   commiteada desde la Fase 2).
+4. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 
 ## Fase 4 — Runtime (CERRADA, 2026-10-20)

@@ -17,6 +17,78 @@ SIZE_TO_SIGNED_CTYPE = {1: "int8_t", 2: "int16_t", 4: "int32_t"}
 SIZE_TO_READFN = {1: "mem_read8", 2: "mem_read16", 4: "mem_read32"}
 SIZE_TO_WRITEFN = {1: "mem_write8", 2: "mem_write16", 4: "mem_write32"}
 
+# Costo aproximado en ciclos de CPU, DERIVADO DEL P-CODE (no del
+# mnemonico real de la instruccion -- ver docs/DECISIONS.md 2026-10-21):
+# los sufijos de condicion/flag-S/modo de direccionamiento que Ghidra le
+# pega al mnemonico (beq/ldrne/stmdb/...) son un pantano para matchear
+# por texto (ya mordio a este proyecto una vez, ver el comentario de SWI
+# mas abajo en _translate_op), y el p-code YA expone con precision
+# cuantos accesos a memoria hace una instruccion real (Ghidra expande un
+# `stmdb sp!,{r4,r5,r6,lr}` en 4 ops STORE explicitos, y una carga de
+# literal pool `ldr r0,[pc,#imm]` se traduce via _expr() como un varnode
+# RAM leido DIRECTO -- ver mas abajo, NUNCA genera un op LOAD).
+#
+# Esto NO modela ciclos exactos (nada de wait-states de memoria ni
+# pipeline real) -- es una aproximacion DELIBERADA para que el
+# *pacing* relativo entre decisiones de juego y VBlanks reales sea
+# razonable (ver scheduler_tick(), src/runtime/scheduler.c). Un costo
+# mal calibrado cambia el pacing, nunca la correccion semantica de una
+# funcion ya verificada -- por eso, a diferencia del resto del
+# traductor, esta funcion NUNCA levanta UnsupportedOpcodeError: siempre
+# devuelve algo razonable.
+CYCLE_BASE = 1          # fetch + ejecutar (1S), toda instruccion lo paga
+CYCLE_LOAD_FIRST = 2    # primer acceso de lectura: 1S+1N+1I = 3 total
+CYCLE_LOAD_EXTRA = 1    # cada lectura extra en la MISMA instruccion (ldm/pop)
+CYCLE_STORE_EACH = 1    # cada escritura: 2N = 2 total (1 base + 1 aca)
+CYCLE_MULT = 3          # mul/mla: 1S + mI (m=1..4) ~ 4 total
+CYCLE_BRANCH = 2        # salto/llamada (se asume tomado): 2S+1N = 3 total
+CYCLE_SWI = 9           # entrada/salida de modo SVC (el COSTO DEL CUERPO
+                        # real de cada swi se cobra aparte, en bios.c)
+
+# Opcodes de control de flujo real: su primer input puede ser una
+# direccion RAM (el DESTINO del salto/llamada), que no es una lectura de
+# memoria -- hay que excluirlos del conteo generico de "varnode RAM como
+# operando" de mas abajo, o cualquier CBRANCH/BRANCH/CALL se contaria
+# como un acceso a memoria de mas.
+_CONTROL_OPCODES = frozenset(
+    {"CBRANCH", "BRANCH", "CALL", "CALLIND", "BRANCHIND", "RETURN", "CALLOTHER"}
+)
+_BRANCH_OPCODES = frozenset(
+    {"CBRANCH", "BRANCH", "CALL", "CALLIND", "BRANCHIND", "RETURN"}
+)
+
+
+def estimate_cycles(insn: Instruction) -> int:
+    n_load = n_store = n_mult = n_branch = n_swi = 0
+    for op in insn.ops:
+        if op.opcode == "LOAD":
+            n_load += 1
+        elif op.opcode == "STORE":
+            n_store += 1
+        elif op.opcode == "INT_MULT":
+            n_mult += 1
+        elif op.opcode in _BRANCH_OPCODES:
+            n_branch += 1
+        elif op.opcode == "CALLOTHER" and op.inputs and op.inputs[0].key == "0xf":
+            n_swi += 1  # userop 0xf = software_interrupt (swi real)
+
+        if op.opcode not in _CONTROL_OPCODES:
+            # Lectura implicita de literal pool (ver _expr(): un varnode
+            # RAM usado como operando, no como destino de salto, es
+            # siempre una dereferencia real -- "ldr rX,[direccion]").
+            for vn in op.inputs:
+                if vn.space == "RAM":
+                    n_load += 1
+
+    cost = CYCLE_BASE
+    if n_load:
+        cost += CYCLE_LOAD_FIRST + CYCLE_LOAD_EXTRA * (n_load - 1)
+    cost += CYCLE_STORE_EACH * n_store
+    cost += CYCLE_MULT * n_mult
+    cost += CYCLE_BRANCH if n_branch else 0  # un solo castigo por instruccion
+    cost += CYCLE_SWI * n_swi
+    return cost
+
 
 class UnsupportedOpcodeError(Exception):
     pass
@@ -145,6 +217,34 @@ class FunctionLifter:
                 touches_sp = True
         return has_load and touches_sp
 
+    def _prepares_new_lr(self, insn_addr: int) -> bool:
+        """True si la instruccion INMEDIATAMENTE ANTERIOR a `insn_addr`
+        escribe un valor NUEVO a `lr` (cualquier op cuyo output sea
+        REG:lr) -- el idiom real de un despacho que SI vuelve (`adr
+        lr,<direccion_de_retorno>` o equivalente, justo antes del
+        salto/bx real), confirmado en `_user_irq_handler`
+        (0x03001c98 `adr lr,0x3001ca0` antes del `bx r0` en 0x03001c9c).
+
+        Distingue esto de un TAIL-JUMP real (ej. `FUN_0803a41c`
+        despachando a una tabla de 13 handlers via `bx r0`, SIN
+        preparar ningun lr nuevo -- el handler destino hereda el `lr`
+        del llamador ORIGINAL de esta funcion, y nunca vuelve aca).
+        Encontrado como bug real (ver docs/DECISIONS.md): el fix
+        anterior (quitar el `return;` para CUALQUIER despacho genuino)
+        resolvia `_user_irq_handler` pero rompia este otro caso real,
+        de semantica opuesta -- las dos condiciones (saves_lr+pop, y
+        esta) hacen falta para decidir bien los tres casos posibles."""
+        try:
+            idx = next(i for i, insn in enumerate(self.instructions) if insn.address == insn_addr)
+        except StopIteration:
+            return False
+        if idx == 0:
+            return False
+        prev_insn = self.instructions[idx - 1]
+        for op in prev_insn.ops:
+            if op.output is not None and op.output.space == "REG" and op.output.key == "lr":
+                return True
+        return False
 
     # ---- helpers de expresion -------------------------------------------------
 
@@ -335,51 +435,45 @@ class FunctionLifter:
             addr_expr = e(0)
             self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
         elif op.opcode == "BRANCHIND":
-            # Heuristica (corregida 2026-10-20 dos veces, ver
-            # docs/DECISIONS.md -- el primer intento fue DEMASIADO
-            # amplio, el segundo lo acota bien):
+            # Heuristica de TRES casos (corregida varias veces, ver
+            # docs/DECISIONS.md -- cada correccion anterior resolvio un
+            # caso real pero rompio otro de semantica opuesta, hasta
+            # tener las dos señales independientes de abajo):
             #
-            # Un BRANCHIND es el idiom de retorno Thumb-1/ARMv4T
-            # "pop {rN}; bx rN" (no se puede hacer "pop {pc}" directo en
-            # ese ISA) solo si la funcion en algun momento guardo lr en
-            # memoria (`saves_lr`, para tener algo que restaurar) Y la
-            # instruccion INMEDIATAMENTE ANTERIOR hizo un LOAD que
-            # referencia `sp` (el "pop" real que puso el valor en rN) --
-            # `_is_stack_pop_then_branch()`. Las DOS condiciones hacen
-            # falta: una funcion de una sola instruccion "bx r0"
-            # (trampolin) nunca guardo lr, asi que no puede ser un
-            # retorno. Y una funcion real puede guardar lr para SU
-            # PROPIO epilogo mas adelante, pero tener un BRANCHIND
-            # ANTERIOR que sea un despacho genuino a otra direccion
-            # (ej. `_user_irq_handler` despachando al sub-handler real
-            # leido de una tabla en memoria, NO de la pila) -- exigir
-            # SOLO `saves_lr` clasifico mal ese caso real como retorno
-            # (encontrado y corregido durante la Fase 5: rompia
-            # `_user_irq_handler` de verdad). El chequeo de "la anterior
-            # hizo LOAD desde sp" distingue ambos casos sin necesitar
-            # rastrear el valor completo de principio a fin.
+            # Caso 1 -- RETORNO real: el idiom Thumb-1/ARMv4T "pop {rN};
+            # bx rN" (no se puede hacer "pop {pc}" directo en ese ISA):
+            # la funcion guardo lr en memoria en algun punto
+            # (`saves_lr`) Y la instruccion INMEDIATAMENTE ANTERIOR hizo
+            # un LOAD que referencia `sp` (el "pop" real que puso el
+            # valor en rN) -- `_is_stack_pop_then_branch()`.
+            #
+            # Caso 2 -- DESPACHO que SI vuelve: la instruccion
+            # INMEDIATAMENTE ANTERIOR prepara un valor NUEVO para `lr`
+            # (`_prepares_new_lr()`, ej. `adr lr,<retorno>` antes de
+            # `bx r0`) -- el sub-handler destino, al terminar, vuelve
+            # a la instruccion siguiente de ESTA funcion (confirmado en
+            # `_user_irq_handler`, que asi restaura IE tras despachar).
+            # NO lleva `return;`: dispatch_call() ya ejecuta
+            # sincronicamente el sub-handler completo antes de seguir,
+            # dejar caer el flujo a la instruccion siguiente (igual que
+            # CALLIND) es lo correcto.
+            #
+            # Caso 3 -- TAIL-JUMP real que NUNCA vuelve: ninguna de las
+            # dos señales de arriba (ej. `FUN_0803a41c` despachando a
+            # una tabla de 13 handlers via `bx r0` sin preparar ningun
+            # lr nuevo -- el handler hereda el lr del LLAMADOR
+            # ORIGINAL, nunca vuelve aca). Encontrado como regresion
+            # real del fix del Caso 2 (docs/DECISIONS.md 2026-10-21): el
+            # fix resolvio `_user_irq_handler` pero, al faltar esta
+            # distincion, tambien dejaba de poner `return;` en este
+            # caso de semantica opuesta -- SI lleva `return;`.
             if self.saves_lr and self._is_stack_pop_then_branch(insn_addr):
                 self.lines.append("    return;")
             else:
-                # NO agregar "return;" aca (a diferencia del caso de
-                # arriba): un despacho genuino (ej. `_user_irq_handler`
-                # saltando al sub-handler real) es, en la practica, una
-                # LLAMADA que SI vuelve -- el LR fue guardado en pila
-                # ANTES (en el prologo real), y el sub-handler, al
-                # terminar, hace su propio "pop {pc}" que retoma la
-                # ejecucion justo DESPUES de este punto, no al llamador
-                # original. Bug real encontrado en Fase 5
-                # (docs/DECISIONS.md 2026-10-21): con el "return;" de
-                # mas, el codigo generado DESPUES de este punto (ya
-                # traducido, incluida la reescritura real de IE que
-                # restaura el valor completo tras servir una
-                # interrupcion) quedaba generado pero INALCANZABLE --
-                # dispatch_call() ya ejecuta sincronicamente el
-                # sub-handler completo antes de seguir, asi que dejar
-                # que el flujo caiga a la instruccion siguiente (igual
-                # que CALLIND) es lo correcto.
                 addr_expr = e(0)
                 self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
+                if not self._prepares_new_lr(insn_addr):
+                    self.lines.append("    return;")
         elif op.opcode == "CALLOTHER":
             userop = ins[0].key
             if userop == "0xf":
@@ -452,6 +546,11 @@ class FunctionLifter:
         per_insn_text: dict[int, list[str]] = {}
         for insn in self.instructions:
             self.lines = []
+            # Costo de ciclos de ESTA instruccion real, antes de traducir
+            # su efecto (ver estimate_cycles() y docs/DECISIONS.md
+            # 2026-10-21) -- toda funcion lo paga, no solo las que tienen
+            # loops, por eso va afuera del chequeo de branch_targets.
+            self.lines.append(f"    g_cpu_cycles += {estimate_cycles(insn)};")
             for op in insn.ops:
                 self._translate_op(insn.address, op)
             per_insn_text[insn.address] = self.lines
@@ -463,6 +562,7 @@ class FunctionLifter:
         out.append('#include "pcode_ops.h"')
         out.append('#include "dispatch.h"')
         out.append('#include "bios.h"')
+        out.append('#include "cycle_hook.h"')
         if self.presync_addrs:
             out.append('#include "dispatch_hook.h"')
         out.append("")
@@ -486,6 +586,13 @@ class FunctionLifter:
         for insn in self.instructions:
             if insn.address in self.branch_targets:
                 out.append(f"L_{insn.address:08x}: ;")
+                # Paga la "deuda" de ciclos de las instrucciones ya
+                # ejecutadas ANTES de cualquier espera explicita de BIOS
+                # que pueda venir a continuacion (ver estimate_cycles() y
+                # docs/DECISIONS.md 2026-10-21) -- por eso va antes del
+                # presync, no despues, aunque hoy ninguna direccion
+                # conocida comparte ambos en el mismo label.
+                out.append("    cycle_tick(cpu);")
             if insn.address in self.presync_addrs:
                 out.append(f"    dispatch_run_presync_hook(cpu, UINT32_C(0x{self.func_addr:08x}));")
             out.extend(per_insn_text[insn.address])

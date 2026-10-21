@@ -13,6 +13,7 @@ add_executable(sims_recomp
     src/main.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/cycle_hook.c
     src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
@@ -87,6 +88,7 @@ if(BIOS_TEST_ALL_EXIST)
         src/runtime/audio.c
         src/runtime/ppu.c
         src/runtime/scheduler.c
+        src/runtime/cycle_hook.c
         src/runtime/dispatch.c
         ${BIOS_TEST_SOURCES}
     )
@@ -105,6 +107,7 @@ add_executable(test_bus
     tests/runtime/test_bus.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/cycle_hook.c
     src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
@@ -151,6 +154,7 @@ if(IRQ_TEST_ALL_EXIST)
         src/runtime/irq_service.c
         src/runtime/timer.c
         src/runtime/audio.c
+        src/runtime/cycle_hook.c
         src/runtime/dispatch.c
         ${IRQ_TEST_SOURCES}
     )
@@ -163,6 +167,52 @@ if(IRQ_TEST_ALL_EXIST)
         target_compile_options(test_irq PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME irq COMMAND test_irq)
+endif()
+
+# Test de scheduler_tick() (src/runtime/scheduler.c, tercer punto de
+# sincronizacion -- ver docs/DECISIONS.md 2026-10-21 "modelar ciclos de
+# CPU"): mismo patron que test_irq (cadena real _user_irq_handler ->
+# dispatch_call -> VCount real) para el caso de preservacion de contexto,
+# mas el bus/PPU/timer reales para los casos de avance basico y el
+# invariante post-scheduler_wait_vblank().
+set(SCHEDULER_TEST_FUNCS 03001ba0 0801fa28 0804ccf0)
+set(SCHEDULER_TEST_SOURCES "")
+set(SCHEDULER_TEST_ALL_EXIST TRUE)
+foreach(FUNC_ADDR ${SCHEDULER_TEST_FUNCS})
+    set(GEN_FILE "${CMAKE_SOURCE_DIR}/generated/func_${FUNC_ADDR}.c")
+    if(NOT EXISTS "${GEN_FILE}")
+        set(SCHEDULER_TEST_ALL_EXIST FALSE)
+        message(STATUS "generated/func_${FUNC_ADDR}.c no existe -- correr "
+            "'python tools/lifter/lift.py --function ${FUNC_ADDR}' para "
+            "generarlo y habilitar el test scheduler")
+    endif()
+    list(APPEND SCHEDULER_TEST_SOURCES "${GEN_FILE}")
+endforeach()
+if(SCHEDULER_TEST_ALL_EXIST)
+    add_executable(test_scheduler
+        tests/runtime/test_scheduler.c
+        src/runtime/bus.c
+        src/runtime/dma.c
+        src/runtime/save.c
+        src/runtime/irq.c
+        src/runtime/irq_service.c
+        src/runtime/timer.c
+        src/runtime/audio.c
+        src/runtime/ppu.c
+        src/runtime/scheduler.c
+        src/runtime/cycle_hook.c
+        src/runtime/dispatch.c
+        ${SCHEDULER_TEST_SOURCES}
+    )
+    target_include_directories(test_scheduler PRIVATE src/runtime)
+    target_compile_definitions(test_scheduler PRIVATE
+        ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+    if(MSVC)
+        target_compile_options(test_scheduler PRIVATE /W4)
+    else()
+        target_compile_options(test_scheduler PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME scheduler COMMAND test_scheduler)
 endif()
 
 # Test del motor de DMA (src/runtime/dma.c): reusa FUN_0803513c
@@ -178,6 +228,7 @@ if(EXISTS "${DMA_TEST_FUNC_FILE}")
         src/runtime/irq.c
         src/runtime/timer.c
         src/runtime/audio.c
+        src/runtime/cycle_hook.c
         "${DMA_TEST_FUNC_FILE}"
     )
     target_include_directories(test_dma PRIVATE src/runtime)
@@ -208,6 +259,7 @@ if(EXISTS "${TIMER_TEST_FUNC_FILE}")
         src/runtime/irq.c
         src/runtime/timer.c
         src/runtime/audio.c
+        src/runtime/cycle_hook.c
         "${TIMER_TEST_FUNC_FILE}"
     )
     target_include_directories(test_timer PRIVATE src/runtime)
@@ -229,6 +281,7 @@ add_executable(test_ppu
     tests/runtime/test_ppu.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/cycle_hook.c
     src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
@@ -249,6 +302,7 @@ add_executable(test_bg_render
     tests/runtime/test_bg_render.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/cycle_hook.c
     src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
@@ -269,6 +323,7 @@ add_executable(test_obj_render
     tests/runtime/test_obj_render.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/cycle_hook.c
     src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
@@ -289,6 +344,7 @@ add_executable(test_compositor
     tests/runtime/test_compositor.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/cycle_hook.c
     src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
@@ -311,6 +367,7 @@ add_executable(test_input
     tests/runtime/test_input.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/cycle_hook.c
     src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
@@ -331,6 +388,7 @@ add_executable(test_save
     tests/runtime/test_save.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/cycle_hook.c
     src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
@@ -350,6 +408,7 @@ add_executable(test_audio
     tests/runtime/test_audio.c
     src/runtime/bus.c
     src/runtime/dma.c
+    src/runtime/cycle_hook.c
     src/runtime/save.c
     src/runtime/irq.c
     src/runtime/timer.c
@@ -386,6 +445,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         tests/runtime/mem_test_double.c
         src/runtime/bios.c
         src/runtime/dispatch_hook.c
+        src/runtime/cycle_hook.c
         "${DISPATCH_TABLE_FILE}"
         ${ALL_GENERATED_FUNCS}
     )
@@ -415,6 +475,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/runtime/ppu.c
         src/runtime/scheduler.c
         src/runtime/dispatch_hook.c
+        src/runtime/cycle_hook.c
         src/runtime/bios.c
         "${DISPATCH_TABLE_FILE}"
         ${ALL_GENERATED_FUNCS}
@@ -428,13 +489,15 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         target_compile_options(test_boot PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME boot COMMAND test_boot)
-    # El boot real hoy aborta con un diagnostico claro (dispatch_call
-    # encuentra una direccion de IWRAM sin liftear todavia, ver
-    # docs/DECISIONS.md 2026-10-20) -- este TIMEOUT queda como red de
-    # seguridad (ya no es el modo de falla real, lo era un cuelgue real
-    # en un hallazgo anterior ya resuelto) para que un futuro cuelgue
-    # real nunca trabe la suite entera en vez de reportar un fallo.
-    set_tests_properties(boot PROPERTIES TIMEOUT 30)
+    # Desde que test_boot registra scheduler_tick() como hook de ciclos
+    # (ver docs/DECISIONS.md 2026-10-21, "modelar ciclos de CPU"), cada
+    # frame real hace trabajo de hardware genuino (PPU/timers/IRQ avanzan
+    # linea por linea, no solo en VBlankIntrWait) -- mas lento que el
+    # camino anterior, pero todavia deberia ser cuestion de segundos para
+    # FRAME_LIMIT=5 frames. Este TIMEOUT sigue siendo una red de seguridad
+    # (un cuelgue real -- ej. un loop que nunca llega a VBlank -- debe
+    # reportarse como fallo, nunca trabar la suite entera esperando).
+    set_tests_properties(boot PROPERTIES TIMEOUT 120)
 else()
     message(STATUS "generated/dispatch_table.c no existe -- correr "
         "'python tools/lifter/gen_dispatch_table.py' (despues de "
@@ -496,6 +559,7 @@ function(add_lifted_function_test TEST_NAME TEST_SRC)
         ${TEST_SRC}
         tests/runtime/mem_test_double.c
         src/runtime/bios.c
+        src/runtime/cycle_hook.c
         ${DISPATCH_SOURCE}
         ${GENERATED_SOURCES}
         ${ALFT_EXTRA_SOURCES}

@@ -2204,3 +2204,112 @@ Herramientas nuevas reutilizables: `tools/trace/exec_probe.lua`
 reales) y `tools/trace/mem_probe.lua` (vuelca memoria real tras N
 frames) — ambas usan la API correcta de esta versión de BizHawk
 (`event.onmemoryexecute`, `emu.frameadvance`/`memory.readbyterange`).
+
+## 2026-10-21 (continuación) — Se implementó el modelo de ciclos de CPU
+## (contador global + costo por p-code + `scheduler_tick()`) — infraestructura
+## completa y verificada, pero expone un límite PRÁCTICO nuevo y más profundo
+## en `test_boot` (no resuelve el anterior, lo reemplaza por uno distinto)
+
+Implementada la decisión de arquitectura identificada en la entrada
+anterior: un costo aproximado de ciclos de CPU para que la lógica de
+juego lifteada avance a un ritmo relacionado con el tiempo real de
+hardware, en vez de ejecutar instantáneo. Diseño completo en el plan
+aprobado (`tools/lifter/codegen.py`, `src/runtime/scheduler.c`) — resumen:
+
+- **`g_cpu_cycles`** (uint64_t global, NO campo de `CpuState` — ver
+  razón en el plan: dos lugares del código hacen `CpuState saved =
+  *cpu; ...; *cpu = saved;` para simular banking de interrupción, y
+  eso revertiría un contador que viviera ahí) vive en
+  `src/runtime/cycle_hook.{h,c}` (nuevo módulo, mismo patrón que
+  `dispatch_hook.c`), junto a un hook `g_cycle_tick_hook` (NULL por
+  defecto — sin costo para los ~120 tests de función individual que no
+  lo registran).
+- **`estimate_cycles(insn)`** en `codegen.py`: deriva el costo del
+  p-code de cada instrucción (conteo de `LOAD`/`STORE`/`INT_MULT` +
+  varnodes `RAM` como lectura de literal pool), NO del mnemónico —
+  mismo motivo que ya mordió a este proyecto con SWI (sufijos
+  condicionales ARM/Thumb). Nunca lanza `UnsupportedOpcodeError`:
+  adivinar el costo es el objetivo, no un traductor estricto.
+- **`cycle_tick(cpu)`** se emite después de cada label de
+  `branch_target` (ya cubre todo back-edge/loop real, ~3.5 labels por
+  función medido en el corpus) — suficiente sin instrumentar cada
+  instrucción.
+- **`scheduler_tick(cpu)`** (nuevo, `src/runtime/scheduler.c`): tercer
+  punto de sincronización (los otros dos: `scheduler_wait_vblank()`
+  explícito vía swi 0x05, y `scheduler_presync_if_wait_primitive()`
+  para las direcciones de polling ya conocidas) — este lo llama
+  `cycle_hook.h` desde CUALQUIER label de CUALQUIER función cuando
+  `g_cpu_cycles` se adelanta a `g_hw_cycles` (nuevo contador de
+  hardware-ya-simulado). Snapshot del objetivo ANTES del loop (un
+  handler de IRQ servido adentro también suma a `g_cpu_cycles`, sin el
+  snapshot el loop perseguiría una cola infinita), guarda de reentrada
+  compartida con `scheduler_wait_vblank()` (`g_advancing`), y
+  save/restore completo de `CpuState` alrededor del avance (misma
+  justificación que `scheduler_presync_if_wait_primitive`: simula el
+  banking automático de una interrupción asíncrona real, que ahora
+  puede "llegar" en cualquier label, no solo en 1 dirección conocida).
+  `advance_one_line()` se extrajo como helper compartido entre ambos
+  mecanismos.
+- Se cobran también ciclos de **CpuSet/CpuFastSet** (`bios.c`,
+  GBATEK: 2/3/4 ciclos por unidad según halfword/word/fast) y de
+  **DMA** (`dma.c`: 2 + 2×count) — sin esto, una pantalla de carga
+  típica (CpuFastSet/DMA sobre buffers grandes) seguiría siendo gratis
+  en términos de ciclos, justo el caso que este modelo busca evitar.
+- **`tests/runtime/test_scheduler.c`** (nuevo): 4 casos contra
+  hardware real (bus/ppu/timer/irq) — camino rápido, avance básico,
+  preservación de contexto durante un IRQ real servido DESDE ADENTRO
+  del loop de `scheduler_tick()` (mismo patrón que `test_irq.c`), e
+  invariante de sincronización post-`scheduler_wait_vblank()`. No
+  incluye un test sintético de reentrada de `scheduler_tick()`: la
+  única forma de producirla de verdad requiere que código lifteado
+  llame `cycle_tick()` dentro de un handler de IRQ ya en curso —
+  mecanismo real una vez el tick está conectado, no fabricable sin él.
+
+**Verificación incremental con compuerta en cada paso** (los 10 pasos
+del plan): cada uno dejó `ctest` con el mismo N (o N+1 en el paso que
+agrega `test_scheduler`) tests pasando, y la salida de `test_boot`
+byte-idéntica hasta registrar el hook — confirmando por separado "¿se
+rompió la regeneración de 428 funciones?" de "¿el modelo de ciclos hace
+lo que debería?". Las 428 funciones se re-lifteron dos veces (conteo
+de ciclos sin tick, después con tick) — ambas veces 428/428 sin errores
+de traducción. **135/136 tests pasando, 0 regresiones** (el único
+"fallo" es `boot`, ver abajo).
+
+**`test_boot` ahora llega a un punto NUEVO y MÁS PROFUNDO, no al mismo
+límite que antes (`dispatch_call(0x0)` en `0x03001c1c`/"voz 8").** Con
+el hook de ciclos registrado, el juego real NUNCA llega a ese salto a
+NULL en 120s reales (el `TIMEOUT` de `ctest`, subido de 30 a 120 —
+tampoco alcanza). Investigado con gdb (adjuntando a un `test_boot`
+corriendo, tanto en build Debug como en un build Release aparte
+`build_release/` armado solo para descartar que fuera lentitud de
+Debug — **se descartó: el mismo comportamiento ocurre en Release**) y
+con instrumentación temporal de timing (reseteada, no commiteada): el
+proceso está haciendo progreso real (no es un loop sin avance de
+hardware), pero `scheduler_wait_vblank()` se está invocando un número
+MUY grande de veces seguidas (miles en segundos, sin llegar nunca al
+primer `VBlankIntrWait` explícito del loop principal de `main()`) desde
+la cadena real `func_08027e44` (logica de frame) → `func_08023f34` (el
+"mixer" de audio ya identificado) → `func_080393fc` → `func_0804ccf4`
+(trampolín de salto indirecto real) → `func_0803961c` (loop acotado de
+~8 iteraciones real, 2 llamadas a `FUN_0801f970`/vuelta — bounded, no
+es el problema en sí) → `FUN_0801f970` (primitiva de espera) →
+presync → `scheduler_wait_vblank()`. `func_0803961c` en sí está
+acotado; el nivel que lo llama repetidamente sin terminar (dentro de
+`func_08023f34` o un nivel superior aún no identificado) no se
+investigó más a fondo esta sesión — requiere su propia investigación
+(trazar por qué esa llamada se repite tantas veces: ¿un loop real de
+N voces con N grande, o un loop que debería terminar según algún
+estado que nuestro modelo de ciclos todavía no hace avanzar
+correctamente?).
+
+**Conclusión:** el modelo de ciclos de CPU está implementado,
+verificado y es correcto en sus propios términos (los 10 pasos del
+plan, con tests dedicados) — cambió genuinamente el comportamiento de
+`test_boot` (ya no llega al mismo `dispatch_call(0x0)` de antes), pero
+no lo desbloqueó: movió la primera divergencia real a un punto distinto
+y más profundo dentro del mismo subsistema de audio, que queda como
+investigación separada y explícitamente pendiente (ver
+`docs/PROGRESS.md`) en vez de forzarse en la misma sesión. **No se tocó
+`tests/golden/` ni se relajó ningún test para que esto "pasara"** —
+`boot` queda documentado como fallando por timeout, con la causa
+entendida hasta donde se investigó.

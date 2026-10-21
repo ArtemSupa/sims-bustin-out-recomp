@@ -3,22 +3,30 @@
 
 #include "cpu.h"
 
-/* Primera pieza de la Fase 5 (primer frame y jugabilidad). Decision de
- * arquitectura (ver docs/DECISIONS.md 2026-10-20): el codigo lifteado
- * ejecuta como llamadas a C normales, sin costo de ciclos de CPU
- * modelado instruccion por instruccion (el lifter nunca emite esa
- * informacion, ver tools/lifter/). El hardware real (PPU/timers/DMA)
- * solo puede avanzar en los puntos donde el juego real le cede el
- * control a la BIOS para esperar algo -- y el UNICO de esos puntos con
- * un llamador real confirmado en esta ROM es `VBlankIntrWait` (swi
- * 0x05, ver src/runtime/bios.c). Por eso ESTE es el punto de
- * sincronizacion real entre "logica de juego instantanea" y "tiempo de
- * hardware real": cada llamada avanza el hardware linea por linea
- * hasta el proximo VBlank real, atendiendo cualquier IRQ real que quede
+/* Primera pieza de la Fase 5 (primer frame y jugabilidad). El codigo
+ * lifteado SI tiene ahora un costo de ciclos de CPU modelado
+ * instruccion por instruccion (ver docs/DECISIONS.md 2026-10-21,
+ * "modelar ciclos de CPU", y src/runtime/cycle_hook.h) -- pero esta
+ * funcion sigue siendo el punto de sincronizacion EXPLICITO que el
+ * propio juego usa para esperar un VBlank real: `VBlankIntrWait` (swi
+ * 0x05, ver src/runtime/bios.c) es el UNICO llamador real confirmado en
+ * esta ROM. Cada llamada avanza el hardware linea por linea hasta el
+ * proximo VBlank real, atendiendo cualquier IRQ real que quede
  * pendiente en el camino (no solo VBlank) via el controlador real de
- * IRQ ya implementado en la Fase 4.
+ * IRQ ya implementado en la Fase 4, y al final sincroniza el contador
+ * de ciclos de CPU con el de hardware ya simulado (ver scheduler.c)
+ * para no acumular un "credito" de ciclos sin respaldo real.
  */
 void scheduler_wait_vblank(CpuState *cpu);
+
+/* Tercer punto de sincronizacion (ver docs/DECISIONS.md 2026-10-21):
+ * a diferencia de scheduler_wait_vblank() (que el juego llama
+ * explicitamente), esta la llama cycle_hook.h desde CUALQUIER label de
+ * CUALQUIER funcion lifteada cuando el costo de ciclos acumulado
+ * (g_cpu_cycles) se adelanta al hardware ya simulado -- aproximacion
+ * deliberada a que un IRQ real puede llegar en cualquier instruccion,
+ * no solo en las direcciones de polling manual ya conocidas. */
+void scheduler_tick(CpuState *cpu);
 
 /* Segundo punto de sincronizacion (ver docs/DECISIONS.md 2026-10-21):
  * ademas de swi 0x05, esta ROM tiene rutinas reales (ej. FUN_0801f970)
