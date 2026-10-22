@@ -189,32 +189,46 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     `run_transfer()` (verdadero solo para disparo INMEDIATO real de
     CPU). Verificado con gdb: `g_cpu_cycles`/`g_hw_cycles` quedan
     prácticamente iguales en todo momento — el modelo converge.
-  - **Causa raíz real, sin resolver:** con ambos bugs corregidos,
-    `test_boot` sigue colgado, pero ahora se sabe POR QUÉ —
-    `FUN_0801f970` (la primitiva de espera ya conocida) hace polling de
-    un bit que depende del handler real de VCount o Timer0 (confirmado
-    con gdb: `IE=0x14` en este punto, VBlank NO habilitado — el handler
-    real de VBlank, `FUN_0801f680`, nunca se despacha aquí), y ese
-    handler (lógica de juego real, explícitamente deferida desde Fase
-    4/5) no está seteando el bit esperado en nuestra simulación.
-    Confirmado con un contador real (breakpoint gdb): más de 4000
-    repeticiones del polling en 25s reales, cada una gastando un
-    VBlank completo — es una espera que NUNCA se satisface, no una
-    simulación lenta.
+  - **Causa raíz real, sin resolver (refinada en una segunda pasada de
+    investigación, ver `docs/DECISIONS.md` 2026-10-21, última
+    entrada):** `FUN_0801f970` hace polling específicamente del bit de
+    **VBlank** (bit0, no VCount/Timer0 como se pensó en una primera
+    lectura) en el flags-word de IWRAM `0x03001da0`. Confirmado con
+    gdb: `_user_irq_handler` (ya completamente decodificado) restringe
+    `IE` a `0x20F4 & (IE & ~bit_servido)` tras CUALQUIER interrupción
+    despachada — y **NO la restaura** (se verificó con un breakpoint
+    exacto en su escritura final de `IE`: escribe el valor YA
+    restringido, no el original; una lectura manual anterior del
+    p-code que sugería lo contrario era un error propio, corregido).
+    Como `VBlank` no está en esa máscara, tras la PRIMERA interrupción
+    de CUALQUIER tipo, `IE` pierde el bit de VBlank para siempre (hasta
+    que algo más lo reponga). Confirmado con un backtrace completo
+    hasta `main()` que esto ocurre en la PRIMERA llamada (nunca anidada
+    en un servicio de IRQ) a `func_08027cac`, ANTES del primer
+    `VBlankIntrWait` explícito del loop principal — se descartó
+    también la hipótesis de un deadlock circular (VBlank esperando
+    VBlank desde dentro de sí mismo). Ninguna de las 428 funciones
+    lifteadas restaura `IE` — el mecanismo real que lo hace (si existe)
+    vive en código todavía sin descubrir/decodificar, candidato más
+    fuerte: `FUN_0801f680` (handler real de VBlank, deferido desde Fase
+    4) u otra función alcanzada desde ahí. Confirmado con un contador
+    real (breakpoint gdb): más de 4000 repeticiones del polling en 25s
+    reales, cada una gastando un VBlank completo — es una espera que
+    NUNCA se satisface con el código actualmente conocido, no una
+    simulación lenta ni un bug del modelo de ciclos.
   **135/136 tests, 0 regresiones** (gate re-verificado tras ambos
   fixes).
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Decodificar qué handler real (VCount o Timer0, los dos únicos
-   habilitados en `IE` en este punto) setea el bit que `FUN_0801f970`
-   espera, y por qué nuestra simulación no lo dispara** (ver
+1. **Decodificar `FUN_0801f680` (handler real de VBlank, 342 bytes +
+   8 dependencias, deferido desde Fase 4) y/o encontrar código
+   todavía no descubierto que re-arme el bit de VBlank en `IE`** — ver
    `docs/DECISIONS.md` 2026-10-21, última entrada, para el detalle
-   completo de la investigación). Esto es del mismo calibre que
-   decodificar `FUN_0801f680` (342 bytes de lógica de juego real,
-   deferido desde Fase 4) — amerita su propia sesión dedicada
-   (CLAUDE.md principio 3, tareas chicas), no una continuación
-   mecánica.
+   completo de la investigación. Esto es un reverse-engineering nuevo
+   y sustancial, del mismo calibre que el resto de esta sesión —
+   amerita su propia sesión dedicada (CLAUDE.md principio 3, tareas
+   chicas), no una continuación mecánica.
 2. Calibrar el modelo de ciclos contra BizHawk real una vez resuelto
    el punto 1 (paso 9 del plan de ciclos, no hecho todavía: comparar
    `g_cpu_cycles / PPU_CYCLES_PER_FRAME` en `test_boot` contra el

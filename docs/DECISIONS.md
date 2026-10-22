@@ -2427,3 +2427,60 @@ investigación propia, del mismo calibre que decodificar
 regresiones; `test_boot` sigue documentado como fallando por timeout,
 con la causa ahora entendida con precisión (no solo "lento" ni
 "loop sin identificar") en vez de forzarse una resolución apurada.**
+
+## 2026-10-21 (continuación) — Investigación llevada más a fondo todavía
+## (a pedido explícito del usuario): se descarta la hipótesis de
+## reentrada/deadlock circular y se corrige una lectura propia equivocada
+## del p-code de `_user_irq_handler` — el hallazgo original de 2026-10-20
+## (IE pierde bits permanentemente) queda CONFIRMADO con más evidencia,
+## no refutado; el mecanismo real que lo repararía sigue sin descubrirse
+
+Se verificó con gdb, con un backtrace completo hasta `main()`, que el
+cuelgue en `FUN_0801f970` **no ocurre anidado dentro de
+`_user_irq_handler`** (se descarta la hipótesis de un deadlock
+circular: VBlank esperando VBlank desde dentro de sí mismo) — la
+cadena real es la PRIMERA llamada, jamás anidada en ningún servicio de
+IRQ, a `func_08027cac` (lógica de actualización por frame) desde
+`func_08025c0c` (el loop principal de `main()`, línea 307), **antes**
+de la primera llamada real a `func_0804c8ec`/VBlankIntrWait explícito
+de ese mismo loop.
+
+Se intentó, leyendo el p-code generado de `func_03001ba0.c`
+(`_user_irq_handler`, 734 líneas) a mano, encontrar un mecanismo real
+que restaura `IE` a su valor original (no restringido) al final de la
+función, tras el `dispatch_call()` real al sub-handler (línea 636) —
+una lectura minuciosa del guardado/restauración de pila (`r0`=`spsr`,
+`r1`=IME, `r2`=IE|IF combinados, `r3`=base de IO, guardados al entrar
+y restaurados al salir) sugería que sí existía ese mecanismo.
+**Verificado con un breakpoint real de gdb exactamente en esa
+escritura final (`func_03001ba0.c:717`): el valor que de verdad se
+escribe a IE ahí es `0x14` (el ya restringido), no `0x15` (el
+original) — la lectura manual del p-code estaba equivocada en algún
+punto** (confundir qué valor viaja en qué registro a través de un
+guardado de pila de este tamaño es fácil de hacer mal a mano, ya
+demostrado una vez esta misma sesión con el mismo archivo). **No hay
+ningún mecanismo de restauración real en `_user_irq_handler` — el
+hallazgo original de 2026-10-20 (`IE` pierde permanentemente los bits
+fuera de `0x20F4` tras CUALQUIER despacho) queda CONFIRMADO con
+evidencia más fuerte, no refutado.**
+
+**Conclusión y alcance real de lo que falta:** dado que
+`_user_irq_handler` (ya completamente decodificado, confirmado dos
+veces) NO restaura `IE`, y ninguna de las 428 funciones actualmente
+lifteadas (verificado con `grep` exhaustivo de la base de IO
+`0x4000000`/`0x04000200` en todo `generated/`) escribe a `IE` fuera de
+esa función, el mecanismo real que le devuelve a `IE` el bit de
+VBlank entre un frame y el siguiente **vive en código todavía sin
+descubrir o sin decodificar** — el candidato más fuerte sigue siendo
+`FUN_0801f680` (handler real de VBlank, 342 bytes + 8 dependencias,
+deferido desde Fase 4) u otra función alcanzada desde ahí, que hoy no
+está en el camino que `test_boot` ejecuta ANTES de llegar a este punto
+(la primera llamada a `func_08027cac` ocurre antes de que el loop
+principal haga su primer `VBlankIntrWait` explícito). **Esto ya no es
+una pregunta de "¿por qué no converge el modelo de ciclos?" (ya
+respondida: sí converge) sino una pregunta de reverse-engineering real
+de lógica de juego todavía no abierta** — del mismo calibre y alcance
+que decodificar `FUN_0801f680` desde cero, explícitamente fuera del
+alcance responsable de seguir empujando en la misma sesión sin dividir
+el trabajo (CLAUDE.md principio 3). **135/136 tests, 0 regresiones —
+ningún cambio de código en esta entrada, solo investigación.**
