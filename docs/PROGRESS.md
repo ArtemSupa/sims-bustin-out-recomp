@@ -478,14 +478,39 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     **136/136 tests, 0 regresiones**, estado idéntico a antes de esta
     investigación.
 
+  - **Segundo intento de wait-states de EWRAM, esta vez arquitectónicamente
+    correcto (2026-10-22, ver `docs/DECISIONS.md` misma fecha): resuelve
+    el defecto de diseño, pero NO cierra la brecha del frame 1 por sí
+    solo.** En vez de separar la API del bus (`bus_peek*()`), se aplicó
+    al costo del DATO el mismo patrón que ya usa `cycle_rom_wait_extra()`
+    para el costo del FETCH: que lo emita quien genera el acceso
+    (`tools/lifter/codegen.py`, en la traducción de los ops `LOAD`/`STORE`),
+    no la función genérica del bus. Nueva `cycle_mem_access_extra(addr,
+    size)` en `cycle_hook.h` (GBATEK: EWRAM es bus de 16 bits, wait-states
+    FIJOS de fábrica, no configurables por WAITCNT — 2/5 ciclos extra para
+    8-16/32-bit). `dma.c`/`compositor.c`/`test_boot.c` sin cambios — nunca
+    pasan por código generado, cero riesgo de repetir la contaminación
+    anterior. **Verificado: 426/426 funciones re-lifteadas sin error,
+    136/136 tests, frame 0 sigue exacto (0 regresiones). Pero el hash de
+    EWRAM del frame 1 NO CAMBIÓ** (idéntico al de antes del cambio) — el
+    wait-state de EWRAM es una corrección real pero NO es la causa
+    dominante de la brecha de ~2.12x; esa causa sigue sin identificarse
+    (probablemente concentrada en costo de instrucciones ALU en loops,
+    nunca calibradas contra hardware real más allá de 15 patrones a
+    mano). **Se mantiene el cambio** (correcto, no regresiona, no hace
+    falta revertir nada esta vez) y se documenta como insuficiente por sí
+    solo, sin inventar ningún ajuste para forzar que el hash calzara.
+
 ### Próximos pasos (CLAUDE.md)
 
-1. **Decidir si vale la pena diseñar la separación de APIs del bus**
-   (`bus_peek*()` sin costo para PPU/diagnóstico/herramientas vs
-   `mem_*()` con costo para código lifteado real) antes de poder
-   implementar el wait-state de EWRAM correctamente — es la pieza que
-   bloquea cerrar la divergencia de EWRAM del frame 1 (y
-   probablemente buena parte de la brecha de calibración general).
+1. **Localizar la causa dominante de la brecha de ~2.12x** (ya no es
+   arquitectura — el wait-state de EWRAM quedó bien modelado y no alcanzó).
+   Camino sugerido: un probe de BizHawk (mismo patrón que
+   `ewram_f1_probe.lua`/`exec_probe.lua`) que cuente instrucciones reales
+   ejecutadas entre el boot y la escritura divergente de `func_08027b88`,
+   comparado con cuántas instrucciones ejecuta nuestro modelo en el mismo
+   tramo — distingue "nuestras instrucciones cuestan muy poco en
+   promedio" de "estamos ejecutando/saltando de más alguna rutina".
 2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 

@@ -3485,3 +3485,86 @@ que parchear alrededor del síntoma.
 primera divergencia real en frame 1 (`ewram_sha1`). 136/136 tests, 0
 regresiones** (confirmado re-corriendo todo tras el revert completo).
 Nueva herramienta reutilizable: `tools/trace/ewram_f1_probe.lua`.
+
+## 2026-10-22 — Wait-states de EWRAM, segundo intento: costo atribuido por quien llama, no por el bus (arregla el defecto de diseño, no cierra la brecha)
+
+Continuación directa de la entrada anterior. La lección de ese intento
+fallido fue clara: `mem_read*/mem_write*` (`bus.c`) son compartidas por
+tres consumidores con necesidades DISTINTAS — código de CPU lifteado
+(debe costar ciclos), el controlador de DMA (`dma.c`, YA tiene su
+propio modelo de costo calibrado por transferencia completa,
+`generic_cost`) y observadores no-CPU (PPU/diagnóstico, nunca deben
+costar nada). Cobrar dentro del bus genérico rompe a los otros dos.
+
+**La solución real no es separar la API del bus — es aplicar al DATO
+accedido el mismo patrón que ya funciona para el FETCH de instrucción
+(`cycle_rom_wait_extra()`): que el costo lo emita quien genera el
+acceso, no la función de bus que lo ejecuta.** `cycle_rom_wait_extra()`
+ya probó este patrón para el costo de traer la instrucción misma desde
+ROM — `tools/lifter/codegen.py` lo emite condicionalmente SOLO cuando
+`insn.address` cae en ROM, nunca desde `dma.c` ni desde el compositor.
+Se repite el mismo patrón para el costo del DATO:
+
+- **`cycle_mem_access_extra(addr, size_bytes)`** (nueva, `cycle_hook.h`,
+  inline): dado un `addr` RUNTIME (a diferencia de `cycle_rom_wait_extra()`,
+  que no necesita ninguno porque el wait-state de ROM depende de
+  WAITCNT, no de la dirección), devuelve el sobrecargo real si `addr`
+  cae en EWRAM (`0x02000000`-`0x02FFFFFF`): GBATEK "CPU Memory Access
+  Cycles" — EWRAM tiene bus externo de 16 bits con 2 wait-states FIJOS
+  de fábrica (NO configurables vía WAITCNT, a diferencia de ROM) → 3
+  ciclos reales para 8/16 bits, 6 para 32 bits. El modelo ya cuenta 1
+  ciclo "gratis" por acceso (calibrado para el caso IWRAM), así que el
+  extra es 3-1=2 (8/16 bit) o 6-1=5 (32 bit). Otras regiones (VRAM,
+  paleta, OAM, I/O) también tienen wait-states reales por GBATEK, pero
+  NINGUNA se midió todavía como causa de una divergencia real — se
+  dejan en 0, deferidas, para no adivinar números sin verificar
+  (CLAUDE.md).
+- **`tools/lifter/codegen.py`**: en la traducción de los ops `LOAD` y
+  `STORE` (`_translate_op`), se emite `g_cpu_cycles +=
+  cycle_mem_access_extra(addr_expr, size);` justo antes del
+  `mem_read*`/`mem_write*` real. `addr_expr` se evalúa dos veces (acá y
+  en el acceso real) a propósito: para un `LOAD`/`STORE` de p-code,
+  siempre es una expresión pura (registro/constante/suma), nunca tiene
+  efectos de lado (ver `_expr()`) — evaluarla dos veces es seguro y más
+  simple que capturarla en una variable temporal.
+- **`dma.c`, `compositor.c`, `test_boot.c` (diagnóstico): SIN CAMBIOS.**
+  Nunca pasan por el código generado por `codegen.py`, así que nunca
+  emiten esta llamada — cero riesgo de repetir la contaminación del
+  intento anterior.
+
+**Verificación incremental:** `lift_all.py` + `gen_dispatch_table.py`
+(426/426 funciones, sin errores de traducción) → rebuild completo →
+`ctest`: **136/136 (sin regresiones)** → `compare_boot_trace.py`:
+**frame 0 sigue exacto** (las 6 regiones, sin cambios) — confirma que
+el costo nuevo no afecta nada antes de que exista una escritura real a
+EWRAM en el camino de arranque.
+
+**Resultado en frame 1: el hash de EWRAM NO CAMBIÓ**
+(`009c6e9aaa30d76e22b66514fcb97f3df0f70eb2`, idéntico al de antes de
+este cambio). Es decir: el modelo es ahora arquitectónicamente correcto
+(costo atribuido por quien llama, sin contaminar DMA/PPU/diagnóstico),
+pero **el wait-state de EWRAM por sí solo no alcanza para cerrar la
+brecha de ~2.12x medida contra BizHawk** (la pista de la entrada
+anterior era real, pero no es la causa dominante, o la causa dominante
+está concentrada en accesos que NO son data-LOAD/STORE a EWRAM — ej.
+costo de instrucciones puramente aritméticas en loops, que
+`estimate_cycles()` nunca midió contra hardware real más allá de la
+tabla de 15 patrones a mano). **No se intentó "ajustar" el número para
+que el hash calzara — eso sería exactamente el "hacer trampa" que
+CLAUDE.md prohíbe; se deja documentado como una corrección real,
+confirmada insuficiente por sí sola, con la causa dominante del ~2.12x
+todavía sin identificar.**
+
+**Decisión: se mantiene el cambio** (es una corrección real y
+verificada de GBATEK, no regresiona nada, y deja el bus más fiel sin
+el defecto de diseño del intento anterior) — a diferencia de la entrada
+previa, esta vez no hay nada que revertir: el cambio es arquitectónicamente
+sano, solo insuficiente en magnitud. **Próximo paso real para cerrar
+frame 1:** medir con un probe de BizHawk (mismo patrón que
+`ewram_f1_probe.lua`/`exec_probe.lua`) CUÁNTAS instrucciones reales
+ejecuta el hardware real entre el boot y el punto de la escritura
+divergente, comparado con cuántas ejecuta nuestro modelo — eso
+localizaría si la brecha restante es "nuestras instrucciones cuestan
+muy poco en promedio" (ALU) o "estamos saltándonos/ejecutando de más
+alguna rutina" (lógica), en vez de seguir adivinando qué región de
+memoria falta calibrar.

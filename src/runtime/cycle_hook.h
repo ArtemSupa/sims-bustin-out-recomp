@@ -71,6 +71,47 @@ static inline uint32_t cycle_rom_wait_extra(void) {
     return N_CYCLE_TABLE[ws0_first] - 1u; /* CYCLE_BASE ya cuenta el 1er ciclo */
 }
 
+/* Sobrecargo REAL de wait-states por el DATO accedido (LOAD/STORE de una
+ * instruccion lifteada), no por donde vive la instruccion misma (eso ya
+ * lo cubre cycle_rom_wait_extra() arriba). Investigacion de la
+ * divergencia de EWRAM del frame 1 (ver docs/DECISIONS.md 2026-10-22,
+ * "EWRAM frame 1"): un primer intento cobro este costo DENTRO de
+ * mem_read8/16/32 y mem_write8/16/32 (bus.c) y resulto arquitectonicamente roto --
+ * esas funciones genericas las usa tambien el compositor de PPU
+ * (hardware paralelo que nunca deberia costar ciclos de CPU) y las
+ * herramientas de diagnostico (dump_region() de test_boot.c, que
+ * alteraba el propio estado que queria observar), y ADEMAS dma.c ya
+ * tiene su PROPIO modelo de costo ya calibrado (generic_cost, GBATEK
+ * "DMA Transfers") que se sumaria por separado al mismo mem_read32/
+ * mem_write32 que usa para copiar bytes -- doble cobro. La solucion real
+ * (esta funcion) es la MISMA que ya se uso para cycle_rom_wait_extra():
+ * que el COSTO LO ATRIBUYA QUIEN LLAMA, no la funcion generica del bus.
+ * `tools/lifter/codegen.py` emite una llamada a esto SOLO junto a cada
+ * LOAD/STORE real de una instruccion lifteada (nunca desde dma.c, nunca
+ * desde el compositor, nunca desde diagnostico) -- exactamente el mismo
+ * patron que ya evito el doble cobro real encontrado en dma.c (ver el
+ * comentario de `charge_cpu_cycles` en run_transfer()).
+ *
+ * GBATEK "CPU Memory Access Cycles": EWRAM (Work RAM de 256 KB) tiene
+ * bus externo de 16 bits con 2 wait-states FIJOS de fabrica -- a
+ * diferencia de ROM, NO es configurable via WAITCNT -- entonces no hace
+ * falta leer ningun registro: 3 ciclos reales para 8/16 bits, 6 para
+ * 32 bits. El modelo ya asume 1 ciclo "gratis" (CYCLE_LOAD_FIRST/
+ * CYCLE_STORE_EACH en codegen.py, calibrados para el caso IWRAM/interno)
+ * por cada acceso, asi que el extra real es 3-1=2 (8/16 bit) o 6-1=5
+ * (32 bit). Otras regiones (VRAM/paleta/IO/OAM) tambien tienen wait-
+ * states reales segun GBATEK, pero NINGUNA se midio todavia como causa
+ * de una divergencia real contra la traza golden -- agregar numeros sin
+ * medir violaria el principio de este proyecto de no adivinar sin
+ * verificar, asi que quedan en 0 (deferido, documentado en
+ * docs/DECISIONS.md) hasta que una divergencia real los justifique. */
+static inline uint32_t cycle_mem_access_extra(uint32_t addr, uint32_t size_bytes) {
+    if (addr >= UINT32_C(0x02000000) && addr < UINT32_C(0x03000000)) {
+        return (size_bytes == 4u) ? 5u : 2u;
+    }
+    return 0u;
+}
+
 /* Pone g_cpu_cycles en 0 -- solo para un test que corra mas de un
  * "boot" en el mismo proceso (hoy nadie lo necesita, cada test es su
  * propio proceso y los estaticos arrancan en 0 solos). Existe como UNA

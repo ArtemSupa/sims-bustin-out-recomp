@@ -421,6 +421,12 @@ class FunctionLifter:
             if size not in SIZE_TO_READFN:
                 raise UnsupportedOpcodeError(f"LOAD de tamano no soportado: {size}")
             addr_expr = self._expr(insn_addr, ins[1])
+            # Wait-state real del DATO leido (EWRAM, etc.) -- ver
+            # cycle_mem_access_extra() en cycle_hook.h. Se evalua
+            # addr_expr dos veces a proposito (acá y en el read de
+            # abajo): es siempre una expresion pura (registro/const/
+            # suma), nunca tiene efectos de lado, ver _expr().
+            self.lines.append(f"    g_cpu_cycles += cycle_mem_access_extra({addr_expr}, {size});")
             assign(f"{SIZE_TO_READFN[size]}({addr_expr})")
         elif op.opcode == "STORE":
             addr_expr = self._expr(insn_addr, ins[1])
@@ -428,6 +434,7 @@ class FunctionLifter:
             if size not in SIZE_TO_WRITEFN:
                 raise UnsupportedOpcodeError(f"STORE de tamano no soportado: {size}")
             value_expr = self._expr(insn_addr, ins[2])
+            self.lines.append(f"    g_cpu_cycles += cycle_mem_access_extra({addr_expr}, {size});")
             self.lines.append(f"    {SIZE_TO_WRITEFN[size]}({addr_expr}, {value_expr});")
         elif op.opcode == "CBRANCH":
             target = ins[0]
