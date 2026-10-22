@@ -65,6 +65,34 @@ CYCLE_SWI = 9           # entrada/salida de modo SVC (el COSTO DEL CUERPO
 ROM_BASE = 0x08000000
 ROM_END = 0x0A000000  # exclusivo
 
+# Punto de sincronizacion PERIODICO (ver docs/DECISIONS.md 2026-10-22,
+# "hallazgo mas profundo" de la entrada de calibracion): antes de esto,
+# `cycle_tick(cpu)` SOLO se emitia en labels reales (branch_targets de
+# loops) -- una funcion LARGA y estrictamente LINEAL (sin un solo
+# loop; caso real confirmado, `FUN_080350b4`, 48 instrucciones, 0
+# labels, parte de la inicializacion grafica de `main()`) deja que el
+# CPU ejecute TODO su cuerpo -- incluida una transferencia de
+# DMA/CpuSet cara -- antes de que el hardware tenga una sola
+# oportunidad de ponerse al dia. El proximo sync real (en el label mas
+# cercano, potencialmente en OTRA funcion de la cadena de llamadas)
+# termina pagando de GOLPE una deuda grande que en hardware real se
+# habria pagado intercalada con la ejecucion -- esto hace que un
+# snapshot de "frame N" (`scheduler_set_frame_hook`) pueda reflejar
+# trabajo de CPU que, en ciclos reales, ya avanzo bastante mas alla de
+# ese frame. Este intervalo NO cambia CUANTO cuesta nada (eso ya lo
+# paga `estimate_cycles()`/`cycle_rom_wait_extra()`), solo CADA CUANTAS
+# instrucciones se le da al hardware la chance de alcanzar al CPU --
+# mismo costo-cero en el camino comun que `cycle_tick()` ya tiene
+# (chequeo rapido de 2 comparaciones, `scheduler_tick()` vuelve de
+# inmediato si no hace falta avanzar nada). 16 es un balance deliberado
+# (no medido con precision cycle-exact, mismo criterio que el resto de
+# este modelo de "pacing razonable"): bastante chico para acotar el
+# peor caso a unas pocas instrucciones de trabajo "gratis" acumulado
+# entre syncs, bastante grande para no agregar overhead medible en el
+# camino comun (la enorme mayoria de instrucciones no dispara ESTE
+# chequeo, solo 1 de cada 16).
+PERIODIC_SYNC_INTERVAL = 16
+
 # Opcodes de control de flujo real: su primer input puede ser una
 # direccion RAM (el DESTINO del salto/llamada), que no es una lectura de
 # memoria -- hay que excluirlos del conteo generico de "varnode RAM como
@@ -564,7 +592,7 @@ class FunctionLifter:
             self.branch_targets.add(self.entry_addr)
 
         per_insn_text: dict[int, list[str]] = {}
-        for insn in self.instructions:
+        for index, insn in enumerate(self.instructions):
             self.lines = []
             # Costo de ciclos de ESTA instruccion real, antes de traducir
             # su efecto (ver estimate_cycles() y docs/DECISIONS.md
@@ -575,6 +603,27 @@ class FunctionLifter:
                 self.lines.append("    g_cpu_cycles += cycle_rom_wait_extra();")
             for op in insn.ops:
                 self._translate_op(insn.address, op)
+            # Punto de sincronizacion PERIODICO, independiente de labels
+            # (ver docs/DECISIONS.md 2026-10-22, "hallazgo mas profundo"):
+            # cycle_tick() solo corria antes en branch_targets (loops) --
+            # una funcion LARGA y estrictamente LINEAL (sin un solo loop,
+            # caso real confirmado: FUN_080350b4, 48 instrucciones, 0
+            # labels) deja que el CPU ejecute TODO su cuerpo (incluida
+            # una transferencia de DMA/CpuSet cara) antes de que el
+            # hardware tenga una sola oportunidad de ponerse al dia --
+            # el proximo sync (en el label mas cercano, en OTRA funcion
+            # de la cadena de llamadas) termina pagando de GOLPE una
+            # deuda que en hardware real se habria pagado intercalada
+            # con la ejecucion. PERIODIC_SYNC_INTERVAL acota cuantas
+            # instrucciones pueden ejecutarse sin chequeo, sin importar
+            # si hay loops: no cambia CUANTO cuesta nada (eso ya lo paga
+            # estimate_cycles()), solo CADA CUANTO se le da al hardware
+            # la chance de alcanzar al CPU -- mismo costo-cero en el
+            # camino comun que cycle_tick() ya tiene (chequeo rapido,
+            # scheduler_tick() vuelve de inmediato si no hace falta
+            # avanzar nada).
+            if (index + 1) % PERIODIC_SYNC_INTERVAL == 0:
+                self.lines.append("    cycle_tick(cpu);")
             per_insn_text[insn.address] = self.lines
 
         out: list[str] = []

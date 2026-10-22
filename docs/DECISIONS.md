@@ -3306,3 +3306,53 @@ re-corriendo `tests/compare_boot_trace.py`: mismo hash exacto que
 antes de estos cambios) — la causa de fondo es más profunda que un
 costo mal calibrado. **136/136 tests, 0 regresiones.** Nueva
 herramienta reutilizable: `tools/trace/irq_handler_copy_probe.lua`.
+
+### 2026-10-22 (continuación) — Puntos de sincronización periódicos agregados (mejora real, parcial) — y el límite TEÓRICO de este enfoque quedó claro: es una tensión con la decisión deliberada de "pacing aproximado, no cycle-exact"
+
+A pedido explícito del usuario ("agrega mas puntos de sincronización"),
+se implementó `PERIODIC_SYNC_INTERVAL = 16` (`tools/lifter/codegen.py`):
+`cycle_tick(cpu)` ahora se emite cada 16 instrucciones, SIN importar
+si hay un label/loop ahí — antes solo se emitía en `branch_targets`
+reales. Esto ataca directamente el "hallazgo más profundo" de la
+entrada anterior (funciones largas y estrictamente lineales, sin un
+solo loop, dejaban correr el CPU sin ningún chequeo intermedio). Costo
+cero adicional en el camino común (mismo chequeo rápido de 2
+comparaciones que ya tenía `cycle_tick`, ahora disparado con más
+frecuencia). Re-lifteado 426/426, **136/136 tests, 0 regresiones**.
+
+**Resultado medido, real pero parcial:** el hash de `iwram_sha1` del
+frame 0 SÍ cambió (confirma que el cambio tiene un efecto real y
+observable en el contenido de memoria capturado por frame), y la
+comparación byte a byte contra una traza fresca de BizHawk mejoró de
+**475 a 424 bytes** distintos en IWRAM — pero sigue divergiendo desde
+el mismo offset (`0x03001ba0`, `_user_irq_handler`), y el ciclo
+ABSOLUTO en que `main()` llega a su primer `VBlankIntrWait` real no
+cambió en absoluto (`11152064`, idéntico a la entrada anterior) — como
+se esperaba: los puntos de sincronización periódicos NO cambian
+CUÁNTO cuesta nada, solo CADA CUÁNTO se chequea.
+
+**Por qué no alcanza, con la causa raíz entendida con precisión esta
+vez:** un chequeo cada 16 instrucciones sigue dejando que el CPU
+ejecute HASTA 15 instrucciones *después* del último chequeo de forma
+completamente irreversible (su efecto en memoria ya ocurrió) antes de
+que el hardware tenga la oportunidad de "alcanzarlo". Si la escritura
+que nos interesa (la copia del handler) cae en esa ventana de hasta 15
+instrucciones sin chequear, el snapshot de "frame N" la ve
+igual que antes. **La única forma de garantizar un snapshot 100% fiel
+por frame es chequear ANTES de CADA instrucción (intervalo=1), lo cual
+es, en la práctica, interpretar instrucción por instrucción con
+sincronización de hardware real en cada paso — exactamente el modelo
+"cycle-exact" que este proyecto decidió DELIBERADAMENTE no perseguir**
+(documentado repetidamente: "esto NO modela ciclos exactos... es una
+aproximación para que el *pacing* relativo sea razonable"). Esto no es
+un límite de implementación que se pueda ajustar con más esfuerzo —
+es una tensión real entre dos objetivos: fidelidad exacta de snapshot
+vs. simplicidad/rendimiento del modelo de ciclos. `PERIODIC_SYNC_INTERVAL`
+queda como una perilla real y documentada (bajarlo mejora la fidelidad
+de forma medible, a costa de más llamadas a `cycle_tick`) — 16 es un
+punto intermedio razonable, no un valor final cerrado.
+
+**No se bajó el intervalo más allá de 16 en esta sesión** — hacerlo
+(especialmente a 1) es un cambio de filosofía del proyecto, no una
+mejora incremental, y debe decidirse explícitamente con el usuario
+antes de implementarse. **136/136 tests, 0 regresiones.**

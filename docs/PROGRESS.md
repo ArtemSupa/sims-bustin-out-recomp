@@ -416,16 +416,33 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     en sí mismas, GBATEK). **136/136 tests, 0 regresiones** — la
     divergencia de `iwram_sha1` del frame 0 sigue exactamente igual.
 
+  - **Puntos de sincronización periódicos agregados (2026-10-22, ver
+    `docs/DECISIONS.md` misma fecha): mejora real, parcial, y un
+    límite TEÓRICO identificado con precisión.**
+    `PERIODIC_SYNC_INTERVAL=16` (`tools/lifter/codegen.py`):
+    `cycle_tick(cpu)` ahora corre cada 16 instrucciones, no solo en
+    labels/loops. Mejora medida: 475→424 bytes distintos en IWRAM del
+    frame 0 (real, pero no cierra la divergencia). **Por qué no
+    alcanza:** un chequeo cada N instrucciones siempre deja una
+    ventana de hasta N-1 instrucciones ejecutadas de forma
+    irreversible sin chequeo — la ÚNICA forma de garantizar fidelidad
+    100% por frame es chequear antes de CADA instrucción
+    (intervalo=1), que es, en la práctica, el modelo "cycle-exact" que
+    este proyecto decidió deliberadamente NO perseguir. No es un
+    límite de esfuerzo, es una tensión real entre fidelidad de
+    snapshot y la filosofía de "pacing aproximado" ya documentada.
+    `PERIODIC_SYNC_INTERVAL` queda como perilla real (bajarlo mejora
+    fidelidad, sube el costo) — 16 es un punto intermedio, no cerrado.
+    **136/136 tests, 0 regresiones.**
+
 ### Próximos pasos (CLAUDE.md)
 
-1. **Decidir si agregar más puntos de sincronización al modelo de
-   ciclos** (ver `docs/DECISIONS.md` 2026-10-22, "hallazgo más
-   profundo") — hoy `cycle_tick()` solo corre en labels/loops; tramos
-   largos sin loops dejan avanzar el CPU muy por delante del hardware
-   antes de cualquier chequeo. Esto es una decisión de diseño (dónde
-   agregar los puntos: cada `return`, cada N instrucciones, etc.), no
-   una calibración puntual — evaluar el costo/beneficio antes de
-   implementar.
+1. **Decidir explícitamente con el usuario si vale la pena bajar
+   `PERIODIC_SYNC_INTERVAL` más (hasta 1 = cycle-exact de facto) para
+   seguir cerrando la fidelidad del snapshot por frame** — es un
+   cambio de filosofía del proyecto, no una mejora incremental más;
+   la relación costo/beneficio (overhead de rendimiento vs. fidelidad
+   de comparación contra la traza golden) debe decidirse a propósito.
 2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 
