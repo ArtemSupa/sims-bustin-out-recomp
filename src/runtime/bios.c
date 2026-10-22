@@ -43,6 +43,17 @@
  * Ver docs/DECISIONS.md (2026-10-19).
  */
 static void swi_div(CpuState *cpu) {
+    /* Costo real (ver docs/DECISIONS.md 2026-10-21 "modelar ciclos de
+     * CPU", entrada de calibracion): la BIOS real implementa division
+     * larga binaria sin signo, 1 bit de cociente por vuelta (hasta 32
+     * vueltas para un dividendo de 32 bits) -- confirmado leyendo la
+     * reimplementacion real de codigo abierto de la BIOS
+     * (Cult-of-GBA/BIOS, bios_calls/math/division.s). Antes de esto,
+     * esta SWI era gratis -- el mixer de audio real (FUN_03000c48) la
+     * llama una vez por canal activo, hasta 32 veces por frame. ~150
+     * ciclos es un promedio razonable (no el peor caso de 32 vueltas a
+     * costo maximo), consistente con "aproximacion, no ciclo-exacto". */
+    g_cpu_cycles += 150;
     int32_t number = (int32_t)cpu->r0;
     int32_t divisor = (int32_t)cpu->r1;
     if (divisor == 0) {

@@ -45,6 +45,32 @@ CYCLE_BRANCH = 2        # salto/llamada (se asume tomado): 2S+1N = 3 total
 CYCLE_SWI = 9           # entrada/salida de modo SVC (el COSTO DEL CUERPO
                         # real de cada swi se cobra aparte, en bios.c)
 
+# Sobrecargo por wait-states de ROM en el FETCH de la instruccion misma
+# (diferido explicitamente en el plan original de este modelo -- ver
+# docs/DECISIONS.md 2026-10-21 "modelar ciclos de CPU", punto 7: "sin
+# implementar ahora... candidato principal si la calibracion muestra
+# que vamos demasiado rapido"). Confirmado que hacia falta: calibrando
+# contra BizHawk real (ver docs/DECISIONS.md 2026-10-21, entrada de
+# calibracion), test_boot alcanzaba una decision de audio real en
+# ~frame 28 de simulacion, mientras que el juego real NUNCA la alcanza
+# en 300 frames reales -- un orden de magnitud de diferencia.
+# GBATEK ("Gamepak Memory Wait Control"): WAITCNT default tras reset es
+# 4,2 (N=4,S=2 ciclos), pero el firmware/SDK de practicamente todo juego
+# real lo reconfigura temprano a un ajuste mas rapido con prefetch
+# habilitado -- el valor real mas comun en carts fabricados es 3,1 con
+# prefetch, que para codigo SECUENCIAL (el caso dominante, los saltos ya
+# llevan su propio castigo via CYCLE_BRANCH) se acerca a 1S+1 extra =
+# 2 ciclos por fetch, contra el 1 ciclo "gratis" de IWRAM (bus de 32
+# bits, sin wait-states) que CYCLE_BASE ya asume. CYCLE_ROM_FETCH_EXTRA
+# modela esa diferencia: SOLO se cobra cuando la instruccion misma vive
+# en ROM (0x08000000-0x09FFFFFF), nunca para el codigo ya copiado a
+# IWRAM en runtime (el handler de IRQ, el mixer de audio, etc. -- ver
+# "Codigo copiado a IWRAM" en docs/HARDWARE.md), que corre a la
+# velocidad real de IWRAM sin wait-states.
+CYCLE_ROM_FETCH_EXTRA = 1
+ROM_BASE = 0x08000000
+ROM_END = 0x0A000000  # exclusivo
+
 # Opcodes de control de flujo real: su primer input puede ser una
 # direccion RAM (el DESTINO del salto/llamada), que no es una lectura de
 # memoria -- hay que excluirlos del conteo generico de "varnode RAM como
@@ -81,6 +107,8 @@ def estimate_cycles(insn: Instruction) -> int:
                     n_load += 1
 
     cost = CYCLE_BASE
+    if ROM_BASE <= insn.address < ROM_END:
+        cost += CYCLE_ROM_FETCH_EXTRA
     if n_load:
         cost += CYCLE_LOAD_FIRST + CYCLE_LOAD_EXTRA * (n_load - 1)
     cost += CYCLE_STORE_EACH * n_store

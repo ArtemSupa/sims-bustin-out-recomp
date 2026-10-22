@@ -222,23 +222,40 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     ejecuta `0x03001C1C` en 300 frames — la "voz 8" del mixer decidida
     sin relación al tiempo real) — no es un bug nuevo ni del modelo de
     ciclos.
+  - **Calibración contra BizHawk real hecha (paso 9 del plan, ver
+    `docs/DECISIONS.md` 2026-10-21, última entrada): dos mejoras reales
+    implementadas, pero NO alcanzan para cerrar la brecha de ~9x.**
+    Medido: `test_boot` llegaba a la decisión de la "voz 8" en el frame
+    simulado ~27.8 (el juego real nunca llega ahí en 300 frames).
+    Agregado (ambos respaldados por GBATEK, no inventados):
+    sobrecargo de wait-states de ROM en el fetch de instrucción
+    (`CYCLE_ROM_FETCH_EXTRA`, `tools/lifter/codegen.py` — el ítem #7
+    "diferido" del plan original de ciclos, confirmado que hacía
+    falta) y costo real de `swi Div` (antes gratis, ahora ~150 ciclos,
+    el mixer la llama hasta 32 veces por frame). Resultado: frame
+    ~33.9 — mejora real (~22%) pero insuficiente por un factor de ~9x.
+    **Conclusión: cerrar esa brecha con más ajustes de timing de
+    memoria no es plausible sin inventar costos sin respaldo real**
+    (el peor caso documentado de ROM es ~5 ciclos, no alcanza para
+    multiplicar por 10 el promedio actual). **Hipótesis más probable:
+    la decisión depende de QUÉ BYTES tiene la estructura del canal 8 en
+    ese momento, no de CUÁNTO TIEMPO pasó** — un problema de
+    estado/lógica en `FUN_03000c48` (el mixer), no de ritmo. 135/136
+    tests, 0 regresiones; las dos mejoras de calibración quedan
+    igual porque son correctas en sí mismas.
 
 ### Próximos pasos (CLAUDE.md)
 
-1. Calibrar el modelo de ciclos contra BizHawk real (paso 9 del plan,
-   no hecho todavía: comparar `g_cpu_cycles / PPU_CYCLES_PER_FRAME` en
-   `test_boot` contra el frame real donde el juego real decide algo ya
-   conocido, con `tools/trace/exec_probe.lua`/`mem_probe.lua`) — podría
-   por sí solo alejar la decisión de la "voz 8" lo suficiente.
-2. Alternativamente/en paralelo: decodificar `FUN_03000c48` (el mixer
-   de audio, lógica de juego real, 1048 bytes, deferido) para entender
-   por qué decide esa voz tan temprano — del mismo calibre que
-   `FUN_0801f680`, amerita su propia sesión dedicada (CLAUDE.md
-   principio 3).
-3. Una vez resuelto: bootear hasta el primer frame visible y
+1. **Decodificar `FUN_03000c48` (el mixer de audio, lógica de juego
+   real, 1048 bytes, deferido)** para entender por qué la estructura
+   del canal 8 tiene esos bytes tan temprano en nuestra simulación —
+   del mismo calibre que `FUN_0801f680`, amerita su propia sesión
+   dedicada (CLAUDE.md principio 3). Ya NO es una pregunta de
+   calibración de ciclos (cerrada, ver arriba).
+2. Una vez resuelto: bootear hasta el primer frame visible y
    compararlo contra la traza golden (`tests/golden/boot_120.csv`, ya
    commiteada desde la Fase 2).
-4. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
+3. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 
 ## Fase 4 — Runtime (CERRADA, 2026-10-20)

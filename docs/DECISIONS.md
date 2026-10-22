@@ -2590,3 +2590,76 @@ verificado contra BizHawk, con una causa entendida con precisión en
 cada paso.** Próximo paso real: calibrar contra BizHawk (paso 9 del
 plan) o decodificar `FUN_03000c48` (el mixer, lógica de juego real,
 deferida) — ninguno de los dos es un bug de este runtime.
+
+## 2026-10-21 (continuación) — Calibración contra BizHawk real (paso 9
+## del plan de ciclos): DOS mejoras reales implementadas (wait-states de
+## ROM en el fetch, costo real de `swi Div`), pero NO alcanzan para
+## cerrar la brecha — conclusión: la brecha restante no es de calibración
+
+A pedido explícito del usuario ("sigue con la calibración"). Medido con
+gdb (`g_cpu_cycles` en el momento exacto del `dispatch_call(0x0)`, el
+límite "voz 8" ya conocido): **`test_boot` llega a esa decisión en el
+frame simulado ~27.8** (7.810.815 ciclos / 280.896 ciclos-por-frame),
+mientras que BizHawk real (ver entrada "mapea la tabla de
+function-pointers del mixer") confirma que el juego real **NUNCA
+llega a esa decisión en 300 frames reales** — casi un orden de
+magnitud de diferencia, incumpliendo el objetivo del plan ("mismo
+orden de magnitud, no exactitud").
+
+**Dos mejoras reales implementadas, ambas respaldadas por GBATEK, no
+inventadas para forzar un número:**
+
+1. **Sobrecargo de wait-states de ROM en el fetch de instrucción**
+   (`CYCLE_ROM_FETCH_EXTRA = 1` en `tools/lifter/codegen.py`,
+   `estimate_cycles()`): el modelo original cobraba `CYCLE_BASE = 1`
+   para TODA instrucción por igual, sin distinguir de qué región de
+   memoria se hace el fetch — una aproximación válida para código ya
+   copiado a IWRAM (bus de 32 bits, sin wait-states, 1 ciclo real) pero
+   NO para el código que vive en ROM (la inmensa mayoría de este
+   juego), que según GBATEK tiene wait-states reales incluso con la
+   configuración rápida que usa casi cualquier cart comercial
+   (`WAITCNT=4317h`, ROM 3,1 con prefetch — confirmado con la
+   reimplementación de código abierto de la BIOS real,
+   Cult-of-GBA/BIOS). Esto era, de hecho, el ítem #7 ("diferido")
+   del plan original: "multiplicador de costo por región de memoria —
+   candidato principal si la calibración muestra que vamos demasiado
+   rápido". Ahora confirmado que SÍ hacía falta.
+2. **Costo real de `swi Div`** (0x06, `src/runtime/bios.c`): era
+   gratis. GBATEK/la BIOS real implementan división larga binaria sin
+   signo (hasta 32 vueltas) — confirmado leyendo el algoritmo real en
+   `Cult-of-GBA/BIOS` (`bios_calls/math/division.s`). El mixer de
+   audio real llama esta SWI una vez por canal activo (hasta 32 veces
+   por frame, documentado en `docs/HARDWARE.md`) — cobrado ahora en
+   ~150 ciclos por llamada.
+
+**Resultado tras ambos fixes: 9.511.285 ciclos ≈ frame 33.9** (subió de
+27.8 a 33.9, ~22% más lento) — **mejora real pero insuficiente por un
+factor de ~9x todavía.** 135/136 tests, 0 regresiones.
+
+**Conclusión, analizada antes de seguir ajustando constantes a mano
+(CLAUDE.md principio 2: nunca inventar un número para que algo
+calce):** cerrar una brecha de ~9x con más sobrecargos de timing de
+memoria no es plausible sin inventar costos sin respaldo real — el
+PEOR caso documentado de acceso a ROM (sin prefetch, no-secuencial) es
+~5 ciclos, no alcanza ni de lejos para multiplicar por 10 el costo
+promedio actual (~3-4 ciclos/instrucción). Revisando cuánto del total
+viene de DMA/CpuSet (transferencias reales, ya cobradas correctamente
+desde la sesión anterior) contra ejecución de instrucciones: la
+inmensa mayoría del total son instrucciones normales, no transferencias
+masivas — así que el problema NO es "nos falta cobrar una transferencia
+grande en algún lado".
+
+**Hipótesis más probable (no confirmada, candidato fuerte para la
+próxima sesión):** la decisión de "reproducir la voz 8" no depende
+solo de CUÁNTO TIEMPO pasó, depende de QUÉ BYTES tiene en ese momento
+la estructura del canal 8 (`struct[0x20]+struct[0x21]`, ya mapeado en
+una sesión anterior) — un problema de **estado/lógica**, no de
+**ritmo**. Ninguna cantidad de recalibración de ciclos puede cambiar
+CUÁL canal se selecciona si la lógica real que lo decide
+(`FUN_03000c48`, el mixer, 1048 bytes, deferido) tiene algún estado
+previo distinto en nuestra simulación del que tendría en hardware real
+en el frame equivalente. **El próximo paso real para cerrar esta
+brecha específica es decodificar `FUN_03000c48`, no seguir ajustando
+`estimate_cycles()`** — las dos mejoras de esta entrada quedan
+igualmente porque son correctas en sí mismas (GBATEK real), no porque
+hayan resuelto el problema.
