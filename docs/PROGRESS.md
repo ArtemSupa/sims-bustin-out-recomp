@@ -501,16 +501,37 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     falta revertir nada esta vez) y se documenta como insuficiente por sí
     solo, sin inventar ningún ajuste para forzar que el hash calzara.
 
+  - **Causa dominante del ~2.12x LOCALIZADA Y CORREGIDA (2026-10-22,
+    ver `docs/DECISIONS.md` misma fecha): era `dma.c`, no costo de CPU.**
+    Con un `fprintf` temporal (revertido) se encontró que el arranque
+    hace 4 DMA grandes de "limpieza" (IWRAM/EWRAM/VRAM/paleta) y que el
+    fill hacia EWRAM (~246 KB, 62978 unidades de 32 bit) por sí solo es
+    el 99% del costo acumulado hasta la primera divergencia — y `dma.c`
+    solo cobraba wait-state extra cuando el ORIGEN era ROM, nunca cuando
+    el DESTINO (o un origen no-ROM) caía en una región con wait-state
+    real como EWRAM. Se generalizó el mismo mecanismo de
+    `cycle_mem_access_extra()` (ya usado para LOAD/STORE lifteados) al
+    costo de DMA (`dst_extra_per_unit`/`src_extra_per_unit` en
+    `run_transfer()`). **Resultado: la escritura divergente de
+    `func_08027b88` (`0x02002810`) ahora ocurre en el ciclo `652599`
+    (antes `324874`) contra el real `688412` — brecha reducida de
+    ~2.12x a ~1.055x (~5.5%).** 136/136 tests, 0 regresiones, frame 0
+    sigue exacto. **Efecto colateral esperado:** frame 1 ahora diverge
+    en `iwram_sha1` en vez de `ewram_sha1` — investigado con
+    `record_trace.lua` (diff byte a byte real): es 1 solo byte
+    (`0x03007dec`) de contenido TRANSITORIO de pila (cae a `0x00` en el
+    frame 2 real también) — no un contador persistente, no se persigue
+    más. La divergencia real siguiente (`0x03001980`, ~680 bytes en el
+    frame 1→2 real, probable tabla del motor de sonido) queda como
+    próximo paso, sin investigar todavía.
+
 ### Próximos pasos (CLAUDE.md)
 
-1. **Localizar la causa dominante de la brecha de ~2.12x** (ya no es
-   arquitectura — el wait-state de EWRAM quedó bien modelado y no alcanzó).
-   Camino sugerido: un probe de BizHawk (mismo patrón que
-   `ewram_f1_probe.lua`/`exec_probe.lua`) que cuente instrucciones reales
-   ejecutadas entre el boot y la escritura divergente de `func_08027b88`,
-   comparado con cuántas instrucciones ejecuta nuestro modelo en el mismo
-   tramo — distingue "nuestras instrucciones cuestan muy poco en
-   promedio" de "estamos ejecutando/saltando de más alguna rutina".
+1. **Investigar la ráfaga de ~680 bytes en IWRAM (`0x03001980`+) que
+   aparece entre frame 1 y frame 2 reales** — probable inicialización
+   de una tabla del motor de sonido (Sappy/M4A). Es la primera
+   divergencia real restante (descontando el byte de pila transitorio
+   de `0x03007dec`, ya investigado y descartado como no-bug).
 2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 

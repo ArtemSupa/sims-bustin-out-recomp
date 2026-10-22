@@ -3568,3 +3568,89 @@ localizaría si la brecha restante es "nuestras instrucciones cuestan
 muy poco en promedio" (ALU) o "estamos saltándonos/ejecutando de más
 alguna rutina" (lógica), en vez de seguir adivinando qué región de
 memoria falta calibrar.
+
+## 2026-10-22 (continuación) — La causa dominante del ~2.12x era el DMA, no la CPU: wait-states de EWRAM/región aplicados a `dma.c` cierran casi toda la brecha
+
+Siguiendo el paso sugerido en la entrada anterior, en vez de un probe de
+BizHawk se usó un `fprintf` temporal en `run_transfer()` (`dma.c`,
+revertido después de medir) que imprime `src`/`dst`/`count`/
+`g_cpu_cycles` para toda transferencia inmediata con `count > 500` —
+mucho más rápido que instrumentar BizHawk para esta pregunta puntual
+("¿qué DMA concentra el costo?").
+
+**Resultado: el arranque hace 4 transferencias de DMA grandes para
+limpiar memoria (patrón estándar de crt0, origen fijo = un word en la
+pila, destino incremental):**
+
+| destino | unidades | tamaño | `g_cpu_cycles` antes (previo a este fix) |
+|---|---|---|---|
+| IWRAM `0x030015b0` | 6612 | 32 bit | 96101 |
+| **EWRAM `0x020027f8`** | **62978** | **32 bit** | **109375** |
+| VRAM `0x06000000` | 49152 | 16 bit | 235415 |
+| Paleta `0x05000000` | 512 | 16 bit | 334356 |
+
+El fill hacia EWRAM (limpia ~246 KB, casi toda la región) por sí solo
+agrega `2 + 62978*2 = 125958` ciclos con el modelo viejo ("2 ciclos por
+unidad" genérico, sin wait-state de destino) — **el 99% del total
+acumulado hasta ahí, igual que ya se había notado para la copia de
+`_user_irq_handler`** (entrada del 2026-10-22, calibración de ROM: "el
+99% de ambos valores corresponde a UN SOLO DMA real grande"). Este es
+el MISMO DMA, visto desde el otro extremo: aquella vez no se identificó
+cuál era ni por qué costaba tan poco realmente.
+
+**La causa real: `dma.c` solo cobraba wait-state extra cuando el
+ORIGEN era ROM (`rom_extra_per_unit`) — nunca cuando el DESTINO (o un
+origen no-ROM) era una región con wait-state real, como EWRAM.**
+GBATEK "DMA Transfers" no exceptúa al controlador de DMA de los
+wait-states de memoria — un DMA que escribe a EWRAM paga el mismo
+sobrecargo que pagaría la CPU escribiendo esos mismos bytes con STR.
+Esto es exactamente el mismo mecanismo ya usado para
+`cycle_mem_access_extra()` (LOAD/STORE lifteados, entrada anterior de
+hoy) aplicado ahora al costo de DMA: `dst_extra_per_unit =
+cycle_mem_access_extra(dst, unit_size)`, `src_extra_per_unit =
+rom_extra_per_unit + cycle_mem_access_extra(src, unit_size)`, sumados
+al "2 ciclos por unidad" base en `generic_cost`/`fifo_special_cost`.
+Para el fill de EWRAM: extra real = 5 ciclos/unidad (32-bit) → costo
+correcto = `2 + 62978*(2+5) = 440848` ciclos, **3.5x más que el valor
+viejo**.
+
+**Verificación:** `ctest` → **136/136, 0 regresiones**. Frame 0 sigue
+exacto. Se repitió la medición directa del punto ya conocido
+(`0x02002810`, la escritura del free-list de `func_08027b88`) con un
+`fprintf` temporal en `mem_write32` (revertido después): **ahora ocurre
+en el ciclo `652599`** (antes `324874`), contra el real `688412`
+(BizHawk, medido en la entrada anterior) — **brecha reducida de ~2.12x
+a ~1.055x (~5.5%)**. Mejora enorme y real, sin ajustar ningún número a
+mano para que calzara — el valor `5` (y el `2`/`cycle_rom_wait_extra()`)
+viene directo de GBATEK, no de probar hasta que el hash coincidiera.
+
+**Efecto colateral esperado y aceptado: la comparación de frame 1 ahora
+diverge en `iwram_sha1` en vez de `ewram_sha1`.** Investigado con
+`tools/trace/record_trace.lua` (3 frames reales, diff en Python byte a
+byte): el real cambia EXACTAMENTE 1 byte entre frame 0 y frame 1 de
+IWRAM (`0x03007dec`: `0xab`→`0xaf`), un valor que vive justo al lado
+de los dos words de la pila que `main()` usa como "valor de fill" de
+los DMA de arriba (`0x03007de0`/`0x03007de8`) — muy probablemente
+contenido TRANSITORIO de la pila (una variable local de vida corta en
+el mismo stack frame), no un contador persistente real. **Confirmado:**
+el mismo byte, en el MISMO hardware real, cae a `0x00` ya en el frame 2
+(diff frame1→frame2 contra el mismo probe) — un contador real
+persistente no haría eso. Nuestra simulación llega a `0x00` en ese
+mismo byte por un camino distinto (frame 2 también, vía la ruta
+normal), así que ambos "convergen a basura distinta" — exactamente el
+comportamiento esperable de memoria de pila sin inicializar, no un bug
+de lógica real. **No se investigó más a fondo ni se tocó la
+comparación/golden para ocultarlo** (CLAUDE.md prohíbe modificar
+`tests/golden/` sin pedido explícito, y enmascarar bytes "molestos"
+sería la misma trampa prohibida) — se documenta como una limitación
+conocida de comparar memoria de pila sin inicializar byte a byte.
+
+**La divergencia real siguiente, mucho más interesante:** el mismo
+diff (frame 1→2 real) muestra una ráfaga de **680 bytes** que cambian
+en IWRAM a partir de `0x03001980` — casi seguro la inicialización de
+alguna tabla del motor de sonido (Sappy/M4A, ver `docs/HARDWARE.md`),
+dado el rango de direcciones y que ocurre poco después del arranque.
+**No investigado todavía** — queda como el próximo paso real (reemplaza
+"decidir sobre bus_peek*()", que ya no aplica, y reemplaza también
+"localizar la causa dominante del ~2.12x", ya localizada y corregida
+en esta entrada). **136/136 tests, 0 regresiones.**

@@ -75,8 +75,24 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
      * instrucciones lifteadas, asi que necesita su propio cobro. */
     uint32_t rom_extra_per_unit =
         (src >= UINT32_C(0x08000000) && src < UINT32_C(0x0A000000)) ? cycle_rom_wait_extra() : 0u;
-    uint64_t fifo_special_cost = 2 + (uint64_t)AUDIO_FIFO_REFILL_WORDS * (2u + rom_extra_per_unit);
-    uint64_t generic_cost = 2 + (uint64_t)count * (2u + rom_extra_per_unit);
+    /* Wait-state real del DESTINO (y del origen, para regiones que no
+     * son ROM) -- mismo GBATEK "CPU Memory Access Cycles" ya usado para
+     * LOAD/STORE lifteados (ver cycle_mem_access_extra(), cycle_hook.h):
+     * el DMA es hardware real accediendo a memoria real, paga los mismos
+     * wait-states que pagaria la CPU por el mismo acceso -- GBATEK "DMA
+     * Transfers" no exceptua al controlador de DMA de esto. Hallazgo
+     * real (ver docs/DECISIONS.md 2026-10-22): el fill-DMA que limpia
+     * EWRAM completo al arranque (origen IWRAM fijo, destino EWRAM,
+     * ~63000 unidades de 32 bits) es, por si solo, la mayor parte del
+     * total de ciclos acumulados hasta la primera divergencia real de
+     * frame 1 -- cobrar solo el "2 ciclos por unidad" generico (sin el
+     * wait-state real de EWRAM en el destino) lo subestimaba por un
+     * factor de ~3x en esa unica transferencia. */
+    uint32_t unit_size = (cnt_h & DMA_CNTH_32BIT) ? 4u : 2u;
+    uint32_t dst_extra_per_unit = cycle_mem_access_extra(dst, unit_size);
+    uint32_t src_extra_per_unit = rom_extra_per_unit + cycle_mem_access_extra(src, unit_size);
+    uint64_t fifo_special_cost = 2 + (uint64_t)AUDIO_FIFO_REFILL_WORDS * (2u + src_extra_per_unit + dst_extra_per_unit);
+    uint64_t generic_cost = 2 + (uint64_t)count * (2u + src_extra_per_unit + dst_extra_per_unit);
 
     /* El protocolo real de EEPROM (ver docs/DECISIONS.md 2026-10-19)
      * transmite 1 bit por cada unidad de 16 bits transferida, siempre
