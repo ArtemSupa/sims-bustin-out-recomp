@@ -454,12 +454,38 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     La primera divergencia real ahora aparece en el **frame 1**
     (EWRAM) — próximo paso. **136/136 tests, 0 regresiones.**
 
+  - **Investigada la divergencia de EWRAM del frame 1 (2026-10-22, ver
+    `docs/DECISIONS.md` misma fecha): misma brecha de timing (~2.12x,
+    pista real identificada — wait-states de EWRAM, GBATEK — pero
+    implementación revertida por un defecto de diseño encontrado a
+    tiempo.** Con `gdb`: `func_08027b88` (parte de la init de
+    `main()`) escribe un puntero real a `0x02002810`, en el ciclo
+    `324874` nuestro vs `688412` real (BizHawk,
+    `tools/trace/ewram_f1_probe.lua`, nuevo) — misma magnitud de
+    brecha que la copia de `_user_irq_handler`. GBATEK: EWRAM tiene
+    bus de 16 bits, 3/6 ciclos para 8-16/32-bit (vs el 1 ciclo
+    "gratis" que el modelo asume) — subestimar esto sistemáticamente
+    explicaría la brecha repetida. **Se implementó el costo
+    directamente en `mem_read*`/`mem_write*` (`bus.c`) y se encontró
+    un defecto de diseño real: esas funciones las usa CUALQUIERA, no
+    solo "código de CPU"** — el compositor de PPU (hardware paralelo,
+    nunca debería cobrar ciclos de CPU) y el propio mecanismo de
+    volcado de diagnóstico (`dump_region()`, que ahora alteraba el
+    estado por el solo hecho de observarlo para comparar) quedaron
+    contaminados. **Revertido por completo** (no es un bug puntual,
+    es un problema de arquitectura: el bus necesita una API separada
+    "con costo" vs "sin costo" antes de poder modelar esto bien).
+    **136/136 tests, 0 regresiones**, estado idéntico a antes de esta
+    investigación.
+
 ### Próximos pasos (CLAUDE.md)
 
-1. **Investigar la divergencia real de EWRAM en el frame 1**
-   (`tests/compare_boot_trace.py tests/golden/boot_120.csv`) — el
-   frame 0 ya coincide exacto, este es el nuevo primer punto de
-   divergencia real a corregir.
+1. **Decidir si vale la pena diseñar la separación de APIs del bus**
+   (`bus_peek*()` sin costo para PPU/diagnóstico/herramientas vs
+   `mem_*()` con costo para código lifteado real) antes de poder
+   implementar el wait-state de EWRAM correctamente — es la pieza que
+   bloquea cerrar la divergencia de EWRAM del frame 1 (y
+   probablemente buena parte de la brecha de calibración general).
 2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 

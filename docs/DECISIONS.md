@@ -3413,3 +3413,75 @@ divergencia cada vez") — queda como el próximo paso real, no
 investigado en esta entrada.
 
 **136/136 tests, 0 regresiones.**
+
+### 2026-10-22 (continuación) — Divergencia del frame 1: misma brecha de timing, pista real identificada (wait-states de EWRAM), implementación revertida por un defecto de diseño real encontrado a tiempo
+
+**Diagnóstico:** solo 30 bytes distintos en `ewram` del frame 1 (contra
+cientos/miles de divergencias anteriores) — un progreso real. Con
+backtrace de `gdb` (misma técnica ya establecida): `func_08027b88`
+(llamada desde la cadena de inicialización de `main()`, probablemente
+construyendo la free-list de un allocator de memoria) escribe un
+puntero real (`0x02003020`) a `0x02002810`. **Medido con un nuevo
+probe de BizHawk** (`tools/trace/ewram_f1_probe.lua`,
+`event.onmemorywrite` + `emu.totalexecutedcycles()`): esta escritura
+ocurre en el ciclo real `688412` (frame 3); nuestra simulación la
+hacía en el ciclo `324874` (frame 1) — **brecha de ~2.12x, la MISMA
+magnitud ya medida para la copia de `_user_irq_handler`** (pista de
+que es sistémico, no aislado).
+
+**Pista real identificada, respaldada por GBATEK:** "CPU Memory Access
+Cycles" documenta que EWRAM (Work RAM de 256K) tiene un bus de 16
+bits con **3 ciclos para accesos de 8/16 bits y 6 para 32 bits** por
+defecto — mucho más lento que el 1 ciclo "gratis" que
+`CYCLE_BASE`/`CYCLE_LOAD_FIRST`/`CYCLE_STORE_EACH` asumen (el caso
+IWRAM). Como gran parte de las estructuras de datos del juego viven
+en EWRAM, subestimar sistemáticamente este costo explicaría
+perfectamente una brecha repetida de la misma magnitud en puntos
+completamente distintos de la ejecución.
+
+**Implementación intentada, y un defecto de diseño real encontrado
+ANTES de confirmarla — revertida por completo:** se agregó
+`cycle_ewram_access_extra()` (`cycle_hook.h`) y se aplicó directamente
+dentro de `mem_read8/16/32`/`mem_write8/16/32` (`bus.c`) — el único
+lugar que conoce la dirección real en tiempo de ejecución, cubriendo
+automáticamente DMA/CpuSet/código normal sin tener que parchar cada
+uno. **136/136 tests pasaron tras arreglar una regresión esperada en
+`test_scheduler`** (su setup escribía a EWRAM y ya no era "gratis" —
+se corrigió fijando el punto base explícito, un fix de robustez
+correcto en sí mismo). Pero al correr la comparación completa, el
+comportamiento cambió DRÁSTICAMENTE y de forma inconsistente entre
+corridas del MISMO binario (120 frames naturales con 0
+`VBlankIntrWait` reales vía `compare_boot_trace.py`, pero 78 corriendo
+`test_boot.exe` directo) — **la causa: `mem_read8/16/32` son funciones
+GENÉRICAS del bus, usadas por MÁS que solo "código de CPU lifteado"**:
+1. `compositor_render_frame()` (el PPU, que en hardware real es una
+   **unidad de hardware PARALELA e INDEPENDIENTE de la CPU** — su
+   trabajo NUNCA consume ciclos de CPU reales) ahora cobraba ciclos de
+   CPU por leer VRAM/paleta/datos vía `mem_read*`.
+2. **El propio mecanismo de diagnóstico** (`dump_region()` en
+   `test_boot.c`, que vuelca 262144+ bytes de EWRAM por frame para
+   comparar contra la traza golden) usaba `mem_read8()` para "mirar"
+   la memoria — con el costo agregado, el ACTO DE OBSERVAR/VOLCAR el
+   estado para comparación **alteraba el propio estado que se
+   pretendía comparar** (cientos de miles de ciclos fantasma solo por
+   tener `BOOT_TRACE_OUT_DIR` seteada).
+
+**Esto NO es un bug puntual que se arregle con un ajuste — es un
+defecto de diseño real: el bus no distingue "acceso que representa
+trabajo de CPU" de "acceso de un observador externo o de otro
+hardware simulado en paralelo".** Corregirlo de raíz requeriría una
+API separada en el bus (ej. `bus_peek*()` sin costo, para PPU/
+diagnóstico/herramientas, vs `mem_*()` con costo, para código
+lifteado real) — un cambio de arquitectura, no una calibración
+puntual. **Se revirtió el cambio por completo** (confirmado con
+`git diff` vacío en los 3 archivos tocados) en vez de intentar un
+parche rápido sobre un diseño que ya demostró tener este problema —
+consistente con CLAUDE.md ("nunca hacer trampa... investigar la causa
+raíz"): preferible documentar el hallazgo con precisión y dejar la
+implementación correcta para cuando se diseñe la separación de APIs,
+que parchear alrededor del síntoma.
+
+**Estado final: igual que antes de esta entrada — frame 0 exacto,
+primera divergencia real en frame 1 (`ewram_sha1`). 136/136 tests, 0
+regresiones** (confirmado re-corriendo todo tras el revert completo).
+Nueva herramienta reutilizable: `tools/trace/ewram_f1_probe.lua`.
