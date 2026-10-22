@@ -112,11 +112,28 @@ static void bounded_vblank_wait(CpuState *cpu) {
      * el pacing entre decisiones de juego y VBlanks reales. */
     uint64_t cycles_this_frame = g_cpu_cycles - g_cycles_prev_frame;
     g_cycles_prev_frame = g_cpu_cycles;
-    printf("  frame %d: VCOUNT=%u, ciclos de CPU este frame=%llu (hw/frame=%u)\n",
+    printf("  VBlankIntrWait #%d: VCOUNT=%u, ciclos de CPU acumulados desde "
+        "el anterior=%llu (hw/frame=%u)\n",
         g_frames_done, ppu_current_line(),
         (unsigned long long)cycles_this_frame, (unsigned)PPU_CYCLES_PER_FRAME);
+}
+
+/* Contador de "frames NATURALES de hardware" (ver scheduler.h,
+ * scheduler_set_frame_hook() -- NO es lo mismo que g_frames_done
+ * arriba: ese cuenta llamadas reales a VBlankIntrWait, que el juego
+ * puede tardar muchos VBlanks naturales en hacer la primera vez (la
+ * secuencia de inicializacion de `main()` sola tarda ~35 frames
+ * naturales de hardware antes de su primer VBlankIntrWait real) --
+ * esto es lo que de verdad corresponde al "frame N" de una traza de
+ * BizHawk, que avanza 1 frame natural por iteracion sin importar qué
+ * esté haciendo el código del juego en el medio. */
+static int g_hw_frames_done = 0;
+
+static void on_natural_frame(CpuState *cpu) {
+    (void)cpu;
+    int frame_idx = g_hw_frames_done; /* 0-indexado, igual que record_trace.lua */
+    g_hw_frames_done++;
     if (g_trace_out_dir) {
-        int frame_idx = g_frames_done - 1; /* 0-indexado, igual que record_trace.lua */
         dump_region(frame_idx, "ewram", UINT32_C(0x02000000), UINT32_C(0x00040000));
         dump_region(frame_idx, "iwram", UINT32_C(0x03000000), UINT32_C(0x00008000));
         dump_region(frame_idx, "vram", UINT32_C(0x06000000), UINT32_C(0x00018000));
@@ -124,7 +141,7 @@ static void bounded_vblank_wait(CpuState *cpu) {
         dump_region(frame_idx, "oam", UINT32_C(0x07000000), UINT32_C(0x00000400));
         dump_screen(frame_idx);
     }
-    if (g_frames_done >= FRAME_LIMIT) {
+    if (g_hw_frames_done >= FRAME_LIMIT) {
         longjmp(g_escape, 1);
     }
 }
@@ -140,6 +157,7 @@ int main(void) {
     bios_set_vblank_wait_hook(bounded_vblank_wait);
     dispatch_set_presync_hook(scheduler_presync_if_wait_primitive);
     cycle_set_tick_hook(scheduler_tick);
+    scheduler_set_frame_hook(on_natural_frame);
 
     CpuState cpu;
     memset(&cpu, 0, sizeof(cpu));
@@ -150,14 +168,16 @@ int main(void) {
         func_08000000(&cpu);
         /* Si func_08000000 retorna SIN pasar por longjmp, es inesperado
          * -- el main real de un juego de GBA nunca vuelve. */
-        printf("FAIL: func_08000000 retorno sin llegar a %d frames (volvio solo)\n", FRAME_LIMIT);
+        printf("FAIL: func_08000000 retorno sin llegar a %d frames naturales "
+               "de hardware (volvio solo)\n", FRAME_LIMIT);
         bus_shutdown();
         return 1;
     }
 
-    printf("OK: boot real llego a %d frames completos (VBlankIntrWait real, "
-           "%d veces) sin abortar -- ver arriba el detalle por frame\n",
-           g_frames_done, g_frames_done);
+    printf("OK: boot real llego a %d frames NATURALES de hardware (de los "
+           "cuales %d fueron VBlankIntrWait real del juego) sin abortar -- "
+           "ver arriba el detalle por VBlankIntrWait\n",
+           g_hw_frames_done, g_frames_done);
     bus_shutdown();
     return 0;
 }

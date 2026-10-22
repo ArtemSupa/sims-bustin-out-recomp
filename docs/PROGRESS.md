@@ -369,19 +369,37 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     `compositor_render_frame()`, convertido a RGB8). **Resultado:
     `test_boot` llega limpio a 120 frames, pero el contenido de
     memoria diverge ya en el frame 0, región EWRAM** — esperable, es
-    la primera vez que se compara a este nivel de detalle. La causa
-    de esta divergencia específica NO se investigó todavía.
+    la primera vez que se compara a este nivel de detalle.
+  - **Investigada y corregida: bug real de DEFINICIÓN de "frame", no
+    de contenido (ver `docs/DECISIONS.md` misma fecha, continuación).**
+    "Frame N" en BizHawk = el N-ésimo VBlank NATURAL de hardware desde
+    el reset; `test_boot.c` volcaba en cambio en cada
+    `VBlankIntrWait` REAL del juego — y la inicialización de `main()`
+    sola tarda ~35 frames naturales antes de su primer
+    `VBlankIntrWait`. Corregido con un nuevo hook real,
+    `scheduler_set_frame_hook()` (`src/runtime/scheduler.h`/`.c`),
+    llamado desde el único lugar por el que pasa TODO avance de
+    hardware (`advance_one_line()`). **Con el fix: EWRAM del frame 0
+    coincide EXACTO (mismo SHA1) con el golden.**
+  - **Segunda divergencia real encontrada: `iwram_sha1` del frame 0**
+    — 475 bytes, desde `0x03001ba0` (`_user_irq_handler`, ya copiado a
+    IWRAM en nuestra simulación para este punto, todavía en `0x00` en
+    hardware real) hasta el tope de IWRAM (stack). **Consistente con
+    la brecha de calibración de ciclos de CPU ya documentada y
+    aceptada** (el modelo de ciclos NO es cycle-exact a propósito) —
+    no es un bug nuevo, es la manifestación concreta de esa brecha ya
+    conocida. No se investigó más a fondo en esta entrada.
+  - **136/136 tests, 0 regresiones.**
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Investigar la divergencia real de EWRAM en el frame 0**
-   (`tests/compare_boot_trace.py tests/golden/boot_120.csv`) — el
-   primer punto concreto de "corrigiendo la primera divergencia cada
-   vez" de esta fase. Sin una traza de referencia byte-a-byte
-   commiteada (solo el hash, por CLAUDE.md principio 5), hace falta
-   grabar una traza fresca con BizHawk (`tools/trace/run_trace.py
-   --keep-scratch`) para diffear byte a byte contra el volcado real
-   de `test_boot` y encontrar el primer offset que difiere.
+1. **Cerrar (o acotar más) la brecha de calibración de ciclos de CPU
+   que causa la divergencia de IWRAM en el frame 0** — recalibrar
+   `estimate_cycles()` (`tools/lifter/codegen.py`) contra el punto
+   exacto de la copia de `_user_irq_handler` a IWRAM (`0x03001ba0`),
+   usando `tests/compare_boot_trace.py tests/golden/boot_120.csv` como
+   criterio de éxito (debería dejar de divergir en IWRAM en el frame
+   0 si la calibración mejora lo suficiente).
 2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 

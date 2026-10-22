@@ -37,6 +37,15 @@ static int g_advancing = 0;
  * cada instruccion lifteada. */
 static uint64_t g_hw_cycles = 0;
 
+/* Ver scheduler.h, scheduler_set_frame_hook(). NULL por defecto -- sin
+ * registrar, cero costo extra (un load + un test por linea). */
+static SchedulerFrameHook g_frame_hook = NULL;
+static uint32_t g_frame_hook_last_line = UINT32_C(0xFFFFFFFF);
+
+void scheduler_set_frame_hook(SchedulerFrameHook hook) {
+    g_frame_hook = hook;
+}
+
 /* Un "paso" real de hardware: una linea de PPU, sus timers, y cualquier
  * IRQ que haya quedado pendiente en el camino -- compartido entre
  * scheduler_wait_vblank() (avanza hasta el proximo VBlank real) y
@@ -53,6 +62,14 @@ static void advance_one_line(CpuState *cpu) {
         irq_service(cpu);
     }
     g_hw_cycles += PPU_CYCLES_PER_LINE;
+
+    if (g_frame_hook) {
+        uint32_t line = ppu_current_line();
+        if (g_frame_hook_last_line != PPU_VISIBLE_LINES && line == PPU_VISIBLE_LINES) {
+            g_frame_hook(cpu);
+        }
+        g_frame_hook_last_line = line;
+    }
 }
 
 void scheduler_wait_vblank(CpuState *cpu) {

@@ -41,4 +41,19 @@ void scheduler_tick(CpuState *cpu);
 int scheduler_is_wait_primitive(uint32_t addr);
 void scheduler_presync_if_wait_primitive(CpuState *cpu, uint32_t target);
 
+/* Hook de "frame NATURAL de hardware" (ver docs/DECISIONS.md 2026-10-22,
+ * comparación contra la traza golden de la Fase 2): se llama una vez
+ * por cada cruce real de línea 160 (entrada a VBlank) dentro de
+ * `advance_one_line()`, sin importar si lo disparó `scheduler_wait_vblank()`
+ * (el juego llamando a `VBlankIntrWait`) o `scheduler_tick()` (hardware
+ * avanzando "de fondo" mientras el CPU todavía no cedió el control --
+ * el caso real durante una inicialización pesada como la de `main()`,
+ * que puede tardar muchos VBlanks reales de hardware antes de su primer
+ * `VBlankIntrWait`). Esto es DISTINTO de contar llamadas reales a
+ * `VBlankIntrWait` (lo que hace `test_boot.c` hoy): el "frame N" de una
+ * traza de BizHawk es el N-ésimo VBlank NATURAL de hardware desde el
+ * reset, no la N-ésima vez que el juego decide esperar uno. */
+typedef void (*SchedulerFrameHook)(CpuState *cpu);
+void scheduler_set_frame_hook(SchedulerFrameHook hook);
+
 #endif /* RECOMP_SCHEDULER_H */

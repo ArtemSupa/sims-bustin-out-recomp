@@ -3156,3 +3156,66 @@ anotada como el próximo paso real de Fase 5.
 comparación en sí (`compare_boot_trace.py`) no es parte de `ctest`
 (requiere la ROM local y compara contra un `.meta.json` sin secuencia
 de input, no es un test unitario de regresión rápida).
+
+### 2026-10-22 (continuación) — Bug real de definición de "frame" encontrado y corregido; segunda divergencia real identificada (consistente con la brecha de calibración de ciclos YA documentada, no un bug nuevo)
+
+Investigando la divergencia de EWRAM del frame 0 de la entrada
+anterior, se grabó una traza fresca con BizHawk (`tools/trace/
+run_trace.py --frames 3 --keep-scratch`, con el `.SaveRAM` movido a
+backup primero — ver la lección de la entrada "GIRO MAYOR" más
+arriba) para tener los dumps crudos (no solo el hash) y poder diffear
+byte a byte. Los frames 0 y 1 coincidieron EXACTO con
+`tests/golden/boot_120.csv` (confirma que BizHawk sigue siendo
+reproducible), y se comparó el `frame0_ewram.bin` crudo contra el
+volcado de `test_boot`: **12205 bytes distintos**, empezando en EWRAM
+`0x020008a0` (muy cerca del struct de canal 0 del mixer de audio,
+`0x020008b4`, ya documentado).
+
+**Causa real, no un bug de contenido — un bug de DEFINICIÓN de
+"frame":** la traza de BizHawk define "frame N" como el N-ésimo
+VBlank NATURAL de hardware desde el reset (1/60s de tiempo real,
+`emu.frameadvance()`, sin importar qué hace el código del juego en el
+medio). `test_boot.c` volcaba en cambio en cada llamada real del
+JUEGO a `VBlankIntrWait` — y la secuencia de inicialización de
+`main()` sola tarda **~35 frames naturales de hardware** (confirmado:
+el primer `VBlankIntrWait` real ocurre a los `9747584` ciclos de CPU
+acumulados, `9747584/280896≈34.7`) antes de llamarlo por primera vez.
+"Nuestro frame 0" (primera llamada a `VBlankIntrWait`) correspondía
+en realidad al frame ~35 de una traza de BizHawk — una comparación
+sin sentido tal como estaba planteada.
+
+**Corregido con un nuevo hook real en el scheduler** (no un parche
+puntual): `scheduler_set_frame_hook()` (`src/runtime/scheduler.h`/
+`.c`) se llama una vez por cada cruce real a la línea 160 dentro de
+`advance_one_line()` — el ÚNICO lugar por el que pasa TODO avance de
+hardware, lo dispare `scheduler_wait_vblank()` (el juego esperando
+explícito) o `scheduler_tick()` (hardware avanzando "de fondo"
+mientras el CPU todavía no cede el control, el caso real durante la
+inicialización pesada). `test_boot.c` ahora cuenta y vuelca por este
+hook (`g_hw_frames_done`), separado del conteo real de
+`VBlankIntrWait` (`g_frames_done`, que se mantiene solo para el log
+de diagnóstico de pacing). **Con el fix: EWRAM del frame 0 coincide
+EXACTO con el golden (mismo SHA1).**
+
+**Segunda divergencia real, encontrada al re-correr la comparación
+completa:** `iwram_sha1` del frame 0 diverge — 475 bytes de 32768,
+desde `0x03001ba0` (el handler real de IRQ, `_user_irq_handler`, ya
+copiado a IWRAM en nuestra simulación para este punto, pero TODAVÍA
+en `0x00` en hardware real) hasta el tope de IWRAM (zona de stack,
+afectada como consecuencia del mismo desfasaje). **Esto es
+exactamente la manifestación concreta de la brecha de calibración de
+ciclos de CPU ya documentada y aceptada** (`docs/DECISIONS.md`
+2026-10-21, "~30% de brecha... el modelo de ciclos NO es
+cycle-exact a propósito, CLAUDE.md"): nuestro modelo de costos por
+instrucción subestima levemente el costo real de la secuencia previa
+a la copia del handler, así que para cuando el HARDWARE simulado
+alcanza su primer VBlank natural (280896 ciclos), ya ejecutamos
+ligeramente MÁS código real del que correspondería a ese mismo punto
+en hardware real. **No se investigó más a fondo en esta entrada** —
+cerrar esta brecha específica de timing es trabajo de calibración de
+`estimate_cycles()` (`tools/lifter/codegen.py`), ya identificado como
+su propia tarea en sesiones anteriores, no un bug puntual nuevo.
+
+**136/136 tests, 0 regresiones.** Cambio de código real mantenido:
+`scheduler_set_frame_hook()` (nuevo, costo cero si no se registra —
+mismo patrón que los demás hooks de `scheduler.c`).
