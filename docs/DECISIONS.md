@@ -2816,3 +2816,119 @@ cuestión de ritmo general, sino de una decisión puntual de selección
 de cola/evento que todavía no se aisló con precisión. **135/136
 tests, 0 regresiones. Nueva herramienta reutilizable:
 `tools/trace/gate_probe.lua`.**
+
+### 2026-10-21 (continuación 2) — "voz 8": causa raíz aislada a UN byte de IWRAM, no es decisión de juego arbitraria
+
+Se retomó exactamente el hilo que quedó pendiente: trazar la
+aritmética de la cola de eventos de `func_08027cac` para distinguir
+entre la hipótesis (a) umbral/redondeo de ticks y (b) campo de
+posición PCM del canal. **Ninguna de las dos era la respuesta real.**
+Se bajó un nivel más de profundidad del que se había anticipado, y la
+causa quedó acotada con precisión total.
+
+**Direcciones reales resueltas** (leyendo los literales de `pc` byte a
+byte directo del ROM, `rom/baserom.gba`, no asumidas — lección de
+sesiones anteriores sobre no adivinar valores de literal pool):
+
+| Variable | Dirección IWRAM | Rol real |
+|---|---|---|
+| `D` ("actual") | `0x03004350` | slot de evento activo; su primer word es el índice que usa `func_08027e7c` |
+| `C` ("siguiente") | `0x03004390` | slot de evento recién encolado, esperando promoción |
+| `E` ("respaldo") | `0x03004370` | copia del `D` anterior, antes de ser reemplazado |
+| `B` | `0x03004310` | palabra de flags, no relacionada con el despacho (pista falsa descartada) |
+| `A` | `0x03004344` | contador incremental de `func_08027cac`, **tampoco** relacionado con el despacho (otra pista falsa descartada — es el mismo contador que `gate_probe.lua` reportó como "131 vs 140", pero resultó irrelevante para qué slot se dispara) |
+
+**Mecanismo de despacho real, completo:**
+`func_08027dd0` encola un evento escribiendo `C.word0 = 0x80 | tipo`.
+Pero **el propio `func_08027cac`, en la misma pasada en la que
+promueve `C` a `D`, le hace `C.word0 &= ~0x81` ANTES de copiarlo** —
+o sea que el bit de "válido" (`0x80`) y el bit0 se pierden en el
+camino, y `D.word0` termina siendo el `tipo` crudo (0-127), sin el OR.
+Confirmado leyendo la tabla ROM real en
+`0x0805797c+4 + tipo*12` (sin aplicar ninguna máscara, son punteros a
+función Thumb+1 reales en ROM):
+
+- `tipo=0xc` (12) → `0x08058010`... **no**, correción: dirección
+  `0x0805797c+4+12*12=0x08057a10` → valor `0x0802401d` =
+  `func_0802401c` **exacto** (bit thumb puesto). Este es el tipo que
+  dispara el camino "voz 8".
+- `tipo=3` → `0x080579a4` → valor `0x08024cc1` = `func_08024cc0`,
+  una función DISTINTA — el camino "seguro".
+- (Para que quede registrado: `D.word0` con el bit `0x80` puesto sin
+  enmascarar, como se creía en la entrada anterior, cae en
+  `0x08057fa4`/`0x08058010` — basura fuera de la tabla real. La
+  entrada anterior tenía la aritmética del índice equivocada; esto se
+  corrige acá.)
+
+**El verdadero "selector"** está en `FUN_08027d54` (la función
+inmediatamente después de `func_08027cac` en ROM, ya vista antes pero
+sin decodificar del todo): lee un solo byte,
+`K = IWRAM[0x03005d90 + 0xb]` (dirección real `0x03005d9b`), y:
+- si `K == 0` → encola tipo `0xc` (el camino "voz 8").
+- si `K != 0` → encola tipo `3` (el camino seguro).
+
+`0x03005d90` es, con alta confianza, el struct de estado del
+driver Sappy/M4A: su campo `+0x8` es leído por `func_08040ffc` (la
+función real de "reproducir sonido/secuencia") como gate de
+"¿motor activo?" antes de indexar su propia tabla de function-pointers
+— `+0xb` es un campo hermano de ese mismo struct, muy probablemente
+otro flag de estado del motor de sonido (ninguna de las dos lecturas
+alcanza a confirmar el NOMBRE exacto del campo sin una decompilación
+completa de Sappy/M4A, que sigue fuera de alcance de esta sesión).
+
+**Verificado con una herramienta nueva
+(`tools/trace/k_byte_probe.lua`, BizHawk real, 900 frames):**
+`FUN_08027d54` se ejecuta **exactamente UNA vez** en hardware real, en
+el frame 17, con `K=1` — toma el camino seguro (tipo 3). **Cero
+ejecuciones de `func_0802401c` en 900 frames** (coincide con los dos
+hallazgos anteriores de esta sesión, `gate_probe.lua` y
+`mode_byte_probe.lua`). **Cero escrituras detectadas a `0x03005d9b`**
+en los 900 frames — fuertemente consistente con que el valor `1` ya
+estaba puesto ANTES del frame 0 (dato inicial de IWRAM copiado desde
+ROM al arrancar, o un init que corre antes de que el entorno Lua de
+BizHawk pueda engancharse).
+
+**En nuestra simulación** (instrumentación temporal con `fprintf`
+directo en `generated/func_08027d54.c`/`func_0802401c.c` y en
+`write_byte()` de `src/runtime/bus.c` — revertida después, no
+commiteada, mismo criterio ya establecido de preferir esto sobre
+breakpoints de gdb por línea): `FUN_08027d54` también se ejecuta una
+sola vez, en el ciclo simulado `3278417` (~11,7 frames), pero con
+**`K=0`** → toma el camino "voz 8". Confirmado que NINGÚN `CpuSet`/
+`CpuFastSet` real copia sobre ese rango (instrumentado directo en
+`swi_cpuset_common()`, cero hits) — descarta un bug de rango de copia.
+El byte se escribe **0** tres veces muy temprano (ciclos 64823,
+304100, 304952 — todas dentro del primer frame) y recién se escribe
+**1** en el ciclo `9467265`, **182 ciclos DESPUÉS** de que
+`func_0802401c` ya se ejecutó (ciclo `9467083`) — ese `1` tardío es
+casi seguro un efecto colateral de que `FUN_08040ffc` arranca una
+reproducción real como consecuencia del propio bug, no la causa.
+
+**Conclusión — esto SÍ es un bug real de este runtime, no una
+decisión de juego legítima dependiente del timing** (revierte la
+conclusión de la entrada anterior, que lo daba por "probablemente
+legítimo, dependiente de datos no de tiempo"): algo que en hardware
+real dejó `0x03005d9b=1` **antes del primer frame observable** no está
+pasando (o está pasando con el valor equivocado) en nuestra
+simulación. Candidatos, de mayor a menor probabilidad, sin confirmar
+todavía:
+1. Una inicialización real de motor de sonido (el equivalente a
+   `m4aSoundInit` de Sappy/M4A, documentado públicamente en
+   descompilaciones como `pokeemerald`) que debería correr durante los
+   ~29 pasos de inicialización de `main()` y que, o no se está
+   llamando, o se llama pero no llega a escribir este campo en
+   particular.
+2. Un dato ROM→IWRAM inicial (sección `.data` con valor distinto de
+   cero) que nuestra copia de arranque no reproduce fielmente para
+   esta dirección puntual — a diferencia de BSS (que si es cero, cero
+   está bien), una `.data` real con `1` ahí exige copiar el byte real
+   del ROM, no asumir cero.
+
+**No se investigó más esta sesión** — encontrar la función real de
+init de Sappy/M4A (o confirmar que el valor viene de `.data` inicial)
+es la siguiente tarea concreta, acotada, y bien definida. **135/136
+tests, 0 regresiones** (toda la instrumentación de esta sesión fue
+revertida; `generated/` se re-lifteó limpio con
+`tools/lifter/lift_all.py` + `tools/lifter/gen_dispatch_table.py`
+para confirmarlo). Nuevas herramientas reutilizables:
+`tools/trace/mode_byte_probe.lua`, `tools/trace/k_byte_probe.lua`.

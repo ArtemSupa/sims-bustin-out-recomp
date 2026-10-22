@@ -275,24 +275,43 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     llama a `func_08027cac` por primera vez en el frame 20 con un
     contador de ticks acumulados de 131; nuestra simulación llega en
     el frame 14,2 con 140 — mismo orden de magnitud. `func_0802401c`
-    sigue con CERO hits reales en 600 frames. **Lo que sigue sin
-    resolver:** por qué, con contadores tan parecidos, el
-    procesamiento posterior de la cola de eventos selecciona el slot
-    "voz 8" en nuestra simulación pero nunca en hardware real — requiere
-    trazar la aritmética de la copia de structs que sigue al gate (ya
-    ubicada, no trazada por completo).
+    sigue con CERO hits reales en 600 frames.
+  - **CAUSA RAÍZ REAL de "voz 8" aislada a un solo byte de IWRAM (ver
+    `docs/DECISIONS.md` 2026-10-21, "continuación 2") — SÍ es un bug
+    real de este runtime, no una decisión de juego legítima dependiente
+    del timing (revierte la conclusión anterior).** `FUN_08027d54`
+    (justo después de `func_08027cac`) decide con un solo byte,
+    `K = IWRAM[0x03005d9b]` (campo `+0xb` del struct de estado del
+    driver Sappy/M4A en `0x03005d90`), si encola el evento tipo `0xc`
+    (confirmado con lectura directa de la tabla ROM real: resuelve a
+    `func_0802401c`, el camino "voz 8") o el tipo `3` (resuelve a una
+    función distinta, el camino seguro). Nueva herramienta
+    `tools/trace/k_byte_probe.lua` confirma en hardware real (900
+    frames): `FUN_08027d54` corre UNA vez, en el frame 17, con `K=1`
+    (camino seguro) — cero escrituras a ese byte detectadas en los 900
+    frames (fuertemente consistente con que ya valía 1 ANTES del frame
+    0). En nuestra simulación: también corre una sola vez (ciclo
+    3278417, ~11,7 frames), pero con `K=0` (camino "voz 8") — el byte
+    se escribe 0 tres veces muy temprano y recién pasa a 1 en el ciclo
+    9467265, **182 ciclos DESPUÉS** de que `func_0802401c` ya se
+    ejecutó (efecto colateral del propio bug, no su causa). Descartado
+    un bug de rango de copia `CpuSet`/`CpuFastSet` sobre esa dirección
+    (instrumentado directo, cero hits). **135/136 tests, 0
+    regresiones** (instrumentación de diagnóstico revertida,
+    `generated/` re-lifteado limpio).
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Trazar la aritmética de la copia de 3 structs de 12 bytes dentro
-   de `func_08027cac` (justo después del gate ya identificado) para
-   ver si un umbral/redondeo en el contador de ticks (140 vs 131)
-   explica por qué se selecciona el slot "voz 8" en nuestra simulación
-   y nunca en hardware real** — o si el campo de posición PCM del
-   canal (`channel_struct[+0x14]`) es la variable que realmente
-   importa. Ninguna de las dos alternativas está confirmada todavía;
-   ambas requieren seguir bajando un nivel más de profundidad en la
-   misma cadena ya ubicada (ver `docs/DECISIONS.md` 2026-10-21).
+1. **Encontrar qué debería escribir `1` en `IWRAM[0x03005d9b]` antes
+   del primer frame, y por qué nuestra simulación no lo reproduce**
+   (ver `docs/DECISIONS.md` 2026-10-21, "continuación 2", sección
+   "Conclusión"). Dos candidatos concretos a investigar, en orden de
+   probabilidad: (a) una función real de inicialización del motor
+   Sappy/M4A (equivalente a `m4aSoundInit`) entre los ~29 pasos de
+   init de `main()`, que no se esté llamando o no esté escribiendo
+   este campo; (b) un valor de sección `.data` inicial (ROM→IWRAM, no
+   cero) que nuestra copia de arranque no esté reproduciendo fiel para
+   esta dirección puntual.
 2. Una vez resuelto: bootear hasta el primer frame visible y
    compararlo contra la traza golden (`tests/golden/boot_120.csv`, ya
    commiteada desde la Fase 2).
