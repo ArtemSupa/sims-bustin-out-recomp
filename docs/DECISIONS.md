@@ -4027,3 +4027,74 @@ regresiones, `sims_play` ya no aborta en SWI 0x15 — corre varios
 segundos sin crashear tras confirmar el idioma** (no se verificó
 todavía que los gráficos descomprimidos sean visualmente correctos,
 ver próximo paso).
+
+## 2026-10-22 (continuación) — Sprites afines (rotación/escala) implementados por una sesión paralela; bloqueador real nuevo encontrado y investigado a fondo (sin resolver): `0x0300097e` no decodifica como código válido en NINGÚN modo
+
+**Contexto:** esta sesión se cortó por límite de tokens; el usuario le
+pidió a otra herramienta ("antigravity") que continuara mientras tanto.
+Al retomar, el repo tenía cambios reales sin commitear:
+`src/runtime/obj_render.c`/`.h` (sprites afines, antes deferidos — ver
+Fase 4) y dos entradas nuevas en `symbols/functions.csv`
+(`0x03000578`, `0x0300097e`) de las cuales la segunda estaba a medio
+resolver (en el CSV pero sin `.c` generado, y re-lifteaba con un bug
+real: `goto L_0300097e` a una etiqueta nunca definida).
+
+**Sprites afines (`obj_render.c`):** implementación nueva, con
+comentarios citando GBATEK, que separa el camino no-afín (ya existente)
+del afín (rotación/escala real vía los 4 parámetros PA/PB/PC/PD de OAM,
+transformación inversa pantalla→sprite, soporte de "double-size").
+Compila limpio, `test_obj_render` (el test ya existente, que NO cubre
+el camino afín) sigue pasando — **no se agregó un test nuevo para el
+camino afín**, así que esta pieza queda commiteada pero **sin
+verificación propia todavía** (CLAUDE.md principio 1) — la verificación
+pendiente es visual, contra la captura de referencia del logo de EA que
+el usuario ya compartió (ver entrada anterior de "errores gráficos"),
+una vez que se resuelva el bloqueador de abajo.
+
+**`0x0300097e`: investigado a fondo, NO resuelto — primer caso de la
+sesión donde el flujo mecánico de `discover_and_lift.py` no alcanza.**
+Confirmado con evidencia cruzada real:
+- `func_03000578` (THUMB, 4 bytes) es una función real y correcta
+  (`stmia r0!,{r0-r7}` + `b 0x0300097e`) — Ghidra mismo confirma
+  (`DisasmOne.java`, script nuevo, de uso puntual) que el branch target
+  real es `0x0300097e`, sin ambigüedad.
+- `0x0300097e` **no decodifica como Thumb válido** (bits15-11 del
+  primer halfword = `0b11101`, codificación reservada/indefinida en
+  ARMv4T) — confirmado con Ghidra mismo (`disassemble()` falla).
+- **No es un problema de alineación a ARM tampoco**: `0x0300097e` no es
+  múltiplo de 4, así que ni siquiera puede ser el inicio de una
+  instrucción ARM real — cae a mitad de la instrucción ARM anterior
+  (`0x0300097c: ldmia r1,{r8,r9,r10,r11}`, que sí decodifica bien).
+- **Se descartó la hipótesis de snapshot de IWRAM desactualizado**
+  (que este tramo de IWRAM tuviera código distinto al momento real en
+  que el juego llega ahí, vs. lo que capturó el snapshot original de
+  Fase 1): se grabó una captura real nueva con BizHawk
+  (`tools/trace/iwram_range_watch.lua`, nuevo — vuelca un rango chico
+  de IWRAM cada 10 frames y solo loguea cuando cambia) corriendo la
+  secuencia real de input (confirmar inglés) durante 900 frames reales
+  — **los bytes en `0x0300097e-0x030009b0` son IDÉNTICOS a los del
+  proyecto de Ghidra desde el frame 0, y NUNCA cambian** en los 900
+  frames. El snapshot es fiel al hardware real; el misterio no es de
+  datos desactualizados.
+- Los bytes en sí, leídos como si fueran ARM de 4 en 4 a partir de
+  `0x0300097e` (ignorando la alineación), casualmente arman algo que
+  termina en `E12FFF1E` (`bx lr`, el epílogo ARM canónico) — un
+  espejismo: no es una lectura válida porque la dirección de partida
+  no es múltiplo de 4.
+
+**Decisión: no se adivinó nada para destrabarlo** (CLAUDE.md principio
+2) — se revirtió por completo el intento de liftear `0x0300097e`
+(sacado de `symbols/functions.csv`, `generated/func_0300097e.c`
+borrado) y se re-lifteó `func_03000578` SIN esa dirección conocida, así
+que vuelve a emitir `dispatch_call(cpu, UINT32_C(0x0300097e))` — el
+mismo `abort()` limpio y esperado de siempre, en vez de código
+fabricado. **Confirmado con `sims_play.exe` real: esta dirección SÍ es
+un bloqueador real, alcanzado con una secuencia de input mínima**
+(pantalla de idioma, un solo toque de A) — no es un caso remoto. **136/136
+tests, 0 regresiones.** Queda como el bloqueador más urgente — a
+diferencia de cada dirección anterior de hoy, esta vez el flujo
+mecánico de resolución no alcanza; hace falta una hipótesis nueva
+(¿tabla de datos interpretada por error como destino de salto en algún
+lugar que todavía no identificamos? ¿un caso real de interworking
+ARM/Thumb que el lifter de `0x03000578`, o algún llamador indirecto
+real de esa dirección, no está modelando bien?) antes de seguir.
