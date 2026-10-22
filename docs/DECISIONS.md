@@ -2484,3 +2484,109 @@ que decodificar `FUN_0801f680` desde cero, explícitamente fuera del
 alcance responsable de seguir empujando en la misma sesión sin dividir
 el trabajo (CLAUDE.md principio 3). **135/136 tests, 0 regresiones —
 ningún cambio de código en esta entrada, solo investigación.**
+
+## 2026-10-21 (continuación) — RESUELTO: el cuelgue de `test_boot` era un
+## bug real de límite de función en `FUN_0801f680` (454 bytes, no 342),
+## no lógica de juego sin decodificar — `test_boot` llega de nuevo al
+## límite YA conocido y verificado contra BizHawk ("voz 8"), ahora por el
+## camino real correcto
+
+Continuación inmediata, a pedido explícito del usuario ("continua").
+Siguiendo el hilo de la entrada anterior (el mecanismo real que
+restaura el bit de VBlank en `IE` "vive en código todavía sin
+descubrir"), se decodificó `FUN_0801f680` a fondo con
+`ExportRawRange.java` (desensamblado real, sin depender de ningún
+objeto `Function` de Ghidra) y se encontró la causa raíz real: **el
+tamaño registrado de la función (342 bytes, ahí desde la Fase 1) está
+MAL — la función real sigue 112 bytes más allá**, terminando en un
+epílogo real (`pop {r4}; pop {r0}; bx r0`, dirección `0x0801f846`) que
+incluye, entre otras cosas, una llamada real (`bl 0x0804c874`, el
+thunk a `FUN_03001080`, el secuenciador condicional de audio ya
+documentado) que nuestro C generado NUNCA llegaba a emitir. Los 112
+bytes faltantes habían sido identificados por error como DOS funciones
+espurias separadas (`FUN_0801f7d6`, `FUN_0801f828`) por el análisis
+automático original — confirmado que ninguna de las dos tiene ningún
+llamador real en todo el código (ni como `dispatch_call`, ni
+referenciadas por ningún test) salvo la tabla de dispatch autogenerada
+que las registra a ciegas.
+
+**Mecanismo exacto del bug:** con el límite viejo (342 bytes), el C
+generado para `FUN_0801f680` terminaba a mitad de camino, literalmente
+sin epílogo (sin restaurar `sp`/`r4`, sin `return;`) — confirmado
+instrumentando temporalmente (`fprintf` antes/después de cada llamada
+directa dentro de la función, sacado después) que `cpu->sp` quedaba con
+una deuda real de 8 bytes al volver a `_user_irq_handler`. Esos 8 bytes
+son exactamente los que `_user_irq_handler` había guardado en pila para
+`IE`/`IME` originales antes de despachar — al popearlos de vuelta al
+final de su propio despacho (para restaurar `IE` como corresponde),
+leía basura en vez del valor real, escribiendo un `IE` corrompido. Esto
+es LITERALMENTE la causa del hallazgo de la entrada anterior ("`IE`
+nunca se restaura") — no era lógica de juego sin descubrir, era este
+límite de función mal puesto, nunca ejercitado por ningún test anterior
+porque ninguno llegaba tan profundo en la cadena real
+`_user_irq_handler` → `FUN_0801f680` antes de esta sesión.
+
+**Diagnóstico, no solo intuición:** confirmado en 3 pasos independientes
+con gdb (evitando las dos veces ya documentadas esta sesión en que una
+lectura manual de p-code llevó a una conclusión equivocada):
+1. Comparación limpia `IE` antes/`IE` después de una invocación completa
+   de `_user_irq_handler` vía `break func_03001ba0; finish` — confirmó
+   `IE_before=0x15` → `IE_after=0x14` para la primera invocación real
+   (la que importa), no solo para invocaciones donde no había nada que
+   restaurar.
+2. Instrumentación real (no gdb) del propio `generated/func_03001ba0.c`:
+   imprime el valor exacto de `r2`/`r3` justo antes de la escritura
+   final a `IE` — confirmó `r2=0x0`, dirección calculada `0x1` (en vez
+   de `0x4000200`) específicamente en la primera invocación.
+3. Instrumentación real de CADA llamada directa dentro de
+   `generated/func_0801f680.c`: confirmó que `cpu->sp` cambia en -8
+   bytes DURANTE la función (su propio prólogo, normal) pero NUNCA se
+   restaura antes de volver — el C generado simplemente se acaba
+   (`}`) después de la penúltima instrucción real, sin ejecutar el
+   epílogo real.
+
+**Corregido:** `symbols/functions.csv` — tamaño de `FUN_0801f680`
+342→454, eliminadas las 2 entradas espurias
+(`FUN_0801f7d6`/`FUN_0801f828`). Nuevo script
+`tools/analysis/ghidra_scripts/DeleteFunctionAt.java` (elimina un
+objeto `Function` puntual sin tocar el listado subyacente — necesario
+para poder re-sembrar `FUN_0801f680` con su rango completo sin chocar
+con las 2 funciones espurias que ocupaban parte de ese rango).
+Re-lifteado completo: **426/426 funciones** (428 anteriores menos las 2
+espurias absorbidas), `generated/func_0801f680.c` ahora SÍ emite su
+epílogo real y la llamada a `func_0804c874` (el thunk a
+`FUN_03001080`, confirmando el pipeline de audio ya documentado:
+VBlank → secuenciador condicional → mixer). **135/136 tests, 0
+regresiones.**
+
+**Con el bug corregido, `test_boot` YA NO CUELGA.** Falla rápido
+(`dispatch_call: direccion no resuelta: 0x00000000`, abort limpio) con
+un backtrace que confirma: la cadena real ahora pasa por el
+`VBlankIntrWait` EXPLÍCITO de `main()` (`func_08025c0c` línea 314,
+`func_0804c8ec`) → `bios_swi(5)` → `scheduler_wait_vblank()` real →
+`irq_service()` → `_user_irq_handler` → `FUN_0801f680` (con su
+epílogo real, funcionando) → `FUN_03001080` (vía el `bl` recién
+arreglado) → `FUN_03000c48` (el mixer) → ... → `FUN_03001c1c` →
+`dispatch_call(0x0)`. **Esto es EXACTAMENTE el mismo límite ya
+identificado y verificado contra BizHawk real ANTES de que empezara el
+trabajo de modelar ciclos de CPU** (ver entrada "mapea la tabla de
+function-pointers del mixer", 2026-10-21 temprano: el juego real nunca
+ejecuta `0x03001C1C` en 300 frames reales — la "voz 8" del mixer de
+audio decidida sin relación al tiempo real) — alcanzado ahora por el
+camino REAL correcto (vía el `VBlankIntrWait` explícito del loop
+principal, no por una llamada prematura a `func_08027cac` antes de
+cualquier frame real), confirmando que NO es un bug nuevo ni del
+modelo de ciclos: es el límite de timing ya documentado, todavía sin
+resolver, pendiente de la calibración contra BizHawk (paso 9 del plan
+de ciclos) o de decodificar el mixer de audio (`FUN_03000c48`) a fondo.
+
+**Resumen de la sesión completa de hoy (2026-10-21, ambas
+continuaciones): modelo de ciclos de CPU implementado y verificado,
+3 bugs reales encontrados y corregidos** (sobrecarga de ciclos en DMA
+timer-triggered; doble conteo de DMA hardware-triggered; límite de
+función mal puesto en `FUN_0801f680`) — **`test_boot` pasó de colgarse
+sin explicación a fallar rápido en el mismo límite de timing ya
+verificado contra BizHawk, con una causa entendida con precisión en
+cada paso.** Próximo paso real: calibrar contra BizHawk (paso 9 del
+plan) o decodificar `FUN_03000c48` (el mixer, lógica de juego real,
+deferida) — ninguno de los dos es un bug de este runtime.

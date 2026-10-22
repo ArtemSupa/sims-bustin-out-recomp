@@ -1672,7 +1672,8 @@ confirmada) → ack real de IF. Mismo escenario que
 `tests/runtime/test_func_03001ba0.c` (Fase 3), pero ahora de punta a
 punta con el bus real, no el doble de prueba.
 
-**`FUN_0801f680` (el handler REAL de VBlank, 342 bytes): investigado
+**`FUN_0801f680` (el handler REAL de VBlank, 454 bytes — corregido
+2026-10-21, ver más abajo; antes registrada con 342): investigado
 pero DEFERIDO — resultó mucho más grande y complejo de lo esperado.**
 No es un simple handler de hardware: gestiona contadores/timers de hasta
 2 "sims" (offsets `+0x1c`/`+0x2c` de un struct, comparados contra el
@@ -1690,6 +1691,30 @@ confirmada de punta a punta) como vehículo — mismo criterio que otras
 funciones grandes deferidas en Fase 3 (`FUN_0801f168`, `FUN_0800d17c`):
 no se fuerza un test de menor confianza, se documenta el hallazgo y se
 sigue.
+
+**Bug real de límite de función encontrado y corregido (2026-10-21,
+Fase 5, ver docs/DECISIONS.md para el detalle completo de la
+investigación):** el tamaño registrado desde esta misma entrada (342
+bytes) estaba MAL — la función real termina 112 bytes más adelante
+(454 bytes totales, `0x0801f680`-`0x0801f846`, epílogo real `pop {r4};
+pop {r0}; bx r0`). Los 112 bytes faltantes habían quedado identificados
+erróneamente como DOS funciones espurias separadas
+(`FUN_0801f7d6`/82 bytes, `FUN_0801f828`/30 bytes) desde el análisis
+automático original — nunca llamadas por ningún otro código real (no
+son más que la cola de ESTA MISMA función), eliminadas de
+`symbols/functions.csv` y absorbidas en los 454 bytes reales de
+`FUN_0801f680`. **Esto causaba un bug real en el runtime:** el C
+generado para la función (cortado a los 342 bytes viejos) terminaba a
+mitad de camino, SIN epílogo — nunca restauraba `sp`/`r4` ni hacía el
+`bx r0` final — dejando `cpu->sp` con una deuda real de 8 bytes al
+volver a `_user_irq_handler`, que corrompía silenciosamente el valor
+"guardado" de `IE` que esa función restaura al final de su propio
+despacho. Esto explicaba el cuelgue real de `test_boot` encontrado al
+modelar ciclos de CPU esa misma sesión (ver docs/DECISIONS.md): no era
+el modelo de ciclos, era este límite de función mal puesto, presente
+desde mucho antes pero nunca ejercitado por ningún test hasta que
+`test_boot` llegó por primera vez tan profundo en la cadena real de
+`_user_irq_handler` → `FUN_0801f680`.
 
 **Deferido a propósito, con su paso correspondiente más adelante:**
 - Disparo automático y periódico de VBlank/HBlank/VCount-match atado al

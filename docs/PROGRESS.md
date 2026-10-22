@@ -189,51 +189,52 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     `run_transfer()` (verdadero solo para disparo INMEDIATO real de
     CPU). Verificado con gdb: `g_cpu_cycles`/`g_hw_cycles` quedan
     prácticamente iguales en todo momento — el modelo converge.
-  - **Causa raíz real, sin resolver (refinada en una segunda pasada de
-    investigación, ver `docs/DECISIONS.md` 2026-10-21, última
-    entrada):** `FUN_0801f970` hace polling específicamente del bit de
-    **VBlank** (bit0, no VCount/Timer0 como se pensó en una primera
-    lectura) en el flags-word de IWRAM `0x03001da0`. Confirmado con
-    gdb: `_user_irq_handler` (ya completamente decodificado) restringe
-    `IE` a `0x20F4 & (IE & ~bit_servido)` tras CUALQUIER interrupción
-    despachada — y **NO la restaura** (se verificó con un breakpoint
-    exacto en su escritura final de `IE`: escribe el valor YA
-    restringido, no el original; una lectura manual anterior del
-    p-code que sugería lo contrario era un error propio, corregido).
-    Como `VBlank` no está en esa máscara, tras la PRIMERA interrupción
-    de CUALQUIER tipo, `IE` pierde el bit de VBlank para siempre (hasta
-    que algo más lo reponga). Confirmado con un backtrace completo
-    hasta `main()` que esto ocurre en la PRIMERA llamada (nunca anidada
-    en un servicio de IRQ) a `func_08027cac`, ANTES del primer
-    `VBlankIntrWait` explícito del loop principal — se descartó
-    también la hipótesis de un deadlock circular (VBlank esperando
-    VBlank desde dentro de sí mismo). Ninguna de las 428 funciones
-    lifteadas restaura `IE` — el mecanismo real que lo hace (si existe)
-    vive en código todavía sin descubrir/decodificar, candidato más
-    fuerte: `FUN_0801f680` (handler real de VBlank, deferido desde Fase
-    4) u otra función alcanzada desde ahí. Confirmado con un contador
-    real (breakpoint gdb): más de 4000 repeticiones del polling en 25s
-    reales, cada una gastando un VBlank completo — es una espera que
-    NUNCA se satisface con el código actualmente conocido, no una
-    simulación lenta ni un bug del modelo de ciclos.
-  **135/136 tests, 0 regresiones** (gate re-verificado tras ambos
-  fixes).
+  - **Causa raíz real, RESUELTA (ver `docs/DECISIONS.md` 2026-10-21,
+    última entrada): bug real de límite de función en `FUN_0801f680`,
+    no lógica de juego sin descubrir.** El tamaño registrado desde la
+    Fase 1 (342 bytes) estaba mal — la función real sigue 112 bytes
+    más (454 totales), con un epílogo real (`pop {r4}; pop {r0}; bx
+    r0`) y una llamada (`bl 0x0804c874`, el secuenciador condicional de
+    audio ya documentado) que el C generado nunca llegaba a emitir. Los
+    112 bytes faltantes habían quedado identificados como DOS funciones
+    espurias (`FUN_0801f7d6`/`FUN_0801f828`, sin ningún llamador real).
+    Con el límite viejo, el C generado terminaba a mitad de camino SIN
+    epílogo — nunca restauraba `sp`/`r4` al volver a
+    `_user_irq_handler`, corrompiendo el valor que esa función restaura
+    como `IE` al final de su propio despacho. **Esto explica
+    exactamente el hallazgo de la sesión anterior ("IE nunca se
+    restaura")** — confirmado con instrumentación real (no solo gdb) en
+    ambas funciones. Corregido: `symbols/functions.csv` (342→454,
+    eliminadas las 2 entradas espurias), nuevo
+    `tools/analysis/ghidra_scripts/DeleteFunctionAt.java`. Re-lifteado:
+    **426/426 funciones** (428 menos las 2 espurias absorbidas).
+  **135/136 tests, 0 regresiones** (gate re-verificado tras los 3 fixes
+  de la sesión).
+  - **Con el bug corregido, `test_boot` YA NO CUELGA** — falla rápido
+    y limpio (`dispatch_call: direccion no resuelta: 0x00000000`),
+    alcanzado ahora por el camino REAL correcto: el `VBlankIntrWait`
+    EXPLÍCITO del loop principal → `_user_irq_handler` →
+    `FUN_0801f680` (con epílogo real, funcionando) → `FUN_03001080`
+    (el secuenciador) → `FUN_03000c48` (el mixer) → ... →
+    `FUN_03001c1c` → `dispatch_call(0x0)`. **Es EXACTAMENTE el mismo
+    límite de timing ya identificado y verificado contra BizHawk real
+    ANTES de empezar a modelar ciclos de CPU** (el juego real nunca
+    ejecuta `0x03001C1C` en 300 frames — la "voz 8" del mixer decidida
+    sin relación al tiempo real) — no es un bug nuevo ni del modelo de
+    ciclos.
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Decodificar `FUN_0801f680` (handler real de VBlank, 342 bytes +
-   8 dependencias, deferido desde Fase 4) y/o encontrar código
-   todavía no descubierto que re-arme el bit de VBlank en `IE`** — ver
-   `docs/DECISIONS.md` 2026-10-21, última entrada, para el detalle
-   completo de la investigación. Esto es un reverse-engineering nuevo
-   y sustancial, del mismo calibre que el resto de esta sesión —
-   amerita su propia sesión dedicada (CLAUDE.md principio 3, tareas
-   chicas), no una continuación mecánica.
-2. Calibrar el modelo de ciclos contra BizHawk real una vez resuelto
-   el punto 1 (paso 9 del plan de ciclos, no hecho todavía: comparar
-   `g_cpu_cycles / PPU_CYCLES_PER_FRAME` en `test_boot` contra el
-   frame real donde ocurre alguna decisión de juego ya conocida, con
-   `tools/trace/exec_probe.lua`/`mem_probe.lua`).
+1. Calibrar el modelo de ciclos contra BizHawk real (paso 9 del plan,
+   no hecho todavía: comparar `g_cpu_cycles / PPU_CYCLES_PER_FRAME` en
+   `test_boot` contra el frame real donde el juego real decide algo ya
+   conocido, con `tools/trace/exec_probe.lua`/`mem_probe.lua`) — podría
+   por sí solo alejar la decisión de la "voz 8" lo suficiente.
+2. Alternativamente/en paralelo: decodificar `FUN_03000c48` (el mixer
+   de audio, lógica de juego real, 1048 bytes, deferido) para entender
+   por qué decide esa voz tan temprano — del mismo calibre que
+   `FUN_0801f680`, amerita su propia sesión dedicada (CLAUDE.md
+   principio 3).
 3. Una vez resuelto: bootear hasta el primer frame visible y
    compararlo contra la traza golden (`tests/golden/boot_120.csv`, ya
    commiteada desde la Fase 2).
