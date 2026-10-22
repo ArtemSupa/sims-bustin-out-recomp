@@ -2745,3 +2745,74 @@ investigación propio, de alcance mayor al de decodificar una función
 puntual — se documenta aquí con precisión completa en vez de seguir
 adivinando (CLAUDE.md principio 2).** 135/136 tests, 0 regresiones;
 ningún cambio de código en esta entrada, solo investigación.
+
+## 2026-10-21 (continuación) — Dato nuevo con BizHawk real, mejor de lo
+## temido: la brecha de calibración para ESTE punto específico es ~30%,
+## no ~9x — pero el problema de fondo (por qué diverge la selección de
+## evento/cola) sigue sin resolver, y requiere su propia sesión
+
+Continuación directa (a pedido del usuario, "dale"), siguiendo el hilo
+de "¿es un problema de calibración o de estado/lógica?". Se escribió
+una herramienta nueva, `tools/trace/gate_probe.lua` (reutilizable,
+parametrizada por variables de entorno igual que `exec_probe.lua`),
+que vigila con BizHawk real la condición exacta que decide si
+`func_08027cac` dispara su bloque de actualización de "cola de
+eventos" (la comparación `*0x03004350 != *0x03004390` encontrada en la
+entrada anterior), además de registrar cada ejecución real de
+`func_08027cac` y `func_0802401c`.
+
+**Resultado con 600 frames reales (10 segundos):**
+- `func_08027cac` se ejecuta por primera vez en hardware real en el
+  **frame 20** (no antes) — en ese momento, `*0x4350=0`,
+  `*0x4390=131` (DIFERENTES, la condición de "actualizar" se cumple,
+  igual que en nuestra simulación).
+- Nuestra simulación llega a su PRIMERA llamada de `func_08027cac` en
+  el **frame simulado 14,2** (`g_cpu_cycles=3.982.013`, medido con
+  gdb) — con `*0x4350=0`, `*0x4390=140`.
+- **`func_0802401c` (el disparador real de sonido que termina en la
+  "voz 8") tiene CERO hits reales en los 600 frames** — confirma otra
+  vez, ahora con un probe mucho más dirigido, que el juego real nunca
+  llega ahí en absoluto en esta ventana.
+- En hardware real, TODAS las llamadas siguientes a la primera (frame
+  40 en adelante) muestran `*0x4350 == *0x4390` (3 y luego 4) — la
+  condición de "actualizar" deja de cumplirse después de la primera
+  vez, consistente con un contador de "ticks acumulados desde el
+  último chequeo" que se consume/resetea en cada actualización real.
+
+**Esto cambia la conclusión de la entrada de calibración anterior: la
+brecha de timing para ESTE punto específico es ~30% (frame 14,2 vs
+20, o ~7% en términos del contador de ticks, 140 vs 131) — NO el ~9x
+que se había medido para el dead-end final ("voz 8").** El modelo de
+ciclos de CPU, con las dos mejoras de la entrada anterior, llega al
+MISMO tipo de estado (gate cumplido, cantidad de ticks acumulados del
+mismo orden de magnitud) que hardware real en su propio primer
+chequeo equivalente — una señal razonablemente buena de que el
+*pacing* general sigue siendo razonable.
+
+**Lo que NO se resolvió:** por qué, con un contador de ticks del mismo
+orden de magnitud (140 vs 131, ambos "grandes" la primera vez), el
+procesamiento posterior de la cola de eventos en nuestra simulación
+termina seleccionando/alcanzando el slot que dispara `func_0802401c`
+("voz 8"), mientras que hardware real —con un contador apenas 7% más
+chico— aparentemente NUNCA lo alcanza. Esto podría deberse a: (a) un
+umbral/redondeo real en la lógica de la cola que la diferencia de ~7%
+hace cruzar de un lado a otro (ej. "si ticks>135, procesar 2 entradas
+en vez de 1"), o (b) que el campo real de posición PCM del canal
+(`channel_struct[+0x14]`, ya identificado en la entrada anterior como
+`0xc4` en nuestra simulación) sea la variable real que importa, no el
+contador de ticks en sí. **Distinguir entre (a) y (b) requeriría
+trazar con precisión la aritmética de la copia de 3 structs de 12
+bytes que hace `func_08027cac` tras el gate (ya ubicada, parcialmente
+leída, no trazada por completo) — un paso más de profundidad en la
+misma cadena, todavía dentro de alcance razonable pero que no se
+completó esta sesión.**
+
+**Conclusión práctica:** el modelo de ciclos de CPU calibra
+razonablemente bien para este punto de referencia concreto (brecha de
+~30%, no ~9x) — la "brecha de 9x" medida en la entrada anterior era
+para el dead-end FINAL ("voz 8" nunca alcanzado en 300 frames
+reales), que ahora se entiende mejor: no es necesariamente una
+cuestión de ritmo general, sino de una decisión puntual de selección
+de cola/evento que todavía no se aisló con precisión. **135/136
+tests, 0 regresiones. Nueva herramienta reutilizable:
+`tools/trace/gate_probe.lua`.**

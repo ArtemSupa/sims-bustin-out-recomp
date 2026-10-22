@@ -267,17 +267,32 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     mixer (motor Sappy/M4A, documentado públicamente en
     descompilaciones como `pokeemerald`) — un proyecto de
     investigación propio, mayor al de decodificar una función puntual.
+  - **Dato nuevo con BizHawk real (ver `docs/DECISIONS.md` 2026-10-21,
+    última entrada): la brecha de calibración para el "gate" que
+    decide actualizar la cola de eventos es ~30% (frame 14,2 simulado
+    vs frame 20 real), NO ~9x — bastante mejor de lo temido.** Nueva
+    herramienta `tools/trace/gate_probe.lua` confirma: hardware real
+    llama a `func_08027cac` por primera vez en el frame 20 con un
+    contador de ticks acumulados de 131; nuestra simulación llega en
+    el frame 14,2 con 140 — mismo orden de magnitud. `func_0802401c`
+    sigue con CERO hits reales en 600 frames. **Lo que sigue sin
+    resolver:** por qué, con contadores tan parecidos, el
+    procesamiento posterior de la cola de eventos selecciona el slot
+    "voz 8" en nuestra simulación pero nunca en hardware real — requiere
+    trazar la aritmética de la copia de structs que sigue al gate (ya
+    ubicada, no trazada por completo).
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Avanzar BizHawk mucho más allá de 300 frames (o decompilar la
-   aritmética de posición/loop PCM del mixer, motor Sappy/M4A) para
-   saber si `channel_struct[+0x14]` tendría un valor distinto en el
-   punto equivalente real** — único misterio que queda del dead-end
-   "voz 8", ya mecánicamente entendido por completo (ver
-   `docs/DECISIONS.md` 2026-10-21). Amerita su propia sesión dedicada
-   (CLAUDE.md principio 3) — requiere herramientas nuevas (probes de
-   BizHawk de larga duración) o un esfuerzo de decompilación mayor.
+1. **Trazar la aritmética de la copia de 3 structs de 12 bytes dentro
+   de `func_08027cac` (justo después del gate ya identificado) para
+   ver si un umbral/redondeo en el contador de ticks (140 vs 131)
+   explica por qué se selecciona el slot "voz 8" en nuestra simulación
+   y nunca en hardware real** — o si el campo de posición PCM del
+   canal (`channel_struct[+0x14]`) es la variable que realmente
+   importa. Ninguna de las dos alternativas está confirmada todavía;
+   ambas requieren seguir bajando un nivel más de profundidad en la
+   misma cadena ya ubicada (ver `docs/DECISIONS.md` 2026-10-21).
 2. Una vez resuelto: bootear hasta el primer frame visible y
    compararlo contra la traza golden (`tests/golden/boot_120.csv`, ya
    commiteada desde la Fase 2).
