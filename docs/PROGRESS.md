@@ -4,6 +4,16 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
 ## Fase actual: Fase 5 — Primer frame y jugabilidad (arrancada, 2026-10-20)
 
+**HITO (2026-10-22): el juego SE VE Y SE JUEGA.** `sims_play` (nuevo
+target, `src/main_play.c` + `src/platform/sdl_platform.c`, SDL2 vía
+FetchContent) abre una ventana real, corre `func_08000000` de punta a
+punta y muestra la pantalla real de selección de idioma, animando en
+tiempo real a 59.7275 Hz reales. Esto adelanta parte de la Fase 6
+(plataforma) porque "jugar" lo requería — ver `docs/DECISIONS.md`
+misma fecha para el detalle completo. Sin audio ni guardado a disco
+todavía; la brecha de timing residual (~5.5%, ver más abajo) sigue sin
+cerrarse del todo, así que puede haber glitches sutiles.
+
 ### Hecho
 
 - **Decisión de arquitectura resuelta** (ver `docs/DECISIONS.md` para
@@ -579,7 +589,16 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Medir el tamaño real del string/tabla que procesa
+1. **Jugar una sesión real y ver qué se rompe** — ahora que `sims_play`
+   existe, el camino más directo para encontrar los próximos bugs
+   reales es usarlo (pasar la pantalla de idioma, llegar al menú,
+   probar el gameplay) en vez de seguir cazando divergencias de timing
+   a ciegas contra la traza golden.
+2. Audio real (`SDL_AudioDeviceID` en `sdl_platform.c`, `audio.c` ya
+   tiene la lógica de mezcla implementada desde Fase 4, solo falta la
+   salida real) y persistencia de guardado a disco (`save.c` vive solo
+   en RAM hoy).
+3. **Medir el tamaño real del string/tabla que procesa
    `func_0804ca80`** (via `gdb`, inspeccionando el puntero con tag
    `_0x4b400` al entrar a la función) y contar cuántas veces itera cada
    uno de sus loops anidados en nuestro modelo. Si el conteo de
@@ -588,7 +607,7 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
    accesos de 1-2 bytes) — candidato real para ajustar
    `CYCLE_BASE`/`CYCLE_LOAD_FIRST`/etc. en `codegen.py`, con
    justificación GBATEK, no a ciegas.
-2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
+4. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 
 ## Fase 4 — Runtime (CERRADA, 2026-10-20)

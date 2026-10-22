@@ -3828,3 +3828,75 @@ se podría considerar ajustar `CYCLE_BASE`/`CYCLE_LOAD_FIRST`/etc. en
 ningún archivo fuente tocado esta vez — solo scripts `.gdb` de un solo
 uso en el directorio de scratch, nunca commiteados). Nueva herramienta
 reutilizable commiteada: `tools/trace/exec_cycles_probe.lua`.
+
+## 2026-10-22 (continuación) — HITO: primer build jugable real (`sims_play`), SDL2 integrado, se ve y se juega (adelanta parte de la Fase 6)
+
+El usuario pidió explícitamente jugar ("vo dale noma, que quiero puro
+jugar") — en ese momento no existía NINGÚN loop en tiempo real: solo
+`test_boot.c` (un arnés de test que corre el runtime tan rápido como
+puede y vuelca bytes a disco, sin ventana ni entrada de teclado real).
+Jugar requiere la capa de plataforma completa, que es trabajo de Fase
+6 (todavía no arrancada formalmente) — se decidió adelantar la pieza
+mínima necesaria (ventana + input + ritmo real) ahora mismo, en vez de
+seguir cazando el costo-por-instrucción de `func_0804ca80` (que de
+todos modos no bloquea ver el juego corriendo — ver la entrada
+anterior).
+
+**SDL2 integrado vía CMake `FetchContent`** (release 2.30.9, tarball
+oficial de GitHub) — este entorno no tenía SDL2 disponible por ningún
+gestor de paquetes (MSYS2/vcpkg) al momento de integrarlo, así que se
+compila desde la fuente como parte del build (`SDL_SHARED=OFF`,
+`SDL_STATIC=ON`, linkeado estático vía el target `SDL2::SDL2-static`
+— **no** `SDL2::SDL2`/`SDL2::SDL2main`: esa combinación hacía fallar
+el link sin ningún mensaje de error útil del linker de MinGW en este
+entorno, `SDL2::SDL2-static` directo funcionó al primer intento). Sigue
+siendo la única dependencia externa real del proyecto (CLAUDE.md
+principio 4).
+
+**Arquitectura nueva, mínima, reusando infraestructura YA existente de
+Fase 4/5 sin cambiar nada del runtime:**
+- `src/platform/sdl_platform.{h,c}` (nuevo): ventana+renderer+textura
+  SDL2 (240x160 real, escala x3 en pantalla), conversión BGR555→RGB888
+  (misma replicación de bits 5→8 que ya usa `dump_screen()` de
+  `test_boot.c`, así que lo que se ve en pantalla es el mismo color ya
+  verificado contra la traza golden), mapa de teclado real→botones
+  reales (flechas=d-pad, Z/X=A/B, Enter=Start, Backspace=Select, A/S=L/R
+  — convención de plataforma, no de hardware, documentada en el propio
+  archivo), y el freno de reloj de pared a 59.7275 Hz real (GBATEK:
+  16.78 MHz / 280896 ciclos por frame) — sin este freno el juego
+  correría tan rápido como el host pudiera, imposible de jugar.
+- **El punto de enganche real es `scheduler_set_frame_hook()`**
+  (ya existía desde la Fase 5, pensado originalmente para los volcados
+  de traza de `test_boot.c`) — se registra `platform_present_and_poll`
+  ahí directo, sin tocar `scheduler.c` para nada: se llama una vez por
+  cada VBlank NATURAL real, exactamente el punto correcto para
+  presentar un frame, leer teclado, y pausar hasta el próximo tick real.
+- `src/main_play.c` (nuevo): mismo patrón de inicialización que
+  `test_boot.c` (`bus_init`, `cycle_set_tick_hook(scheduler_tick)`,
+  `dispatch_set_presync_hook`, `bios_set_vblank_wait_hook`), sin
+  `setjmp`/`longjmp` (no hace falta: la salida real es
+  `platform_present_and_poll()` llamando `exit()` ante un `SDL_QUIT`).
+  Acepta la ruta de la ROM como argumento opcional (`argv[1]`).
+- `CMakeLists.txt`: nuevo target `sims_play`, dentro del mismo bloque
+  `if(EXISTS DISPATCH_TABLE_FILE)` que ya protege `test_boot` (necesita
+  `generated/*.c`, que no se commitea).
+
+**Verificado visualmente (no solo "compila"): corre, muestra la
+pantalla real de selección de idioma (English/Nederlands/Français/
+Deutsch/Italiano/Español con las banderas), y ANIMA en tiempo real**
+(dos capturas de pantalla con 5 segundos de diferencia muestran las
+banderas en posiciones distintas — confirma que el loop de verdad
+avanza frame a frame, no es una imagen estática). Proceso estable
+(~49 MB, sin crashear) corriendo varios segundos seguidos sin errores
+en stderr. **136/136 tests siguen pasando — 0 regresiones, `sims_play`
+es un target nuevo que no toca ningún archivo del runtime ya
+verificado.**
+
+**Lo que NO tiene todavía (deferido, documentado para no prometer de
+más):** audio (silencio — `audio.c` ya está implementado desde Fase 4
+pero no hay salida real de sonido via `SDL_AudioDeviceID` todavía),
+persistencia de guardado a disco (el buffer EEPROM vive solo en RAM,
+`save.c`, ver Fase 0/Decisión 2026-10-19), y la brecha de timing
+residual ya documentada (~5.5% general, con el caso puntual de
+`func_0804ca80` todavía sin resolver) — jugable no significa
+cycle-exact, y puede haber glitches sutiles de timing en el camino.

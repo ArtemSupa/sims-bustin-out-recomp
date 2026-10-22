@@ -41,8 +41,23 @@ else()
     target_compile_options(sims_recomp PRIVATE -Wall -Wextra)
 endif()
 
-# SDL2 se integra como dependencia (via CMake FetchContent) cuando empiece
-# la Fase 4 (runtime / capa de plataforma). Ver docs/DECISIONS.md.
+# SDL2 via CMake FetchContent -- unica dependencia externa real
+# (CLAUDE.md principio 4), usada por src/platform/ para el primer
+# build jugable (sims_play, mas abajo, adelanta parte de la Fase 6).
+# Se construye SDL2 desde su fuente oficial (release 2.30.x) en vez de
+# asumir una instalacion del sistema -- este entorno no tenia SDL2
+# disponible via ningun gestor de paquetes (MSYS2/vcpkg) al momento de
+# integrarla. SDL2_DISABLE_INSTALL evita que FetchContent intente
+# instalar SDL2 en el sistema (no hace falta, solo se linkea estatico
+# dentro de este build).
+include(FetchContent)
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+FetchContent_Declare(SDL2
+    URL https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz
+)
+FetchContent_MakeAvailable(SDL2)
 
 enable_testing()
 
@@ -501,6 +516,41 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
     # (un cuelgue real -- ej. un loop que nunca llega a VBlank -- debe
     # reportarse como fallo, nunca trabar la suite entera esperando).
     set_tests_properties(boot PROPERTIES TIMEOUT 120)
+
+    # Primer build jugable (ver src/main_play.c, src/platform/sdl_platform.c):
+    # mismo runtime completo que test_boot, pero con una ventana SDL2 real
+    # en vez de un arnes de test con setjmp/longjmp.
+    add_executable(sims_play
+        src/main_play.c
+        src/platform/sdl_platform.c
+        src/runtime/bus.c
+        src/runtime/dma.c
+        src/runtime/save.c
+        src/runtime/irq.c
+        src/runtime/irq_service.c
+        src/runtime/timer.c
+        src/runtime/audio.c
+        src/runtime/ppu.c
+        src/runtime/bg_render.c
+        src/runtime/obj_render.c
+        src/runtime/compositor.c
+        src/runtime/input.c
+        src/runtime/scheduler.c
+        src/runtime/dispatch_hook.c
+        src/runtime/cycle_hook.c
+        src/runtime/bios.c
+        "${DISPATCH_TABLE_FILE}"
+        ${ALL_GENERATED_FUNCS}
+    )
+    target_include_directories(sims_play PRIVATE src/runtime src/platform)
+    target_compile_definitions(sims_play PRIVATE
+        ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+    target_link_libraries(sims_play PRIVATE SDL2::SDL2-static)
+    if(MSVC)
+        target_compile_options(sims_play PRIVATE /W4)
+    else()
+        target_compile_options(sims_play PRIVATE -Wall -Wextra)
+    endif()
 else()
     message(STATUS "generated/dispatch_table.c no existe -- correr "
         "'python tools/lifter/gen_dispatch_table.py' (despues de "
