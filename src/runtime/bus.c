@@ -97,6 +97,7 @@ int bus_init(const char *rom_path) {
     memset(g_palette, 0, sizeof(g_palette));
     memset(g_vram, 0, sizeof(g_vram));
     memset(g_oam, 0, sizeof(g_oam));
+    save_init();
 
     free(g_rom);
     g_rom = NULL;

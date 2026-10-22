@@ -47,6 +47,22 @@
 #define EEPROM_PORT_BASE UINT32_C(0x0D000000)
 #define EEPROM_PORT_END  UINT32_C(0x0E000000)
 
+/* Pone el almacenamiento de EEPROM en el estado físico real de un chip
+ * nunca escrito (o recién borrado): TODOS los bits en 1 (0xFF por
+ * byte), no en 0 -- las EEPROM/Flash reales son memorias "NOR-like"
+ * donde "borrado" = todos unos y escribir solo puede llevar bits de 1
+ * a 0 (GBATEK "GBA Cart Backup EEPROM" da por sentado este estado al
+ * documentar el protocolo; es estándar de hardware EEPROM, no
+ * específico de GBA). Debe llamarse desde `bus_init()` -- un chip
+ * "limpio" en 0x00 (el default de BSS en C) es observablemente
+ * distinto de hardware real (la rutina de verificación de guardado
+ * del juego, `FUN_08037f54`/`FUN_08037f94`, ver docs/HARDWARE.md, lee
+ * el chip y decide según su contenido), aunque en el caso puntual que
+ * motivó este fix el resultado final no cambiaba (ver docs/DECISIONS.md
+ * 2026-10-22, investigación del dead-end "voz 8" de Fase 5 -- esa
+ * investigación resultó estar contaminada por otra causa). */
+void save_init(void);
+
 /* True si `addr` cae en el puerto real de EEPROM (dentro de la
  * ventana de wait-state 2 de ROM -- se intercepta ANTES de caer en el
  * espejo de ROM, ver bus.c). */

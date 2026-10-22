@@ -2932,3 +2932,105 @@ revertida; `generated/` se re-lifteó limpio con
 `tools/lifter/lift_all.py` + `tools/lifter/gen_dispatch_table.py`
 para confirmarlo). Nuevas herramientas reutilizables:
 `tools/trace/mode_byte_probe.lua`, `tools/trace/k_byte_probe.lua`.
+
+### 2026-10-22 — GIRO MAYOR: "voz 8" nunca fue un dead-end; la comparación contra BizHawk estaba contaminada por un `.SaveRAM` de sesiones anteriores propias
+
+Siguiendo la pista de la entrada anterior (el byte `0x03005d9b` que decide
+entre el camino "voz 8" y el seguro), se rastreó con un backtrace real de
+`gdb` (ver [[feedback_ghidra_project_destructive_ops]] para la técnica:
+`abort()` condicional en `write_byte()` + `bt`, más rápido y preciso que
+cualquier breakpoint condicional de línea) hasta la función que ESCRIBE
+ese byte: `func_08027ab4`, un **memcpy genérico real** `(dst=r0, src=r1,
+count=r2)`, llamado desde `func_08037f54(cpu)` con `dst=0x03005d90`,
+`src=0x0806a17c` (ROM), `count=16`.
+
+**`0x03005d90` ya estaba documentado desde la Fase 3** (`docs/HARDWARE.md`,
+sección "Chip de guardado") como el buffer real del sector de guardado en
+IWRAM — NO es parte del motor de sonido Sappy/M4A como se especuló en la
+entrada anterior (pista falsa, corregida acá). Los 16 bytes copiados desde
+ROM son la plantilla real de formato: `"ASIE0000"` (el game code real de
+este juego) + `0x80,0xFF,0,0,0,0` — el byte en offset `+0xB` (nuestro
+`0x03005d9b`) es parte de esa plantilla fija, y vale **0** en el ROM mismo.
+`func_08037f94`/`FUN_08037fec` (la validación/carga real desde el chip
+EEPROM, documentadas en Fase 3 como "sin investigar a fondo") SÍ se
+ejecutan después y SÍ leen el chip real.
+
+**Primer hallazgo real, confirmado y mantenido:** nuestro `g_eeprom_data`
+(`src/runtime/save.c`) es un array estático de C, inicializado implícitamente
+a **0x00** por el estándar (BSS) — pero el estado físico real de un chip
+EEPROM/Flash nunca escrito (o recién borrado) es **0xFF** (todos los bits en
+1; estas memorias solo pueden llevar bits de 1 a 0 al escribir, GBATEK da
+esto por sentado al documentar el protocolo). Se agregó `save_init()`
+(`src/runtime/save.h`/`.c`), llamada desde `bus_init()`, que llena el
+buffer con `0xFF`. Confirmado con instrumentación real que esto SÍ cambia
+el comportamiento observable (el buffer de guardado pasa por un valor
+intermedio `255` antes de resetearse a `0` — el juego, correctamente,
+interpreta "chip vacío" como "sin guardado válido" y usa la plantilla por
+defecto) — **pero el byte final sigue en 0 de todos modos**, así que esto
+NO fue la causa del "voz 8". Se mantiene como mejora real de fidelidad de
+hardware, respaldada por GBATEK, **135/136 tests, 0 regresiones**
+(`test_save.c` no depende del valor inicial, siempre escribe antes de leer).
+
+**El giro real:** con el byte seguir en 0 en nuestra simulación pese al fix,
+se re-corrió `tools/trace/k_byte_probe.lua` contra BizHawk real para
+confirmar si hardware real también da 0 ahora. Antes de correrlo, una
+revisión de `C:/Users/.../BizHawk/GBA/SaveRAM/` encontró
+**`Sims, The - Bustin' Out....SaveRAM`, un archivo de 128 KB con fecha del
+mismo día — persistido automáticamente por BizHawk de nuestras PROPIAS
+corridas anteriores de `gate_probe.lua`/`mode_byte_probe.lua`/
+`k_byte_probe.lua` en esta misma sesión.** Es decir: **todas las
+comparaciones "hardware real" de esta investigación (incluida la del
+~30%/~9x de calibración y la del "0 hits en 600/900 frames") se hicieron
+contra un cartucho con un guardado real acumulado, no contra un cartucho
+nuevo** — exactamente el estado que nuestra simulación (sin ningún `.sav`)
+sí representa.
+
+Se movió ese `.SaveRAM`/`.SaveRAM.bak` a una carpeta de respaldo
+(`GBA/SaveRAM/_backup_contaminated/`, no se borró) y se re-corrió
+`k_byte_probe.lua` desde cero. **Resultado, con cartucho genuinamente
+limpio:**
+- `FUN_08027d54` corre una vez, frame 26, **`K=0`** — coincide EXACTAMENTE
+  con nuestra simulación (antes decía `K=1`, el artefacto del guardado
+  contaminado).
+- `func_0802401c` ("voz 8") se ejecuta **427 veces en 900 frames reales**,
+  cada ~2 frames desde el frame 49 — **NO es un dead-end, es código que el
+  juego real ejecuta constantemente y sin crashear.**
+- Cero escrituras a `0x03005d9b` en los 900 frames (coincide con que, sin
+  guardado, el byte simplemente queda en 0 todo el tiempo real también).
+
+**Conclusión — anula/corrige la interpretación de las 2 entradas
+anteriores de esta sesión y de la pieza de calibración previa:** el
+"camino" que toma nuestra simulación hacia `func_0802401c`/"voz 8" es el
+camino CORRECTO y esperado para un arranque sin guardado — el juego real
+lo toma igual. El bug real sigue siendo exactamente el que se documentó
+ANTES de toda esta cadena de investigación (sesión "decodifica por
+completo el mecanismo del dead-end 'voz 8'"): dentro del mixer
+(`FUN_03000c48`), el campo real de posición de reproducción PCM del canal
+(`channel_struct[+0x14]`) vale `0xc4` en el momento en que se dispara la
+voz 8, y ese valor se usa como offset en la tabla de 13 sub-handlers de
+IRQ (`0x03004290+0xc4=0x03004354`), cayendo fuera de ella. Como el juego
+real SÍ reproduce esta voz 427 veces en 900 frames sin crashear, su
+cálculo real de esa posición NO puede estar dando ese mismo valor fuera de
+rango — **el bug real está en CÓMO nuestra simulación llega a `0xc4` en
+ese campo, no en si debería llegar a esta ruta en absoluto.**
+
+**Lección de metodología, aplicable a toda prueba futura con BizHawk:**
+antes de cualquier comparación "arranque limpio" contra hardware real,
+confirmar que `BizHawk/GBA/SaveRAM/` no tenga un `.SaveRAM` para esta ROM
+(o borrarlo/moverlo primero) — el emulador lo persiste automáticamente
+entre ejecuciones igual que una EEPROM real, así que una sesión de
+pruebas contamina a la siguiente silenciosamente, sin ningún mensaje de
+aviso.
+
+**Próximo paso real:** retomar el rastreo de `channel_struct[+0x14]`
+dentro de `FUN_03000c48` (el mixer) con la hipótesis correcta ahora
+confirmada — comparar, con un probe de BizHawk sobre un cartucho limpio,
+el valor REAL de ese campo en el momento exacto en que se dispara la voz
+8 en hardware real, contra el `0xc4` que calcula nuestra simulación en el
+mismo punto.
+
+**135/136 tests, 0 regresiones.** Cambios de código reales mantenidos:
+`src/runtime/save.c`/`save.h` (`save_init()`, EEPROM a `0xFF`),
+`src/runtime/bus.c` (llamada desde `bus_init()`). Toda la instrumentación
+de diagnóstico de esta sesión (fprintf en `generated/*.c` y en
+`write_byte()`) fue revertida; `generated/` re-lifteado limpio.

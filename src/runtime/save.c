@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "save.h"
 #include "bus.h"
 
@@ -13,6 +15,11 @@ static uint8_t g_eeprom_data[EEPROM_STORAGE_SIZE];
 
 static uint32_t g_pending_read_address;
 static int g_pending_read_valid = 0;
+
+void save_init(void) {
+    memset(g_eeprom_data, 0xFF, sizeof(g_eeprom_data));
+    g_pending_read_valid = 0;
+}
 
 int save_is_eeprom_port(uint32_t addr) {
     return addr >= EEPROM_PORT_BASE && addr < EEPROM_PORT_END;

@@ -299,19 +299,55 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     (instrumentado directo, cero hits). **135/136 tests, 0
     regresiones** (instrumentación de diagnóstico revertida,
     `generated/` re-lifteado limpio).
+  - **GIRO MAYOR (2026-10-22, ver `docs/DECISIONS.md` misma fecha):
+    "voz 8" NUNCA fue un dead-end — toda la comparación contra
+    BizHawk de esta investigación estaba contaminada por un
+    `.SaveRAM` real de nuestras propias corridas anteriores.**
+    `0x03005d90` resultó ser el buffer de guardado EEPROM ya
+    documentado desde Fase 3 (pista falsa de "Sappy/M4A" descartada),
+    y el byte `0x03005d9b` viene de una plantilla FIJA del ROM
+    (`"ASIE0000"+0x80,0xFF,0,0,0,0`, vale 0 en offset `+0xB`).
+    Corregido un bug real independiente mientras se investigaba:
+    `g_eeprom_data` (`src/runtime/save.c`) se inicializaba a `0x00`
+    (default de BSS) en vez de `0xFF` (estado físico real de un chip
+    EEPROM nunca escrito, GBATEK) — nuevo `save_init()`, llamado desde
+    `bus_init()`. Esto NO resolvió el bug, pero es una corrección real
+    de fidelidad que se mantiene. Revisando por qué persistía la
+    discrepancia, se encontró `BizHawk/GBA/SaveRAM/Sims, The -
+    Bustin' Out....SaveRAM`: un archivo de 128 KB con fecha del mismo
+    día, persistido automáticamente por BizHawk de las corridas
+    anteriores de `gate_probe.lua`/`mode_byte_probe.lua`/
+    `k_byte_probe.lua` en ESTA MISMA sesión. Movido a
+    `GBA/SaveRAM/_backup_contaminated/` (no borrado) y re-corrido
+    `k_byte_probe.lua` con cartucho genuinamente limpio: **`K=0` en
+    hardware real (coincide con nuestra simulación), y
+    `func_0802401c` ("voz 8") se ejecuta 427 veces en 900 frames
+    reales sin crashear** — es código normal del juego, no un
+    dead-end. **El bug real vuelve a ser el que se documentó ANTES de
+    esta cadena de investigación:** dentro del mixer
+    (`FUN_03000c48`), `channel_struct[+0x14]` (posición de
+    reproducción PCM) vale `0xc4` en nuestra simulación en el momento
+    de disparar la voz 8, usado como offset en la tabla de 13
+    sub-handlers de IRQ, cayendo fuera de ella — pero como el juego
+    real reproduce esta voz constantemente sin crashear, su cálculo
+    real de esa posición NO puede dar ese mismo valor fuera de rango.
+    **Lección de metodología para toda prueba futura con BizHawk:**
+    confirmar que `BizHawk/GBA/SaveRAM/` no tenga un `.SaveRAM` para
+    esta ROM antes de cualquier comparación de "arranque limpio" —
+    el emulador lo persiste automáticamente entre ejecuciones, sin
+    aviso. **135/136 tests, 0 regresiones.**
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Encontrar qué debería escribir `1` en `IWRAM[0x03005d9b]` antes
-   del primer frame, y por qué nuestra simulación no lo reproduce**
-   (ver `docs/DECISIONS.md` 2026-10-21, "continuación 2", sección
-   "Conclusión"). Dos candidatos concretos a investigar, en orden de
-   probabilidad: (a) una función real de inicialización del motor
-   Sappy/M4A (equivalente a `m4aSoundInit`) entre los ~29 pasos de
-   init de `main()`, que no se esté llamando o no esté escribiendo
-   este campo; (b) un valor de sección `.data` inicial (ROM→IWRAM, no
-   cero) que nuestra copia de arranque no esté reproduciendo fiel para
-   esta dirección puntual.
+1. **Rastrear por qué `channel_struct[+0x14]` (posición de
+   reproducción PCM del canal, dentro de `FUN_03000c48`/el mixer) da
+   `0xc4` en nuestra simulación en el momento de disparar la voz 8**
+   — ahora confirmado que esto SÍ debe dar un valor dentro de la tabla
+   de 13 sub-handlers de IRQ en hardware real (el juego real reproduce
+   esta voz 427 veces en 900 frames sin crashear). Comparar con un
+   probe de BizHawk (cartucho SIN `.SaveRAM` previo — ver lección de
+   metodología arriba) el valor real de ese campo en el momento exacto
+   del disparo.
 2. Una vez resuelto: bootear hasta el primer frame visible y
    compararlo contra la traza golden (`tests/golden/boot_120.csv`, ya
    commiteada desde la Fase 2).

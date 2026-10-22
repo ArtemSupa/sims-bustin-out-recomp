@@ -75,6 +75,16 @@ para decidir si memset-earlos (flag==0) o procesarlos vía
 `FUN_0801bb68` (flag!=0, sin investigar). Ver `docs/PROGRESS.md` para
 el detalle de los tests.
 
+**Estado inicial real del chip (2026-10-22):** un chip EEPROM/Flash real
+nunca escrito (o recién borrado) se lee como **todos los bits en 1**
+(`0xFF` por byte) — estas memorias solo pueden llevar bits de 1 a 0 al
+escribir; GBATEK da este estado por sentado al documentar el protocolo.
+`src/runtime/save.c` inicializaba su buffer implícitamente a `0x00` (el
+default de BSS en C) en vez de `0xFF` — corregido con `save_init()`
+(llamada desde `bus_init()`). No era la causa del dead-end "voz 8" que se
+investigó en Fase 5 (ver `docs/DECISIONS.md` 2026-10-22), pero es una
+corrección real de fidelidad de hardware, respaldada por GBATEK.
+
 ## Motor de sonido
 
 **La marca del motor quedó CONFIRMADA más abajo (Sappy/M4A) — esta sección
