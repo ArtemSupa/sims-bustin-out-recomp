@@ -3978,3 +3978,28 @@ en background + simular la tecla real con `SendKeys` de PowerShell
 sobre la ventana — el mismo patrón ya establecido, ahora aplicado por
 segunda vez de punta a punta en menos de un minuto. **136/136 tests, 0
 regresiones.**
+
+**Sexta y séptima direcciones, mismo día — no reproducibles con input
+simulado, resueltas directo del reporte real del usuario.** El usuario
+reportó que confirmar el idioma (tecla Z) seguía cerrando la ventana,
+pero **no se pudo reproducir con `SendKeys`/`keybd_event` simulado**
+(probado con cada idioma del menú, tap corto y mantenida 1.2s real) —
+indica que el camino real depende de temporización fina (cuántos
+frames reales pasan antes de soltar la tecla, o un contador de
+animación que no se sincroniza igual con input simulado vs. humano).
+**Se le pidió correr `sims_play.exe` desde una terminal real** (en vez
+de doble clic, que no deja ver stderr) — el mensaje de
+`dispatch_call()` ya alcanza por sí solo, sin backtrace de `gdb`, para
+localizar y resolver la dirección. Dio `0x08024074` (THUMB, 46 bytes):
+una función de transición que llama a `func_08039434` (fade de
+pantalla, patrón `SetFade` ya documentado en `docs/HARDWARE.md`),
+`func_08001188`, y **otra dirección estática sin resolver en la MISMA
+función, `0x080453f0`** (THUMB, 28 bytes) — se resolvió de una, sin
+esperar un segundo reporte, porque al ser una llamada incondicional
+(no detrás de un `if`) se iba a disparar sí o sí en la próxima corrida.
+`symbols/functions.csv` 432→434. **136/136 tests, 0 regresiones.**
+**Lección de metodología:** cuando el input simulado no reproduce un
+`abort()` real, pedirle al usuario que corra el binario desde una
+terminal es más rápido que seguir intentando afinar la simulación —
+el mensaje de `dispatch_call()` ya trae la dirección exacta, no hace
+falta el backtrace completo para resolverla.
