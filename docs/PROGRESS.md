@@ -614,17 +614,21 @@ cerrarse del todo, así que puede haber glitches sutiles.
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **BLOQUEADOR ACTUAL: encontrar por qué nuestro asignador de canales
-   de audio escribe en un slot de EWRAM (`0x020008b4`) que el hardware
-   real deja sin tocar** — ver `docs/DECISIONS.md` 2026-10-22
-   ("`0x0300097e` RECONECTADO con el dead-end 'voz 8' original"). Ya
-   confirmado con evidencia real (BizHawk + `gdb`): el hardware real
-   toma la misma decisión de alto nivel (K=0 → "voz 8") pero aloca/usa
-   un slot distinto. Próximo paso concreto: rastrear hacia atrás desde
-   `FUN_03000094` (el asignador) qué decide CUÁL slot de EWRAM usar, y
-   comparar ese cálculo contra hardware real — probablemente conectado
-   con el alocador de free-list ya investigado antes
-   (`func_08027b88`/`func_08027830`).
+1. **BLOQUEADOR ACTUAL: encontrar por qué el buscador de "slot libre"
+   de `func_03000094` (línea de la escritura hardcodeada de voz=8:
+   `generated/func_03000094.c:643-655`, confirmada con un watchpoint de
+   hardware de `gdb` — mucho más rápido que un breakpoint condicional)
+   elige una dirección de canal EWRAM distinta a la que elige el
+   hardware real** — ver `docs/DECISIONS.md` 2026-10-22 (dos entradas:
+   "RECONECTADO con el dead-end 'voz 8' original" + la de seguimiento
+   con la línea exacta). Ya confirmado: AMBOS lados escriben el mismo
+   `8` hardcodeado (no es "si escribe", es "a qué slot") — el hardware
+   real toma la misma decisión de alto nivel (K=0 → "voz 8") pero
+   aloca/usa un slot distinto. Próximo paso concreto: comparar el
+   ESTADO COMPLETO del pool de hasta 32 slots (cuáles aparecen
+   ocupados) entre nuestro modelo y hardware real, justo ANTES de que
+   el loop de búsqueda corra — probablemente conectado con el alocador
+   de free-list ya investigado antes (`func_08027b88`/`func_08027830`).
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`

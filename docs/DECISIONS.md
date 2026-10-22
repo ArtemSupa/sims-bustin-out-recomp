@@ -4174,3 +4174,49 @@ Herramientas nuevas, reutilizables: `tools/trace/exec_trajectory_probe.lua`,
 `tools/trace/channel_state_probe.lua`; `tools/trace/k_byte_probe.lua`
 extendido con soporte de secuencias de input reales (antes solo corría
 sin input).
+
+## 2026-10-22 (continuación) — Mecanismo exacto localizado hasta la línea de código: `generated/func_03000094.c:643` hardcodea voz=8 — la causa real sigue siendo DÓNDE escribe (el buscador de slot libre), no SI escribe
+
+Último paso de esta investigación antes de pausarla (a pedido del
+usuario). Con un **watchpoint de hardware de `gdb`** sobre la dirección
+de memoria HOST real del array `g_ewram` (`watch g_ewram[0x8d4]` — mucho
+más rápido que un breakpoint condicional evaluado en cada
+`write_byte()`, que había resultado impracticablemente lento) se
+encontró la escritura real, sin ambigüedad:
+
+```
+func_03000094 (generated/func_03000094.c:655): mem_write8(lr+0x20, r3)
+```
+
+con `r3` hardcodeado a `8` en la línea `643` (`cpu->r3 =
+UINT32_C(0x8)`), **condicionado a un flag `ZR`** que viene arrastrado
+de una comparación varias instrucciones antes (`r2 = r0 & r1`, un test
+de bit clásico de un bitmask de "slots libres" contra un bit
+específico) — confirma al 100%, a nivel de línea real de código, el
+mecanismo que la entrada original de "voz 8" (mucho antes de esta
+sesión) ya había documentado de forma más general ("`FUN_03000094` con
+su rama hardcodeada de voz=8").
+
+**La pregunta real ya NO es "¿se escribe un 8 hardcodeado?" (sí, en
+ambos lados, confirmado) — es "¿A QUÉ DIRECCIÓN de canal (`lr+0x20`)
+se escribe?".** `lr` (el puntero base del canal elegido) sale de un
+loop de búsqueda de slot libre (visto más arriba en el mismo archivo,
+`L_03000100`, recorre hasta 32 entradas). La hipótesis mejor
+respaldada: **el estado del "pool" de canales (qué slots ya están
+marcados ocupados) ya divergió de hardware real ANTES de esta
+asignación puntual** — candidato más fuerte: el mismo asignador de
+memoria/free-list investigado mucho antes en esta sesión
+(`func_08027b88`/`func_08027830`), que originó la pista de
+wait-states de EWRAM.
+
+**No resuelto — pausado a pedido explícito del usuario, en un punto
+sólido para retomar.** Próximo paso real, concreto: comparar el
+ESTADO COMPLETO del pool de canales (qué entradas de la tabla de
+hasta 32 "slots" aparecen ocupadas) entre nuestro modelo y hardware
+real, en el momento exacto ANTES de que `func_03000094` busque un
+slot libre — un watchpoint de hardware de `gdb` sobre la tabla
+completa (en vez de una sola dirección) más un probe de BizHawk
+equivalente es el camino más directo, siguiendo el mismo patrón ya
+usado hoy. **136/136 tests, 0 regresiones** — ningún archivo fuente
+quedó modificado por esta investigación (pura instrumentación de
+`gdb`, nunca commiteada).
