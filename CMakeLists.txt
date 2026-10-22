@@ -473,6 +473,9 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/runtime/timer.c
         src/runtime/audio.c
         src/runtime/ppu.c
+        src/runtime/bg_render.c
+        src/runtime/obj_render.c
+        src/runtime/compositor.c
         src/runtime/scheduler.c
         src/runtime/dispatch_hook.c
         src/runtime/cycle_hook.c

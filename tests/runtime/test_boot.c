@@ -28,6 +28,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "cpu.h"
 #include "bus.h"
@@ -36,6 +37,7 @@
 #include "dispatch_hook.h"
 #include "cycle_hook.h"
 #include "ppu.h"
+#include "compositor.h"
 
 #ifndef ROM_PATH
 #define ROM_PATH "rom/baserom.gba"
@@ -43,11 +45,62 @@
 
 extern void func_08000000(CpuState *cpu);
 
-#define FRAME_LIMIT 5
+#define FRAME_LIMIT 120
 
 static jmp_buf g_escape;
 static int g_frames_done = 0;
 static uint64_t g_cycles_prev_frame = 0;
+
+/* Si está seteada, BOOT_TRACE_OUT_DIR hace que cada frame vuelque los
+ * mismos datos crudos que tools/trace/record_trace.lua vuelca desde
+ * BizHawk (EWRAM/IWRAM/VRAM/PALRAM/OAM + framebuffer convertido a RGB8)
+ * -- usado por tests/compare_boot_trace.py para comparar nuestra
+ * simulación contra una traza golden de la Fase 2. Sin la variable
+ * seteada, este test corre exactamente igual que antes (ningún cambio
+ * de comportamiento para el chequeo rápido de `ctest -R boot`). */
+static const char *g_trace_out_dir = NULL;
+
+static void dump_region(int frame, const char *name, uint32_t addr, uint32_t size) {
+    char path[600];
+    snprintf(path, sizeof(path), "%s/frame%d_%s.bin", g_trace_out_dir, frame, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    for (uint32_t i = 0; i < size; i++) {
+        uint8_t b = mem_read8(addr + i);
+        fputc(b, f);
+    }
+    fclose(f);
+}
+
+/* Convierte el framebuffer nativo de GBA (BGR555: bits0-4=R, 5-9=G,
+ * 10-14=B, GBATEK "LCD Color Palettes") a RGB8 con la expansión
+ * estándar de 5 a 8 bits ((v<<3)|(v>>2)) y vuelca los píxeles crudos
+ * (240*160*3 bytes, fila por fila) -- mismo layout que decode_png_rgb8
+ * en tools/trace/png_decode.py produce al decodificar un screenshot
+ * real de BizHawk, así que el hash es comparable directo. */
+static void dump_screen(int frame) {
+    static uint16_t fb[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
+    compositor_render_frame(fb);
+    char path[600];
+    snprintf(path, sizeof(path), "%s/frame%d_screen.bin", g_trace_out_dir, frame);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    for (int y = 0; y < GBA_SCREEN_HEIGHT; y++) {
+        for (int x = 0; x < GBA_SCREEN_WIDTH; x++) {
+            uint16_t v = fb[y][x];
+            uint8_t r5 = (uint8_t)(v & 0x1Fu);
+            uint8_t g5 = (uint8_t)((v >> 5) & 0x1Fu);
+            uint8_t b5 = (uint8_t)((v >> 10) & 0x1Fu);
+            uint8_t r8 = (uint8_t)((r5 << 3) | (r5 >> 2));
+            uint8_t g8 = (uint8_t)((g5 << 3) | (g5 >> 2));
+            uint8_t b8 = (uint8_t)((b5 << 3) | (b5 >> 2));
+            fputc(r8, f);
+            fputc(g8, f);
+            fputc(b8, f);
+        }
+    }
+    fclose(f);
+}
 
 static void bounded_vblank_wait(CpuState *cpu) {
     scheduler_wait_vblank(cpu);
@@ -62,12 +115,22 @@ static void bounded_vblank_wait(CpuState *cpu) {
     printf("  frame %d: VCOUNT=%u, ciclos de CPU este frame=%llu (hw/frame=%u)\n",
         g_frames_done, ppu_current_line(),
         (unsigned long long)cycles_this_frame, (unsigned)PPU_CYCLES_PER_FRAME);
+    if (g_trace_out_dir) {
+        int frame_idx = g_frames_done - 1; /* 0-indexado, igual que record_trace.lua */
+        dump_region(frame_idx, "ewram", UINT32_C(0x02000000), UINT32_C(0x00040000));
+        dump_region(frame_idx, "iwram", UINT32_C(0x03000000), UINT32_C(0x00008000));
+        dump_region(frame_idx, "vram", UINT32_C(0x06000000), UINT32_C(0x00018000));
+        dump_region(frame_idx, "palram", UINT32_C(0x05000000), UINT32_C(0x00000400));
+        dump_region(frame_idx, "oam", UINT32_C(0x07000000), UINT32_C(0x00000400));
+        dump_screen(frame_idx);
+    }
     if (g_frames_done >= FRAME_LIMIT) {
         longjmp(g_escape, 1);
     }
 }
 
 int main(void) {
+    g_trace_out_dir = getenv("BOOT_TRACE_OUT_DIR");
     int ok = (bus_init(ROM_PATH) == 0);
     if (!ok) {
         printf("FAIL: bus_init no pudo cargar %s\n", ROM_PATH);

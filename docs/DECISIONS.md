@@ -3113,3 +3113,46 @@ documentada y reutilizable si hiciera falta inspeccionar registros de
 CPU reales con BizHawk de nuevo). **Lección reafirmada:** limpiar
 `BizHawk/GBA/SaveRAM/` antes de cada comparación de esta sesión —
 se hizo en cada paso.
+
+### 2026-10-22 (continuación) — Primera comparación real contra la traza golden: diverge en el frame 0, EWRAM
+
+A pedido explícito del usuario, se extendió `FRAME_LIMIT` de
+`tests/runtime/test_boot.c` de 5 a 120 (coincide con
+`tests/golden/boot_120.csv`) y se implementó la capacidad de volcar,
+frame por frame, los mismos datos crudos que
+`tools/trace/record_trace.lua` vuelca desde BizHawk: EWRAM/IWRAM/VRAM/
+PALRAM/OAM crudos (vía `mem_read8` en loop) + el framebuffer real
+(`compositor_render_frame()`, agregado como dependencia nueva de
+`test_boot` en `CMakeLists.txt` junto con `bg_render.c`/`obj_render.c`
+— no estaban linkeados antes porque nadie llamaba a nada de
+renderizado en este test) convertido de BGR555 nativo de GBA a RGB8
+con la expansión estándar de 5 a 8 bits (`(v<<3)|(v>>2)`, misma
+fórmula que usan la mayoría de emuladores) para que el hash sea
+comparable directo contra `decode_png_rgb8()` de
+`tools/trace/png_decode.py`. Activado solo si la variable de entorno
+`BOOT_TRACE_OUT_DIR` está seteada — sin ella, `ctest -R boot` corre
+exactamente igual que antes (mismo comportamiento, ahora con 120
+frames en vez de 5).
+
+Nuevo `tests/compare_boot_trace.py` (hermano de `tests/compare_trace.py`,
+que compara BizHawk contra sí mismo — este compara NUESTRO binario):
+corre `test_boot.exe` con esa variable seteada a un directorio de
+scratch temporal, hashea los `.bin` volcados con el mismo
+`CSV_HEADER` que usa `tools/trace/run_trace.py`, y diffea fila por
+fila contra la traza golden, igual criterio de "primera divergencia"
+de la Fase 2.
+
+**Resultado de la primera corrida real:** `test_boot` llega limpio a
+120 frames (igual que antes), pero el contenido de memoria SÍ diverge
+—ya en el **frame 0, región EWRAM**— contra la traza golden. Es la
+primera vez que se hace esta comparación, así que una divergencia
+temprana es el resultado esperable (ningún subsistema se verificó
+nunca a este nivel de detalle de contenido de memoria completo, solo
+mecanismos puntuales). **No se investigó la causa todavía** — es una
+tarea nueva y no pedida explícitamente en esta entrada; queda
+anotada como el próximo paso real de Fase 5.
+
+135/136 +1 (`test_boot` sigue pasando, ahora con 120 frames) — la
+comparación en sí (`compare_boot_trace.py`) no es parte de `ctest`
+(requiere la ROM local y compara contra un `.meta.json` sin secuencia
+de input, no es un test unitario de regresión rápida).

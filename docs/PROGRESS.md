@@ -360,14 +360,28 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     `mem_write16(0x04000130, 0xFFFF)` tras los `memset`. **136/136
     tests — primera vez que `boot` pasa en toda la Fase 5.**
 
+  - **Primera comparación real contra la traza golden (2026-10-22, ver
+    `docs/DECISIONS.md` misma fecha): `FRAME_LIMIT` extendido a 120 y
+    nuevo `tests/compare_boot_trace.py`.** `test_boot.c` ahora puede
+    volcar, frame por frame (si `BOOT_TRACE_OUT_DIR` está seteada),
+    los mismos datos crudos que `tools/trace/record_trace.lua` vuelca
+    desde BizHawk (EWRAM/IWRAM/VRAM/PALRAM/OAM + framebuffer real vía
+    `compositor_render_frame()`, convertido a RGB8). **Resultado:
+    `test_boot` llega limpio a 120 frames, pero el contenido de
+    memoria diverge ya en el frame 0, región EWRAM** — esperable, es
+    la primera vez que se compara a este nivel de detalle. La causa
+    de esta divergencia específica NO se investigó todavía.
+
 ### Próximos pasos (CLAUDE.md)
 
-1. Extender `FRAME_LIMIT` de `tests/runtime/test_boot.c` (hoy en 5,
-   deliberadamente chico para el harness exploratorio) y correr la
-   comparación real contra la traza golden de Fase 2
-   (`tests/golden/boot_120.csv`, `tests/compare_trace.py`) — probado
-   manualmente que `test_boot` llega limpio a 150 frames, pero la
-   comparación formal contra la traza todavía no se hizo.
+1. **Investigar la divergencia real de EWRAM en el frame 0**
+   (`tests/compare_boot_trace.py tests/golden/boot_120.csv`) — el
+   primer punto concreto de "corrigiendo la primera divergencia cada
+   vez" de esta fase. Sin una traza de referencia byte-a-byte
+   commiteada (solo el hash, por CLAUDE.md principio 5), hace falta
+   grabar una traza fresca con BizHawk (`tools/trace/run_trace.py
+   --keep-scratch`) para diffear byte a byte contra el volcado real
+   de `test_boot` y encontrar el primer offset que difiere.
 2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 
