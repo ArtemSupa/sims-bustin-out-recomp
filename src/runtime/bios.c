@@ -10,15 +10,18 @@
  * triviales ("svc N; bx lr") en 0x0804c8c0-0x0804c8f0.
  *
  * Implementadas: Div, CpuSet, CpuFastSet (deterministas, sin depender
- * de ningun loop de ejecucion) y VBlankIntrWait (0x05, primera pieza de
+ * de ningun loop de ejecucion), VBlankIntrWait (0x05, primera pieza de
  * la Fase 5 -- via un hook registrable, ver bios.h/scheduler.c, para no
- * forzar esa dependencia sobre los tests que no la necesitan). DEFERIDAS
- * a proposito, documentadas en docs/DECISIONS.md: Halt/Stop/IntrWait
- * generico (0x02-0x04, sin ningun llamador real confirmado en esta ROM,
- * a diferencia de VBlankIntrWait), ObjAffineSet (necesita la tabla de
- * seno real de la BIOS, que no se shippea), LZ77UnCompVram/RLUnCompVram
- * (algoritmos de descompresion reales, sin ningun llamador confirmado
- * todavia mas alla del wrapper trivial).
+ * forzar esa dependencia sobre los tests que no la necesitan), y
+ * RLUnCompVram (0x15, agregada al jugar de verdad con `sims_play` --
+ * la transición tras confirmar el idioma en el menú la llama de
+ * verdad, ver `swi_rluncomp_vram()` mas abajo). DEFERIDAS a proposito,
+ * documentadas en docs/DECISIONS.md: Halt/Stop/IntrWait generico
+ * (0x02-0x04, sin ningun llamador real confirmado en esta ROM, a
+ * diferencia de VBlankIntrWait), ObjAffineSet (necesita la tabla de
+ * seno real de la BIOS, que no se shippea), LZ77UnCompVram (mismo
+ * algoritmo de descompresion que RLUnCompVram pero LZ77, sin ningun
+ * llamador confirmado todavia mas alla del wrapper trivial).
  *
  * Numeros sin HLE: abortan con un mensaje claro en vez de seguir como
  * si nada (mismo criterio que dispatch_call() para direcciones no
@@ -124,6 +127,69 @@ static void swi_cpuset_common(CpuState *cpu, int is_fast) {
     }
 }
 
+/* swi 0x15 (RLUnCompVram), GBATEK "RLUnCompVram": r0=puntero a un
+ * header de 32 bits seguido de los datos comprimidos, r1=destino.
+ * Header: bits4-7=tipo (3=run-length, no se valida: ningun llamador
+ * real de esta ROM usa otro), bits8-31=tamaño real (bytes) de los
+ * datos YA descomprimidos.
+ *
+ * Formato real (cada bloque empieza con un byte de "flag"):
+ *   bit7=0 (sin comprimir): bits0-6+1 bytes siguientes, copiados tal
+ *     cual.
+ *   bit7=1 (comprimido): bits0-6+3 repeticiones de UN solo byte
+ *     siguiente.
+ *
+ * La variante "Vram" (a diferencia de "Wram", swi 0x14, sin llamador
+ * real todavia y por eso sin HLE) solo puede escribir en unidades de
+ * 16 bits (GBATEK: VRAM no soporta escritura de un solo byte de forma
+ * fiable) -- la BIOS real acumula 2 bytes de salida y recien ahi hace
+ * un mem_write16 real. Primer llamador real confirmado en esta ROM:
+ * la transición tras confirmar el idioma en el menú (ver
+ * docs/DECISIONS.md), motivo por el que se implementa recién ahora
+ * (antes sin llamador real, ver comentario de cabecera de este
+ * archivo). */
+static void swi_rluncomp_vram(CpuState *cpu) {
+    uint32_t src = cpu->r0;
+    uint32_t dst = cpu->r1;
+    uint32_t header = mem_read32(src);
+    uint32_t size = header >> 8; /* tamaño real descomprimido, en bytes */
+    src += 4;
+
+    uint16_t pending_halfword = 0;
+    int has_pending_byte = 0;
+    uint32_t written = 0;
+
+    while (written < size) {
+        uint8_t flag = mem_read8(src++);
+        int compressed = (flag & 0x80u) != 0;
+        uint32_t run_len = compressed ? ((flag & 0x7Fu) + 3u) : ((flag & 0x7Fu) + 1u);
+        uint8_t literal_byte = compressed ? mem_read8(src++) : 0;
+
+        for (uint32_t i = 0; i < run_len && written < size; i++) {
+            uint8_t out_byte = compressed ? literal_byte : mem_read8(src++);
+            if (!has_pending_byte) {
+                pending_halfword = out_byte;
+                has_pending_byte = 1;
+            } else {
+                pending_halfword = (uint16_t)(pending_halfword | ((uint16_t)out_byte << 8));
+                mem_write16(dst, pending_halfword);
+                dst += 2;
+                has_pending_byte = 0;
+                pending_halfword = 0;
+            }
+            written++;
+        }
+    }
+    if (has_pending_byte) {
+        /* Tamaño impar: la mitad alta queda en 0 -- no hay ningún dato
+         * real que debiera ir ahí (ver GBATEK, no documenta este caso
+         * con precisión; es el comportamiento razonable, no una
+         * suposición arriesgada: nunca se "inventa" un byte leyendo
+         * más allá del stream real). */
+        mem_write16(dst, pending_halfword);
+    }
+}
+
 static BiosVBlankWaitHook g_vblank_wait_hook = NULL;
 
 void bios_set_vblank_wait_hook(BiosVBlankWaitHook hook) {
@@ -140,6 +206,9 @@ void bios_swi(CpuState *cpu, uint32_t number) {
             return;
         case 0x0C:
             swi_cpuset_common(cpu, 1);
+            return;
+        case 0x15:
+            swi_rluncomp_vram(cpu);
             return;
         case 0x05:
             /* VBlankIntrWait: unico llamador real confirmado de toda la

@@ -4003,3 +4003,27 @@ esperar un segundo reporte, porque al ser una llamada incondicional
 terminal es más rápido que seguir intentando afinar la simulación —
 el mensaje de `dispatch_call()` ya trae la dirección exacta, no hace
 falta el backtrace completo para resolverla.
+
+**Octavo reporte del usuario, mismo día: primera vez que el `abort()`
+real NO es una dirección sin liftear — es una SWI sin HLE,
+`swi_rluncomp_vram()` (0x15, `RLUnCompVram`).** Ya estaba identificada
+como deferida en la cabecera de `src/runtime/bios.c` desde Fase 4
+("sin ningún llamador confirmado todavía más allá del wrapper
+trivial") — la cadena de direcciones resueltas en los reportes
+anteriores de hoy (la transición tras confirmar el idioma) llegó
+hasta el wrapper real que la dispara. **Implementada por primera vez**
+siguiendo GBATEK "RLUnCompVram" al pie de la letra: header de 32 bits
+(tamaño real en bits8-31) + bloques de flag-byte (bit7=0 sin comprimir,
+longitud+1 bytes literales; bit7=1 comprimido, longitud+3 repeticiones
+de 1 byte) — la única decisión de diseño real fue la escritura por
+halfword (VRAM no es confiable para escritura de 1 byte, GBATEK): se
+acumulan 2 bytes de salida y recién ahí se hace un `mem_write16()`
+real, igual que la propia BIOS. El caso de tamaño impar (byte final
+sin pareja) se resuelve escribiendo la mitad alta en 0 en vez de
+inventar un byte leyendo más allá del stream — no hay evidencia de
+cuál es el comportamiento real de hardware para ese borde, y GBATEK no
+lo documenta con precisión. **Verificado: 136/136 tests, 0
+regresiones, `sims_play` ya no aborta en SWI 0x15 — corre varios
+segundos sin crashear tras confirmar el idioma** (no se verificó
+todavía que los gráficos descomprimidos sean visualmente correctos,
+ver próximo paso).
