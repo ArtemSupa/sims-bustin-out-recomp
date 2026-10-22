@@ -1002,6 +1002,25 @@ parecían valores sueltos).
   contador, solo lo hace actividad en la fuente seleccionada del
   array A.
 
+**CERRADO el dead-end "voz 8" de Fase 5 exactamente acá (2026-10-22,
+ver `docs/DECISIONS.md` misma fecha).** `*(0x03004250)` (array C,
+entrada 0, "recién presionado") es EXACTAMENTE el `table[M]` que
+`func_0802401c` lee para decidir qué acción de juego tomar según qué
+botón se acaba de presionar — no es una tabla de "modos" ni nada
+relacionado con audio, es el bitmask de botones de este frame. El bug
+real NO estaba en esta función (ya completamente documentada y
+verificada arriba) ni en el mixer de audio — estaba en que
+`bus_init()` (`src/runtime/bus.c`) nunca inicializaba `REG_KEYINPUT`
+antes de arrancar, dejándolo en `0x0000` (el `memset` genérico de
+`g_io`) en vez del valor de reposo real `0xFFFF` (ninguna tecla
+presionada) — con las 10 teclas falsamente "presionadas" a la vez,
+`REG_KEYINPUT^0x3FF` daba `0x3FF` en vez de `0`, y toda la cadena de
+decisiones de juego que dependía de ese bitmask (incluida la rama
+hardcodeada de voz=8 del alocador de canales de audio, varios niveles
+río abajo) tomaba un camino que el juego real, sin ningún botón
+tocado, nunca toma. Corregido con `mem_write16(0x04000130, 0xFFFF)` en
+`bus_init()`.
+
 Confirmado EJECUTANDO el código real con un arnés descartable a lo
 largo de varias llamadas consecutivas (no hay fórmula de referencia
 externa contra la cual verificar esta lógica de combinación de

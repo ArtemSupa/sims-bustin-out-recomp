@@ -3034,3 +3034,82 @@ mismo punto.
 `src/runtime/bus.c` (llamada desde `bus_init()`). Toda la instrumentación
 de diagnóstico de esta sesión (fprintf en `generated/*.c` y en
 `write_byte()`) fue revertida; `generated/` re-lifteado limpio.
+
+### 2026-10-22 (continuación) — CERRADO: causa raíz real de "voz 8" encontrada y corregida — `test_boot` ya NO crashea, llega a 150 frames reales
+
+A pedido explícito del usuario ("sigue con el campo de posición
+PCM del canal"), se retomó el rastreo de `channel_struct[+0x14]`
+(EWRAM `0x020008b4+0x14`) dentro de `FUN_03000c48`. **La causa real
+resultó estar en un lugar completamente distinto — no en el mixer, ni
+en ningún campo de canal — y queda totalmente cerrada.**
+
+**Primer paso, corrigiendo un error propio de esta misma sesión:** el
+intento anterior de leer `0x03004250` ("`table[M]`", usado por
+`func_0802401c` para decidir su rama) directamente del archivo ROM con
+un script Python había leído un offset de ARCHIVO que por COINCIDENCIA
+numérica caía dentro del rango de `rom/baserom.gba`, pero
+**`0x03004250` es una dirección IWRAM, nunca mapeada a ROM** — ese
+"hallazgo" (`table[0]=0x3ff` leído "del ROM") era basura, no un dato
+real. Se descartó y se re-verificó todo con lecturas reales en runtime
+(nuestra simulación vía `fprintf`, hardware real vía BizHawk en vivo)
+— ambas coinciden en que `0x03004250` es efectivamente una tabla en
+RAM, poblada por código real en tiempo de ejecución, no una constante
+de ROM.
+
+**Hallazgo real, confirmado con backtrace de `gdb`:** `FUN_0801f168`
+(llamada directamente desde `func_08027cac`, en su primera invocación
+real, antes de cualquier `VBlankIntrWait`) escribe `0x3004250` con un
+valor derivado de **`KEYINPUT` real (`0x04000130`, GBATEK "Keypad
+Input")**: lee el registro, lo combina con la constante literal `0x3ff`
+(confirmado leyendo el literal pool real del ROM: `0x801f24c→
+0x04000130`, `0x801f250→0x3ff`) para convertir la convención
+activa-en-bajo de GBA a una máscara de "teclas presionadas". Con
+BizHawk real (cartucho limpio, sin contaminación de `.SaveRAM`) se
+confirmó: `FUN_0801f168` escribe **0** en `0x03004250` en cada llamada
+real (cero teclas presionadas, consistente con una corrida automatizada
+sin input). **Nuestra simulación escribía 1023 (`0x3ff`) en el mismo
+punto.**
+
+**Causa raíz real:** `src/runtime/input.h` ya documentaba correctamente
+que `KEYINPUT` es activo-en-bajo y que sus bits 10-15 **siempre valen 1
+en hardware real** — pero `bus_init()` nunca inicializaba ese registro:
+el `memset(g_io, 0, ...)` genérico lo dejaba en `0x0000`, afirmando
+"las 10 teclas están presionadas a la vez simultáneamente", un estado
+que el hardware real JAMÁS tiene (ni con el cartucho recién puesto, sin
+ningún botón tocado). El valor de reposo real es `0xFFFF`. Con las 10
+teclas "presionadas" por error, todo el código del juego que consulta
+input durante el arranque (la cadena completa que terminaba en "voz
+8": `func_08027cac`→`FUN_0801f168`→...→`func_0802401c`→
+`func_08040ffc`→`FUN_030002ec`→`FUN_03000094` con su rama hardcodeada
+de voz=8) tomaba una rama que el juego real, sin ningún input real
+jamás presionado, no toma — **"voz 8" nunca fue un problema de audio en
+absoluto, fue un efecto colateral varios niveles río abajo de leer mal
+el estado del teclado.**
+
+**Corregido** (`src/runtime/bus.c`, `bus_init()`): `mem_write16(0x04000130,
+0xFFFF)` justo después de los `memset()`, con el comentario explicando
+el porqué (GBATEK + la documentación ya existente de `input.h`). Se
+evitó depender de `input.c`/`input_set_keys()` para no tener que agregar
+esa fuente a los ~20 targets de CMake que linkean `bus.c` sin
+`input.c` — el fix queda autocontenido en `bus.c`, mismo criterio ya
+usado con `save_init()`.
+
+**Resultado: `test_boot` llega a 150 frames reales (`VBlankIntrWait`
+repetido 150 veces) sin abortar — probado explícitamente más allá del
+punto de la traza golden de Fase 2 (`tests/golden/boot_120.csv`, 120
+frames) antes de revertir el límite de vuelta a 5 para el commit
+definitivo (extender el límite permanentemente y correr la comparación
+real contra la traza golden es su propia tarea, no se hizo en esta
+entrada). `channel_struct[+0x14]` nunca se investigó más — no hizo
+falta, el bug estaba un nivel completo antes de llegar siquiera a esa
+pregunta.**
+
+**136/136 tests — por primera vez en todo Fase 5, `boot` pasa.**
+Herramientas nuevas (reutilizables, mismo patrón de las anteriores):
+`tools/trace/sfx_chain_probe.lua`, `tools/trace/table0_write_probe.lua`,
+`tools/trace/voice8_r12_probe.lua` (esta última no llegó a usarse para
+nada conclusivo una vez encontrada la causa real, pero queda
+documentada y reutilizable si hiciera falta inspeccionar registros de
+CPU reales con BizHawk de nuevo). **Lección reafirmada:** limpiar
+`BizHawk/GBA/SaveRAM/` antes de cada comparación de esta sesión —
+se hizo en cada paso.

@@ -336,22 +336,39 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     esta ROM antes de cualquier comparación de "arranque limpio" —
     el emulador lo persiste automáticamente entre ejecuciones, sin
     aviso. **135/136 tests, 0 regresiones.**
+  - **CERRADO (2026-10-22, ver `docs/DECISIONS.md` misma fecha): causa
+    raíz real de "voz 8" encontrada y corregida — `test_boot` YA NO
+    CRASHEA, probado hasta 150 frames reales.** Retomando el rastreo de
+    `channel_struct[+0x14]` pedido explícitamente, se encontró que
+    `0x03004250` ("`table[M]`" de `func_0802401c`) es en realidad
+    IWRAM poblada en runtime por `FUN_0801f168` a partir del registro
+    real **KEYINPUT** (`0x04000130`) — NO una tabla de eventos ni nada
+    relacionado con audio. Con BizHawk real (cartucho limpio):
+    `FUN_0801f168` escribe **0** ahí siempre (cero teclas presionadas).
+    **Nuestra simulación escribía 1023 (`0x3ff`)** porque `bus_init()`
+    nunca inicializaba `KEYINPUT` — el `memset` genérico de `g_io` lo
+    dejaba en `0x0000`, afirmando "las 10 teclas presionadas a la vez",
+    un estado que hardware real nunca tiene (el valor de reposo real,
+    ya documentado en `src/runtime/input.h`, es `0xFFFF`). Con las 10
+    teclas falsamente "presionadas", toda la cadena de decisiones de
+    juego que dependía de leer input durante el arranque (la que
+    terminaba en la rama hardcodeada de voz=8 dentro del alocador de
+    canales) tomaba un camino que el juego real, sin ningún botón
+    tocado, jamás toma — **"voz 8" nunca fue un problema de audio,
+    `channel_struct[+0x14]` nunca hizo falta investigarlo.** Corregido
+    con una sola línea en `bus_init()` (`src/runtime/bus.c`):
+    `mem_write16(0x04000130, 0xFFFF)` tras los `memset`. **136/136
+    tests — primera vez que `boot` pasa en toda la Fase 5.**
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Rastrear por qué `channel_struct[+0x14]` (posición de
-   reproducción PCM del canal, dentro de `FUN_03000c48`/el mixer) da
-   `0xc4` en nuestra simulación en el momento de disparar la voz 8**
-   — ahora confirmado que esto SÍ debe dar un valor dentro de la tabla
-   de 13 sub-handlers de IRQ en hardware real (el juego real reproduce
-   esta voz 427 veces en 900 frames sin crashear). Comparar con un
-   probe de BizHawk (cartucho SIN `.SaveRAM` previo — ver lección de
-   metodología arriba) el valor real de ese campo en el momento exacto
-   del disparo.
-2. Una vez resuelto: bootear hasta el primer frame visible y
-   compararlo contra la traza golden (`tests/golden/boot_120.csv`, ya
-   commiteada desde la Fase 2).
-3. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
+1. Extender `FRAME_LIMIT` de `tests/runtime/test_boot.c` (hoy en 5,
+   deliberadamente chico para el harness exploratorio) y correr la
+   comparación real contra la traza golden de Fase 2
+   (`tests/golden/boot_120.csv`, `tests/compare_trace.py`) — probado
+   manualmente que `test_boot` llega limpio a 150 frames, pero la
+   comparación formal contra la traza todavía no se hizo.
+2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 
 ## Fase 4 — Runtime (CERRADA, 2026-10-20)

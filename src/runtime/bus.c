@@ -99,6 +99,15 @@ int bus_init(const char *rom_path) {
     memset(g_oam, 0, sizeof(g_oam));
     save_init();
 
+    /* KEYINPUT (0x04000130, GBATEK "Keypad Input"): activa en BAJO
+     * (0=tecla presionada, 1=no presionada) y bits10-15 SIEMPRE en 1 en
+     * hardware real (sin uso, pero fijos) -- ver src/runtime/input.h.
+     * El memset de g_io arriba lo deja en 0x0000, que afirmaría "las 10
+     * teclas están presionadas a la vez" -- un estado que el hardware
+     * real nunca tiene (ni con el cartucho recién puesto, sin ningún
+     * input real todavía). El valor real de reposo es 0xFFFF. */
+    mem_write16(UINT32_C(0x04000130), UINT16_C(0xFFFF));
+
     free(g_rom);
     g_rom = NULL;
     g_rom_size = 0;
