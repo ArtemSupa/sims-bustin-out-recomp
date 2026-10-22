@@ -3738,3 +3738,93 @@ para encontrar qué parte del camino de arranque anterior a este loop
 todavía corre demasiado rápido. **136/136 tests, 0 regresiones**
 (ningún cambio de código quedó de esta investigación — fue pura
 instrumentación temporal, revertida).
+
+## 2026-10-22 (continuación) — Corregido el malentendido de la entrada anterior (NO entramos antes al loop, es AL REVÉS) y localizada la cadena de llamadas exacta donde se concentra la sobrecarga de ~188000 ciclos
+
+A pedido del usuario ("continua nomas"), se siguió la pista dejada en
+la entrada anterior con el nuevo `tools/trace/exec_cycles_probe.lua`
+(variante de `exec_probe.lua` que además reporta
+`emu.totalexecutedcycles()` en cada ejecución real de una dirección —
+herramienta nueva, commiteada).
+
+**Primer hallazgo: la conclusión de la entrada anterior estaba
+invertida.** Midiendo el ciclo real de la PRIMERA ejecución de
+`func_08037c0c` (entrada a la cadena del loop de guardado): real =
+`689174`, nuestro = `653514` — **vamos ADELANTE, no atrás, en este
+punto** (consistente con el ~5.5% ya medido en el checkpoint de
+`0x02002810`). El salto grande pasa DESPUÉS: la entrada a
+`func_08037b90` (el siguiente paso real de la cadena) es real=`705155`,
+nuestro=`841417`. Es decir: **entre `func_08037c0c` y `func_08037b90`,
+el hardware real solo gasta `705155-689174=15981` ciclos, pero nuestro
+modelo gasta `841417-653514=187903` — casi 12x más**, concentrados
+en lo que hay EN MEDIO (no en cuándo arrancamos).
+
+**Cadena de llamadas exacta (con `gdb`, breakpoints + conteo de hits,
+sin modificar ningún archivo fuente — solo scripts `.gdb` en
+scratchpad):**
+```
+func_08037c0c
+  loop real de 4 iteraciones (r5: 0->3, confirmado por el patron CMP+BLE del p-code)
+  -> func_0803801c (r1=5, CONSTANTE, no depende de datos de ningun slot)
+       loop interno de 5 iteraciones (r4: 5->0)
+       -> func_0804ccb0  (22 llamadas totales medidas)
+            -> func_0804cbe0
+                 loop interno
+                 -> func_0804c9bc  (24 llamadas totales, funcion de ~85 instrucciones,
+                                     hace una comparacion/lookup contra una tabla de ROM,
+                                     RAPIDA en la mayoria de los casos)
+                      -> func_0804c93c (llamada 2 veces desde aca, RAPIDA)
+                 -> func_0804cc78
+                      -> func_0804ca80  (**func_0804ca80(cpu) -- 1485 LINEAS generadas,
+                                          la funcion mas grande de toda esta cadena**,
+                                          multiples loops anidados leyendo mem_read8 de un
+                                          puntero con el tag "_0x4b400" y escribiendo
+                                          mem_write16 a otro -- patron clasico de
+                                          RENDERIZADO DE TEXTO caracter-por-caracter a un
+                                          tilemap (probablemente el resumen de cada slot de
+                                          guardado: nombre de familia, dinero, etc.))
+                           -> func_0804c93c (la llamada "lenta" que se media como el
+                                              "tercer llamado" -- en realidad pertenece a
+                                              ESTE camino, no al de func_0804c9bc. Se
+                                              descartó con un breakpoint directo que la
+                                              hipotesis inicial -- un busy-wait sobre
+                                              DMA3CNT_H, 0x040000DE bit 15 -- fuera la causa:
+                                              el breakpoint puesto DENTRO de ese loop de
+                                              polling (func_0804c93c.c:348) NUNCA se disparo
+                                              en toda la corrida -- esa rama condicional
+                                              jamas se toma, asi que el busy-wait de DMA3 NO
+                                              es el camino caliente real.)
+```
+
+**Conclusión de esta pasada: la sobrecarga de ~188000 ciclos se concentra
+en `func_0804ca80` — una función de renderizado de texto/tiles grande,
+con bucles cuyo límite depende de datos (longitud de texto o tamaño de
+tabla), no de constantes fijas como los loops ya medidos arriba.**
+No se llegó a medir el límite exacto de sus loops ni a confirmar si el
+sobrecosto real está en:
+  (a) que el límite de sus loops sea más grande en nuestro modelo que
+      en el real (ej. una longitud de string mal calculada), o
+  (b) que el costo POR INSTRUCCIÓN de este tipo de código (loops
+      ALU-densos con muchos `mem_read8`/`mem_write16` de 1-2 bytes,
+      pocos accesos de 32 bits) esté sobreestimado por
+      `estimate_cycles()`/estructura de costos de `codegen.py`
+      (candidato ya sospechado desde la entrada del 2026-10-22
+      original de "causa dominante").
+
+**No se corrigió nada en esta pasada — es investigación pura.** Se
+descartó explícitamente una hipótesis (el busy-wait de DMA3) con
+evidencia directa (breakpoint nunca disparado), lo cual en sí mismo es
+valioso: evita que una futura sesión pierda tiempo por ese camino.
+**Próximo paso real:** medir el tamaño real del string/tabla que
+`func_0804ca80` procesa en cada llamada (via `gdb`, inspeccionando el
+puntero `_0x4b400` al entrar a la función) y comparar cuántas veces
+itera cada uno de sus loops anidados en nuestro modelo — si el conteo
+de iteraciones coincide con lo esperado (ej. longitud real de un
+nombre de familia/Sim, probablemente corto), la causa es (b) — costo
+por instrucción mal calibrado para este patrón de código — y ahí sí
+se podría considerar ajustar `CYCLE_BASE`/`CYCLE_LOAD_FIRST`/etc. en
+`codegen.py` con una justificación GBATEK real, no un ajuste a ciegas.
+**136/136 tests, 0 regresiones** (pura instrumentación con `gdb`,
+ningún archivo fuente tocado esta vez — solo scripts `.gdb` de un solo
+uso en el directorio de scratch, nunca commiteados). Nueva herramienta
+reutilizable commiteada: `tools/trace/exec_cycles_probe.lua`.

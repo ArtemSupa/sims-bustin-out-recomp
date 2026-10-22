@@ -551,15 +551,43 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     136/136 tests, 0 regresiones (pura instrumentación temporal,
     revertida).
 
+  - **Corregido el malentendido anterior + localizada la cadena exacta
+    de la sobrecarga de ~188000 ciclos (2026-10-22, ver
+    `docs/DECISIONS.md` misma fecha).** La conclusión previa estaba
+    invertida: NO entramos antes al loop (`func_08037c0c`: real=689174,
+    nuestro=653514 — vamos adelante, consistente con el ~5.5% ya
+    medido). El salto grande está DESPUÉS: de `func_08037c0c` a
+    `func_08037b90`, el real gasta solo 15981 ciclos pero nosotros
+    187903 (~12x). Con `gdb` (solo scripts `.gdb` en scratchpad, sin
+    tocar fuente) se trazó la cadena completa: `func_08037c0c` (loop
+    de 4) → `func_0803801c` (loop interno de 5, `r1=5` CONSTANTE) →
+    `func_0804ccb0` → `func_0804cbe0` → dos caminos: `func_0804c9bc`
+    (rápido, lookup de tabla) y `func_0804cc78` → **`func_0804ca80`
+    (1485 líneas generadas, la función más grande de la cadena —
+    múltiples loops anidados leyendo `mem_read8`/escribiendo
+    `mem_write16`, patrón de renderizado de texto carácter-por-carácter
+    a un tilemap, probablemente el resumen de cada slot de guardado)**.
+    Se descartó explícitamente una hipótesis (`func_0804c93c` hace un
+    busy-wait sobre `DMA3CNT_H`/`0x040000DE` bit15) con un breakpoint
+    puesto DENTRO de ese loop que nunca se disparó en toda la corrida —
+    esa rama jamás se toma. **No corregido — la sobrecarga se concentra
+    en `func_0804ca80`, cuyos loops tienen límites dependientes de
+    datos (longitud de texto), sin medir todavía si el problema es
+    "iteramos de más" o "cada instrucción de este patrón nos cuesta de
+    más".** 136/136 tests, 0 regresiones. Nueva herramienta reutilizable:
+    `tools/trace/exec_cycles_probe.lua`.
+
 ### Próximos pasos (CLAUDE.md)
 
-1. **Localizar qué parte del arranque, ANTES de `func_08037b90` (el
-   loop de 4 slots de guardado), sigue corriendo más rápido que el
-   hardware real** — medido indirectamente: nuestro modelo entra a ese
-   loop y llega a su valor `4` en el frame 3, mientras que el hardware
-   real recién llega a `1` en el frame 9. Camino sugerido: probe de
-   BizHawk que mida en qué ciclo real se entra por primera vez a
-   `func_08037b90`/`func_0803804c`, comparado con nuestro modelo.
+1. **Medir el tamaño real del string/tabla que procesa
+   `func_0804ca80`** (via `gdb`, inspeccionando el puntero con tag
+   `_0x4b400` al entrar a la función) y contar cuántas veces itera cada
+   uno de sus loops anidados en nuestro modelo. Si el conteo de
+   iteraciones coincide con lo esperado, la causa es costo-por-
+   instrucción mal calibrado para este patrón (loops ALU-densos con
+   accesos de 1-2 bytes) — candidato real para ajustar
+   `CYCLE_BASE`/`CYCLE_LOAD_FIRST`/etc. en `codegen.py`, con
+   justificación GBATEK, no a ciegas.
 2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 
