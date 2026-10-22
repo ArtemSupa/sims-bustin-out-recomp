@@ -3965,3 +3965,16 @@ reconfigurar CMake + reconstruir) ya es mecánico y rápido — jugar y
 resolver sobre la marcha es ahora el método de descubrimiento más
 eficiente para lo que queda de Fase 5, más directo que seguir
 prediciendo divergencias de timing a ciegas.
+
+**Quinta dirección resuelta con el mismo flujo, mismo día:** confirmar
+un idioma (botón A) llevaba al mismo `abort()`, esta vez en
+`0x08024114` (THUMB, 26 bytes) — dentro de `func_0802401c` (el mismo
+dispatcher de botones del menú ya tocado por las flechas), la rama que
+corresponde a "confirmar selección si el índice es válido (`< 6`
+idiomas), llamando a `func_08027dd0`". `symbols/functions.csv` 431→432.
+Reproducido esta vez sin la ROM corriendo bajo `gdb` manualmente línea
+por línea: alcanza con `gdb -batch -ex run -ex "bt 20" sims_play.exe`
+en background + simular la tecla real con `SendKeys` de PowerShell
+sobre la ventana — el mismo patrón ya establecido, ahora aplicado por
+segunda vez de punta a punta en menos de un minuto. **136/136 tests, 0
+regresiones.**
