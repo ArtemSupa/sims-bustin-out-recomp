@@ -2663,3 +2663,85 @@ brecha específica es decodificar `FUN_03000c48`, no seguir ajustando
 `estimate_cycles()`** — las dos mejoras de esta entrada quedan
 igualmente porque son correctas en sí mismas (GBATEK real), no porque
 hayan resuelto el problema.
+
+## 2026-10-21 (continuación) — Mecanismo EXACTO del dead-end "voz 8"
+## decodificado por completo, registro por registro (a pedido explícito
+## del usuario, "continua"): NO es un bug de traducción ni del modelo de
+## ciclos — es un truco real de reuso de código del motor de audio, y el
+## único misterio que queda es un valor de ESTADO de un canal, no de
+## lógica de nuestro runtime
+
+Continuación directa de la calibración. Se decodificó `FUN_03000c48`
+(el mixer, 1048 bytes — confirmado que su límite SÍ está bien puesto
+esta vez, termina exactamente donde empieza `FUN_03001080`, a
+diferencia del caso de `FUN_0801f680`) leyendo su desensamblado real
+completo (`ExportDisassembly.java`, 262 instrucciones ARM). Mecanismo
+completo, verificado con gdb en cada paso:
+
+1. **Por qué se elige "voz 8":** `FUN_03000094` (IWRAM, el alocador de
+   canales real del motor Sappy/M4A, ya identificado y reparado esta
+   sesión durante la recuperación de corrupción de Ghidra) tiene, en
+   una de sus rutas de inicialización de canal, un **`mov r3,#0x8`
+   literal, hardcodeado en el ROM real** (línea 563 del .c generado) —
+   NO es un índice calculado ni un bug nuestro: cualquier canal
+   inicializado por ESTA ruta específica SIEMPRE recibe voz=8 por
+   diseño real del motor. Rastreado con un watchpoint real de gdb
+   desde el arranque del proceso: el canal 0 (EWRAM `0x020008b4`) se
+   activa así vía `func_0802401c` → `func_08040ffc` →
+   `thunk_FUN_030002ec` → `FUN_030002ec` → `FUN_03000094` — TODO esto
+   dentro de la PRIMERA llamada real a `func_08027cac` (antes del
+   primer `VBlankIntrWait` explícito), confirmando otra vez que esa
+   primera llamada hace trabajo real y pesado.
+2. **Por qué salta a `0x03001c1c`, de forma 100% determinística:**
+   `FUN_030009b0` (el handler real de voz 8 en la tabla de 16 voces
+   del mixer) hace un `b 0x030004da` (NO `bl` — confirmado en una
+   sesión anterior) hacia `FUN_030004da` (10 bytes), que calcula
+   `dispatch_call(cpu->lr + 0xe3c)`. Como el salto es un `b`, `lr`
+   **nunca se actualiza** — sigue siendo el que dejó el MISMO mixer al
+   invocar la voz vía `mov lr,pc; bx r6` en su único sitio de llamada
+   real para esta ruta (`0x03000dd8`/`0x03000ddc`, confirmado con gdb:
+   `lr=0x03000de0` exacto). `0x03000de0 + 0xe3c = 0x03001c1c` —
+   **ninguna parte de este cálculo depende de ningún dato de canal, es
+   enteramente fijo por la posición del código en el ROM real.**
+3. **Por qué el destino final es NULL:** `0x03001c1c` es la cola
+   COMPARTIDA de `_user_irq_handler` (confirmado, ya decodificada por
+   completo). Con `r1` heredado del mixer (no un IE/IF real), el chequeo
+   de prioridad `r1 & 0x100` da verdadero inmediatamente (bit8 de
+   `0x0300115c` está prendido) y salta directo a la cola común de
+   despacho SIN pasar por la cadena de prioridad real. Ahí, `r12`
+   (heredado — confirmado con gdb: `r12=0xc4`) se usa como el ÍNDICE
+   de la tabla de 13 sub-handlers (`0x03004290 + r12`). **Pero `r12`
+   nunca fue tocado por `FUN_030009b0`/`FUN_030004da` — es el valor que
+   el MIXER tenía ahí desde antes, leído de `channel_struct[+0x14]`**
+   (confirmado en el desensamblado real del mixer, `ldr r12,[r7,#0x14]`,
+   un campo real de posición/loop de la reproducción de muestras PCM).
+   Volcando la memoria real en vivo (`0x03004290+0xc4 = 0x03004354`):
+   **vale `0` en este momento** — de ahí el `dispatch_call(0x0)`.
+
+**Confirmado con un volcado completo de memoria real (`0x03004280`-
+`0x030043dc`, 88 words) que la tabla de 13 sub-handlers real
+(`0x03004290`-`0x030042c4`) está bien poblada** (coincide
+exactamente con la tabla ya documentada) **y que `0x03004354` cae
+claramente FUERA de esa tabla, en territorio de otra estructura de
+estado del juego** (hay otros 2 punteros a función reales cerca,
+`0x030042d0`/`0x030042d8`, y varios campos de estado pequeños
+alrededor, consistente con un bloque de estado general, no una
+segunda tabla de funciones).
+
+**Conclusión: esto NO es un bug de traducción ni del modelo de ciclos
+de CPU — es un truco real y deliberado del motor de audio original
+(reusar la cola de `_user_irq_handler` para un cálculo de índice no
+relacionado con IRQs), y el ÚNICO misterio que queda es si
+`channel_struct[+0x14]` (un campo real de posición de reproducción,
+`0xc4` en este momento) tendría un valor DISTINTO en el equivalente
+punto de ejecución real** — lo cual, dado que BizHawk real confirma
+que el juego ni siquiera llega a activar este canal en 300 frames,
+no se puede verificar directamente sin: (a) avanzar BizHawk mucho más
+allá de 300 frames hasta que ocurra, o (b) decompilar a fondo la
+aritmética de posición/loop del mixer (motor Sappy/M4A, de dominio
+público en descompilaciones como `pokeemerald`) para calcular a mano
+qué valor DEBERÍA tener ese campo. **Ambos caminos son un proyecto de
+investigación propio, de alcance mayor al de decodificar una función
+puntual — se documenta aquí con precisión completa en vez de seguir
+adivinando (CLAUDE.md principio 2).** 135/136 tests, 0 regresiones;
+ningún cambio de código en esta entrada, solo investigación.

@@ -243,15 +243,41 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     estado/lógica en `FUN_03000c48` (el mixer), no de ritmo. 135/136
     tests, 0 regresiones; las dos mejoras de calibración quedan
     igual porque son correctas en sí mismas.
+  - **Mecanismo EXACTO del dead-end decodificado por completo (ver
+    `docs/DECISIONS.md` 2026-10-21, última entrada) — NO es un bug
+    nuestro, es un truco real y deliberado de reuso de código del
+    motor Sappy/M4A.** Confirmado registro por registro con gdb: (1)
+    `FUN_03000094` (el alocador de canales real) tiene un
+    `mov r3,#0x8` HARDCODEADO en el ROM para esta ruta de
+    inicialización — "voz 8" no es un cálculo nuestro ni un índice
+    corrupto; (2) el salto a `0x03001c1c` es 100% determinístico (no
+    depende de ningún dato de canal): `lr` queda fijo en `0x03000de0`
+    por el único sitio real de llamada del mixer a esta voz, y
+    `+0xe3c` es una constante del ROM; (3) el `dispatch_call(0x0)`
+    final ocurre porque `r12` (heredado del mixer, = el campo real
+    `channel_struct[+0x14]` de posición de reproducción PCM, `0xc4` en
+    este momento) se usa como offset en la tabla de 13 sub-handlers
+    (`0x03004290+0xc4=0x03004354`), que cae FUERA de esa tabla (ya
+    confirmada completa y correcta con un volcado real de memoria) en
+    territorio de otra estructura de estado, actualmente en cero. **El
+    único misterio que queda es si ese campo de posición PCM tendría
+    un valor distinto en el punto equivalente de ejecución real** —
+    verificarlo requeriría avanzar BizHawk mucho más allá de 300
+    frames o decompilar a fondo la aritmética de posición/loop del
+    mixer (motor Sappy/M4A, documentado públicamente en
+    descompilaciones como `pokeemerald`) — un proyecto de
+    investigación propio, mayor al de decodificar una función puntual.
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Decodificar `FUN_03000c48` (el mixer de audio, lógica de juego
-   real, 1048 bytes, deferido)** para entender por qué la estructura
-   del canal 8 tiene esos bytes tan temprano en nuestra simulación —
-   del mismo calibre que `FUN_0801f680`, amerita su propia sesión
-   dedicada (CLAUDE.md principio 3). Ya NO es una pregunta de
-   calibración de ciclos (cerrada, ver arriba).
+1. **Avanzar BizHawk mucho más allá de 300 frames (o decompilar la
+   aritmética de posición/loop PCM del mixer, motor Sappy/M4A) para
+   saber si `channel_struct[+0x14]` tendría un valor distinto en el
+   punto equivalente real** — único misterio que queda del dead-end
+   "voz 8", ya mecánicamente entendido por completo (ver
+   `docs/DECISIONS.md` 2026-10-21). Amerita su propia sesión dedicada
+   (CLAUDE.md principio 3) — requiere herramientas nuevas (probes de
+   BizHawk de larga duración) o un esfuerzo de decompilación mayor.
 2. Una vez resuelto: bootear hasta el primer frame visible y
    compararlo contra la traza golden (`tests/golden/boot_120.csv`, ya
    commiteada desde la Fase 2).
