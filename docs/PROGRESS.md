@@ -614,18 +614,26 @@ cerrarse del todo, así que puede haber glitches sutiles.
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Seguir jugando y resolviendo direcciones nuevas sobre la
-   marcha** (`python tools/lifter/discover_and_lift.py <dirección>`,
-   reportada por `dispatch_call()` en stderr/gdb al explorar
-   `sims_play`) — pasar la pantalla de idioma, llegar al menú
-   principal, probar el gameplay real. Es el camino más directo para
-   encontrar los próximos bugs reales, más que seguir cazando
-   divergencias de timing a ciegas contra la traza golden.
-2. Audio real (`SDL_AudioDeviceID` en `sdl_platform.c`, `audio.c` ya
+1. **BLOQUEADOR ACTUAL: encontrar por qué nuestro asignador de canales
+   de audio escribe en un slot de EWRAM (`0x020008b4`) que el hardware
+   real deja sin tocar** — ver `docs/DECISIONS.md` 2026-10-22
+   ("`0x0300097e` RECONECTADO con el dead-end 'voz 8' original"). Ya
+   confirmado con evidencia real (BizHawk + `gdb`): el hardware real
+   toma la misma decisión de alto nivel (K=0 → "voz 8") pero aloca/usa
+   un slot distinto. Próximo paso concreto: rastrear hacia atrás desde
+   `FUN_03000094` (el asignador) qué decide CUÁL slot de EWRAM usar, y
+   comparar ese cálculo contra hardware real — probablemente conectado
+   con el alocador de free-list ya investigado antes
+   (`func_08027b88`/`func_08027830`).
+2. Una vez resuelto lo anterior: seguir jugando y resolviendo
+   direcciones nuevas sobre la marcha (`python tools/lifter/
+   discover_and_lift.py <dirección>`, reportada por `dispatch_call()`
+   en stderr/gdb al explorar `sims_play`).
+3. Audio real (`SDL_AudioDeviceID` en `sdl_platform.c`, `audio.c` ya
    tiene la lógica de mezcla implementada desde Fase 4, solo falta la
    salida real) y persistencia de guardado a disco (`save.c` vive solo
    en RAM hoy).
-3. **Medir el tamaño real del string/tabla que procesa
+4. **Medir el tamaño real del string/tabla que procesa
    `func_0804ca80`** (via `gdb`, inspeccionando el puntero con tag
    `_0x4b400` al entrar a la función) y contar cuántas veces itera cada
    uno de sus loops anidados en nuestro modelo. Si el conteo de
@@ -634,7 +642,7 @@ cerrarse del todo, así que puede haber glitches sutiles.
    accesos de 1-2 bytes) — candidato real para ajustar
    `CYCLE_BASE`/`CYCLE_LOAD_FIRST`/etc. en `codegen.py`, con
    justificación GBATEK, no a ciegas.
-4. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
+5. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 
 ## Fase 4 — Runtime (CERRADA, 2026-10-20)

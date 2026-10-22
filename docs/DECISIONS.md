@@ -4098,3 +4098,79 @@ mecánico de resolución no alcanza; hace falta una hipótesis nueva
 lugar que todavía no identificamos? ¿un caso real de interworking
 ARM/Thumb que el lifter de `0x03000578`, o algún llamador indirecto
 real de esa dirección, no está modelando bien?) antes de seguir.
+
+## 2026-10-22 (continuación) — `0x0300097e` RECONECTADO con el dead-end "voz 8" original (ya cerrado antes de esta sesión por el bug de `KEYINPUT`) — causa raíz real localizada hasta el byte exacto, pero sin resolver todavía: nuestro asignador de canales de audio escribe en un slot que el hardware real deja intacto
+
+A pedido explícito del usuario ("sí, seguir con la calibración de
+audio"), se continuó mirando QUÉ ejecuta de verdad el hardware real
+(en vez de seguir leyendo desensamblado estático) con un probe nuevo,
+`tools/trace/exec_trajectory_probe.lua` (registra
+`event.onmemoryexecute` sobre una LISTA de direcciones candidatas a la
+vez, para ver cuáles dispara el CPU real y en qué orden — bypassa
+Ghidra por completo).
+
+**Resultado clave: el hardware real, con la MISMA secuencia mínima de
+input (confirmar inglés), jamás ejecuta `0x030004b4` (ni nada río
+abajo: `0x030004c0`, `0x030004da`, `0x03000578`, `0x0300097e`) en 900
+frames reales.** Solo alterna entre `0x03000004`/`0x03000024` (el
+refresco DMA Sound de siempre) — real hardware NUNCA entra a esta
+cadena. **Esto reclasifica el problema por completo: `0x0300097e` no es
+una ROM-mystery (bytes raros sin explicación) — es un síntoma río abajo
+de un bug real en NUESTRO código, igual que el dead-end original de
+"voz 8"** (ver la entrada `CERRADO` más arriba en este mismo archivo,
+2026-10-22 anterior — cerrada por el bug de `KEYINPUT` sin inicializar,
+ya corregido) — **la misma firma reaparece, por una causa DISTINTA
+esta vez** (confirmado: `KEYINPUT` ya está bien inicializado desde esa
+entrada anterior, no es el mismo bug reabierto).
+
+**Rastreo real, con `gdb` sobre nuestro propio binario:**
+`func_03000c48` (el mixer) lee el struct de un canal de audio en EWRAM
+(`cpu->r7 = 0x020008b4` en la corrida real) en los offsets `+0x1e`,
+`+0x1f`, `+0x20`, `+0x21`, y usa la suma de los bytes en `+0x20` y
+`+0x21` como índice (`<<2`) en una tabla de punteros a función
+ubicada en ROM (`mem_read32(0x03001078) = 0x08d6f4a4`, dirección real
+dentro de los 16 MB del archivo — **no es basura, es una tabla
+legítima**, confirmado). **En nuestra corrida, el byte en `+0x20` vale
+`8`** → el índice calculado cae exactamente en la entrada de la tabla
+que vale `0x030009b0` (el primer eslabón real de la cadena que termina
+en `0x0300097e`).
+
+**Comparación directa contra hardware real (`tools/trace/
+channel_state_probe.lua`, nuevo — lee esos mismos 4 bytes de EWRAM
+cada vez que `func_0802401c` ejecuta): en los 427 frames reales donde
+`func_0802401c` corre de verdad, los 4 bytes en `0x020008b4+0x1e..0x21`
+quedan en `0x00000000` TODO el tiempo — nunca se tocan.** Confirmado
+también con `tools/trace/k_byte_probe.lua` (extendido con soporte de
+input real, mismo patrón que los demás probes de hoy) que el byte `K`
+real (`0x03005d9b`) vale `0`, **igual que en la rama que ya se sabía
+que dispara el camino "voz 8"** (ver la entrada original de esta
+sección, 2026-10-21/22) — es decir, **el hardware real SÍ toma la
+misma decisión de alto nivel ("K==0 → voz 8") que nuestro modelo**,
+pero el CANAL DE EWRAM que efectivamente usa para eso queda sin tocar
+en `0x020008b4` — el hardware real aloca/escribe en otro lado (o no
+escribe nada observable ahí), mientras nuestro asignador de canales
+(probablemente `FUN_03000094`, ya documentado como el que "hardcodea
+voz=8" en el cierre original) sí escribe un `8` real en ese slot
+concreto.
+
+**Conclusión de esta pasada: la causa raíz real está en el ASIGNADOR
+de canales/slots de audio (probablemente conectado con el mismo
+alocador de free-list investigado mucho antes en esta sesión,
+`func_08027b88`/`func_08027830`, el que armó la pista original de
+wait-states de EWRAM) — nuestro modelo elige un slot EWRAM distinto al
+que elige el hardware real para esta asignación, lo cual sugiere que
+el ESTADO PREVIO del pool de canales (cuántos slots ya estaban
+ocupados/liberados antes de este punto) ya divergió un paso antes.**
+No se llegó a encontrar la línea exacta donde ese estado previo se
+desvía — queda como el próximo paso real, concreto: rastrear hacia
+atrás desde `FUN_03000094` (el asignador) qué decide CUÁL slot de
+`EWRAM` usar, y comparar ese cálculo (probablemente un contador/índice
+de "próximo slot libre") contra el mismo valor en hardware real.
+
+**No se adivinó ni se corrigió nada todavía** (CLAUDE.md principio 2) —
+esta entrada es investigación pura, con evidencia real en cada paso
+(nunca una suposición sin verificar). **136/136 tests, 0 regresiones.**
+Herramientas nuevas, reutilizables: `tools/trace/exec_trajectory_probe.lua`,
+`tools/trace/channel_state_probe.lua`; `tools/trace/k_byte_probe.lua`
+extendido con soporte de secuencias de input reales (antes solo corría
+sin input).

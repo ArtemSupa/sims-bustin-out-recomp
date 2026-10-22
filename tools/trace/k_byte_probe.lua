@@ -7,11 +7,37 @@
 -- que esta funcion se ejecuta en hardware real.
 --
 -- Uso: EmuHawk.exe --chromeless --lua=k_byte_probe.lua rom.gba
--- (env vars: K_PROBE_OUT, K_PROBE_FRAMES)
+-- (env vars: K_PROBE_OUT, K_PROBE_FRAMES, K_PROBE_INPUTS -- CSV opcional
+-- de input real, mismo formato que record_trace.lua, agregado
+-- 2026-10-22 para investigar la reaparicion de "voz 8" via el menu de
+-- idioma en vez del arranque automatico original)
 
 local NUM_FRAMES = tonumber(os.getenv("K_PROBE_FRAMES") or "600")
 local OUT_PATH = os.getenv("K_PROBE_OUT") or "k_byte_probe_out.txt"
+local INPUTS_PATH = os.getenv("K_PROBE_INPUTS")
 local out = io.open(OUT_PATH, "w")
+
+local BUTTON_NAMES = { "Up", "Down", "Left", "Right", "A", "B", "L", "R", "Select", "Start" }
+local function read_inputs(path)
+    local inputs = {}
+    if not path or path == "" then return inputs end
+    local f = io.open(path, "r")
+    if not f then error("No se pudo abrir inputs: " .. path) end
+    f:read("*l")
+    for line in f:lines() do
+        local fields = {}
+        for field in line:gmatch("[^,]+") do fields[#fields + 1] = field end
+        local frame = tonumber(fields[1])
+        local buttons = {}
+        for i, name in ipairs(BUTTON_NAMES) do
+            buttons[name] = fields[i + 1] == "1"
+        end
+        inputs[frame] = buttons
+    end
+    f:close()
+    return inputs
+end
+local inputs = read_inputs(INPUTS_PATH)
 
 local function logln(s)
     out:write(s .. "\n")
@@ -52,6 +78,9 @@ end)
 logln("onmemoryexecute(0x0802401c) ok=" .. tostring(ok3) .. " err=" .. tostring(err3))
 
 for frame = 0, NUM_FRAMES - 1 do
+    if inputs[frame] then
+        joypad.set(inputs[frame])
+    end
     emu.frameadvance()
 end
 
