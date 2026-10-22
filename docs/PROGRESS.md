@@ -525,13 +525,41 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     frame 1→2 real, probable tabla del motor de sonido) queda como
     próximo paso, sin investigar todavía.
 
+  - **Investigada la ráfaga de IWRAM del frame 2 (2026-10-22, ver
+    `docs/DECISIONS.md` misma fecha): son DOS cosas distintas.** La
+    tabla de 680 bytes en `0x03001980` **ya coincide exacto** con
+    hardware real (el fix de DMA de la entrada anterior la corrigió de
+    paso). Lo que queda: (1) `0x03007ce7`-`0x03007de0` — **confirmado
+    ruido real de pila sin inicializar, no un bug**: dos capturas
+    reales separadas de BizHawk discrepan ENTRE SÍ en esta misma zona
+    a partir del frame 2 (0 diffs en frame 0/1), probando que ni el
+    propio emulador de referencia es reproducible ahí — limitación
+    conocida de la metodología de hash byte-exacto para pila sin
+    inicializar, no se persigue más, no se tocó `tests/golden/`. (2)
+    **`0x03005d80` (contador de slots de guardado, 4 bytes antes del
+    buffer EEPROM): divergencia REAL localizada con `gdb`** — cadena
+    completa `main` → `func_08037c0c` → `func_08037b90` (loop de 4
+    slots) → `func_08037e9c` → `func_08037fec` → `func_0803804c`
+    (ninguna hace DMA ni `VBlankIntrWait`, descarta latencia de EEPROM
+    como causa). Nuestro modelo llega a valor `4` en el frame 3; el
+    real recién llega a `1` en el frame 9 y a `2` en el frame 12 — **no
+    es que tardemos de más en limpiar la bandera, es que ENTRAMOS a
+    este loop mucho antes que el hardware real**, con un costo por
+    incremento de magnitud similar (981456 vs ~842688 ciclos) pero un
+    punto de arranque muy distinto — la causa real está en algo
+    ANTERIOR a este loop, todavía sin identificar. **No corregido.**
+    136/136 tests, 0 regresiones (pura instrumentación temporal,
+    revertida).
+
 ### Próximos pasos (CLAUDE.md)
 
-1. **Investigar la ráfaga de ~680 bytes en IWRAM (`0x03001980`+) que
-   aparece entre frame 1 y frame 2 reales** — probable inicialización
-   de una tabla del motor de sonido (Sappy/M4A). Es la primera
-   divergencia real restante (descontando el byte de pila transitorio
-   de `0x03007dec`, ya investigado y descartado como no-bug).
+1. **Localizar qué parte del arranque, ANTES de `func_08037b90` (el
+   loop de 4 slots de guardado), sigue corriendo más rápido que el
+   hardware real** — medido indirectamente: nuestro modelo entra a ese
+   loop y llega a su valor `4` en el frame 3, mientras que el hardware
+   real recién llega a `1` en el frame 9. Camino sugerido: probe de
+   BizHawk que mida en qué ciclo real se entra por primera vez a
+   `func_08037b90`/`func_0803804c`, comparado con nuestro modelo.
 2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 

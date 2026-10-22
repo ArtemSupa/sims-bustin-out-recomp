@@ -3654,3 +3654,87 @@ dado el rango de direcciones y que ocurre poco después del arranque.
 "decidir sobre bus_peek*()", que ya no aplica, y reemplaza también
 "localizar la causa dominante del ~2.12x", ya localizada y corregida
 en esta entrada). **136/136 tests, 0 regresiones.**
+
+## 2026-10-22 (continuación) — Investigada la ráfaga de IWRAM del frame 2: resulta ser DOS cosas distintas — ruido de pila real (no-bug, confirmado) + un contador de slots de guardado que avanza ~3x más rápido que el real (bug real, localizado, no corregido todavía)
+
+A pedido del usuario ("sigue nomas, aun me queda sesion"), se investigó
+la ráfaga de ~680 bytes en IWRAM (`0x03001980`+) identificada en la
+entrada anterior como la siguiente divergencia real. Herramienta:
+`tools/trace/record_trace.lua` corrido dos veces por separado (3 y 15
+frames, scratch temporal, nunca commiteado — CLAUDE.md principio 5) +
+diff byte a byte en Python contra los dumps de `test_boot.c`
+(`BOOT_TRACE_OUT_DIR`).
+
+**Primer resultado, el más importante: la tabla de 680 bytes en
+`0x03001980` YA COINCIDE EXACTO con hardware real en el frame 2** —
+el fix de wait-states de DMA de la entrada anterior la corrigió de
+paso (no se tocó nada nuevo para esto). Lo que queda son dos grupos de
+divergencia mucho más chicos, investigados por separado:
+
+**Grupo 1 — `0x03007ce7`-`0x03007de0` (hasta ~250 bytes): CONFIRMADO
+ruido real de pila sin inicializar, NO es un bug.** Se corrieron DOS
+capturas reales SEPARADAS de BizHawk (mismo ROM, mismo "sin input") y
+se compararon frame a frame: **frame 0 y frame 1 coinciden
+perfectamente byte a byte entre las dos corridas reales** (0 diffs),
+pero **a partir del frame 2 las dos corridas REALES discrepan entre
+SÍ** (136 bytes de diferencia, exactamente en este mismo rango de
+direcciones) — **el propio hardware de referencia no es reproducible
+en esta zona de memoria.** Esto demuestra, sin ambigüedad, que
+comparar hashes byte-exactos contra una traza golden fija en esta
+región nunca puede "pasar" de forma significativa: la traza golden
+capturó UNA realización arbitraria de contenido de pila no
+inicializado, y ni siquiera el emulador de referencia la reproduce dos
+veces. **No se investigó la causa exacta de la no-determinismo de
+BizHawk** (fuera del alcance de este proyecto — es un comportamiento
+del emulador de referencia, no de nuestro recomp) **ni se modificó
+`tests/golden/` ni se intentó enmascarar esta región** (CLAUDE.md
+prohíbe tocar `tests/golden/` sin pedido explícito, y "ignorar bytes
+molestos" sería la misma trampa que prohíbe el principio 2) — queda
+documentado como una limitación conocida y aceptada de la metodología
+de comparación byte-exacta para memoria de pila genuinamente sin
+inicializar.
+
+**Grupo 2 — `0x03005d80` (4 bytes, justo antes del buffer de guardado
+EEPROM en `0x03005d90`): divergencia REAL, localizada con precisión,
+NO corregida todavía.** Con `gdb` (mismo patrón ya usado varias veces
+esta sesión: `abort()` condicional en `write_byte()`, revertido
+después) se encontró la cadena completa: `main` (`func_08025c0c`) →
+`func_08037c0c` → **`func_08037b90`** (el loop real de 4 slots de
+guardado, ya documentado en `docs/HARDWARE.md` línea 72) →
+`func_08037e9c` → `func_08037fec` ("probable carga desde el chip
+EEPROM", `docs/HARDWARE.md` línea 67) → `func_0803804c` (una utilidad
+genérica: copia un word de `[r2]` a `[r1]` y llama a
+`func_0804c8f4` vía un dispatch indirecto). **Ninguna función de esta
+cadena dispara una transferencia de DMA ni llama a `VBlankIntrWait`**
+(se revisó el C generado de las 4 funciones buscando `bios_swi`/
+escrituras a los registros de DMA3 — ninguna) — descarta la hipótesis
+inicial de que fuera latencia real del protocolo de EEPROM.
+
+**Medido con un `fprintf` temporal (revertido) en `write_byte()`:**
+esta dirección recibe una secuencia de escrituras con un intervalo
+MUY regular de **981456 ciclos** entre cada una (valores observados:
+`4`, `0`, `1`, `0`, ...). **Comparado con la trayectoria REAL**
+(`record_trace.lua`, 15 frames): el valor real en `0x03005d80` se
+queda en `0` hasta el frame 8, pasa a `1` en el frame 9, a `2` en el
+frame 12 — **sube de a 1 cada ~3 frames reales (~842688 ciclos),
+nunca llega a mostrar `4` en ningún frame observado**. Nuestro modelo,
+en cambio, **ya muestra `4` en el frame 3** — mucho antes de lo que
+tardaría el hardware real en llegar siquiera a `1`. **No es que
+nuestro modelo tarde más en LIMPIAR la bandera (conclusión preliminar
+de hoy más temprano, descartada) — es que entra a este loop/avanza su
+contador MUCHO ANTES que el hardware real**, con un período
+POR-INCREMENTO parecido en magnitud (981456 vs ~842688 ciclos) pero un
+punto de ARRANQUE completamente distinto. Esto apunta a que la causa
+real está en algo ANTERIOR a esta función en la cadena de arranque —
+probablemente relacionado con el mismo tipo de brecha de timing ya
+corregido hoy (DMA), pero en otro punto todavía no identificado, no en
+este loop puntual.
+
+**No corregido — queda como el próximo paso real, con una pista
+precisa:** medir con un probe de BizHawk cuántas instrucciones/ciclos
+reales transcurren entre el arranque y la PRIMERA entrada a
+`func_08037b90` (o a `func_0803804c`), comparado con nuestro modelo,
+para encontrar qué parte del camino de arranque anterior a este loop
+todavía corre demasiado rápido. **136/136 tests, 0 regresiones**
+(ningún cambio de código quedó de esta investigación — fue pura
+instrumentación temporal, revertida).
