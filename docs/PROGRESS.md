@@ -587,13 +587,40 @@ cerrarse del todo, así que puede haber glitches sutiles.
     más".** 136/136 tests, 0 regresiones. Nueva herramienta reutilizable:
     `tools/trace/exec_cycles_probe.lua`.
 
+  - **Primer input real del usuario encuentra 4 funciones nunca
+    catalogadas por el análisis estático (2026-10-22, ver
+    `docs/DECISIONS.md` misma fecha) — resueltas con el flujo ya
+    existente, `tools/lifter/discover_and_lift.py`, usado en producción
+    por primera vez.** El usuario reportó que `sims_play` se cerraba al
+    apretar las flechas — era el `abort()` intencional de
+    `dispatch_call()` ante una dirección nunca vista (nadie había
+    presionado una tecla real hasta ahora en toda la Fase 5). Cadena de
+    4 direcciones resueltas una por una (cada una revelada al resolver
+    la anterior y reintentar): `0x08024138` (dispatcher real de
+    "tecla de dirección en el menú": sonido + mover cursor),
+    `0x0801f5c8` (el efecto de sonido), `0x080241ec` (el movimiento del
+    cursor), `0x03000024` (en IWRAM, alcanzada recién al apretar A,
+    dentro del mezclador Sappy/M4A ya conocido). `symbols/functions.csv`
+    427→431. **Verificado: 136/136 tests, 0 regresiones, mismo hash
+    exacto en `compare_boot_trace.py` (las funciones nuevas no afectan
+    el camino sin input) — y verificado VISUALMENTE que el cursor del
+    menú de idioma ahora se mueve de verdad con las flechas.** Patrón
+    esperable hacia adelante: cada botón/menú nuevo que se explore
+    probablemente revele más direcciones así — no es un bug, es el
+    análisis estático siendo necesariamente incompleto para saltos
+    indirectos data-dependientes (mismo caso que `0x080000ec`/
+    `0x03001BA0` en Fase 1/3) — resolver sobre la marcha jugando es
+    ahora el método de descubrimiento más directo.
+
 ### Próximos pasos (CLAUDE.md)
 
-1. **Jugar una sesión real y ver qué se rompe** — ahora que `sims_play`
-   existe, el camino más directo para encontrar los próximos bugs
-   reales es usarlo (pasar la pantalla de idioma, llegar al menú,
-   probar el gameplay) en vez de seguir cazando divergencias de timing
-   a ciegas contra la traza golden.
+1. **Seguir jugando y resolviendo direcciones nuevas sobre la
+   marcha** (`python tools/lifter/discover_and_lift.py <dirección>`,
+   reportada por `dispatch_call()` en stderr/gdb al explorar
+   `sims_play`) — pasar la pantalla de idioma, llegar al menú
+   principal, probar el gameplay real. Es el camino más directo para
+   encontrar los próximos bugs reales, más que seguir cazando
+   divergencias de timing a ciegas contra la traza golden.
 2. Audio real (`SDL_AudioDeviceID` en `sdl_platform.c`, `audio.c` ya
    tiene la lógica de mezcla implementada desde Fase 4, solo falta la
    salida real) y persistencia de guardado a disco (`save.c` vive solo

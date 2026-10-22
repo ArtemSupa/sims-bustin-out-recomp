@@ -3900,3 +3900,68 @@ persistencia de guardado a disco (el buffer EEPROM vive solo en RAM,
 residual ya documentada (~5.5% general, con el caso puntual de
 `func_0804ca80` todavía sin resolver) — jugable no significa
 cycle-exact, y puede haber glitches sutiles de timing en el camino.
+
+## 2026-10-22 (continuación) — Primer input real del usuario encuentra 4 funciones nuevas nunca alcanzadas por el análisis estático; resueltas con el flujo ya existente (`discover_and_lift.py`), cero sorpresas de metodología
+
+El usuario probó `sims_play` y reportó que la ventana se cerraba sola
+al apretar las flechas. **No era un crash nativo real** — era
+exactamente el comportamiento ya documentado de `dispatch_call()`
+cuando encuentra una dirección de salto/llamada indirecta que el
+análisis estático de Fase 1 nunca catalogó (`"direccion no resuelta...
+el interprete de respaldo todavia no existe"`, `abort()` intencional):
+hasta ahora **nadie había presionado nunca una tecla de verdad** en
+toda la Fase 5 (`test_boot.c` corre sin input real) — el código de
+navegación de menú simplemente nunca se había ejecutado.
+
+**Diagnóstico:** `gdb -batch -ex run -ex "bt"` sobre `sims_play.exe`
+corriendo de verdad (con `SendKeys` de PowerShell para simular la
+tecla real sobre la ventana) da la dirección exacta y la cadena de
+llamadas completa al instante — mismo patrón ya usado toda la sesión
+para otras investigaciones, aplicado por primera vez a un build
+interactivo real en vez de un test.
+
+**Resolución — el flujo ya existía, `tools/lifter/discover_and_lift.py`
+(escrito en una sesión anterior, nunca usado en producción hasta
+ahora): dado un address reportado por `dispatch_call()`, siembra la
+función en el proyecto de Ghidra existente (nunca `--overwrite`),
+la agrega a `symbols/functions.csv`, y la liftea — una invocación por
+dirección.** Se resolvieron 4 en cadena, cada una revelada por la
+anterior:
+
+1. `0x08024138` (THUMB, 76 bytes) — dispatcher real del movimiento de
+   cursor del menú: llama a `0x0801f5c8` (con `r1=0,r2=5,r3=1`, firma
+   clásica de "reproducir efecto de sonido") y después a `0x080241ec`
+   (mueve el cursor real) — exactamente la lógica esperable de "tecla
+   de dirección en un menú: sonido + mover selección".
+2. `0x0801f5c8` (THUMB, 84 bytes) — el efecto de sonido en sí.
+3. `0x080241ec` (THUMB, 96 bytes) — el movimiento real del cursor.
+4. `0x03000024` (THUMB, 44 bytes, **en IWRAM, no ROM**) — alcanzada
+   recién al apretar una tecla de acción (A) por primera vez, dentro
+   de la cadena del motor de sonido (`func_03001080`→`func_03000c48`→
+   `func_030004da`, el mezclador Sappy/M4A ya conocido desde Fase 1) —
+   confirma que el proyecto de Ghidra ya tiene la captura real de
+   IWRAM importada (`ImportIwramSnapshot.java`, Fase 1) con bytes reales
+   en esa dirección, listos para sembrar función sin pasos extra.
+
+**Verificado: `symbols/functions.csv` 427→431, `136/136 tests, 0
+regresiones` (las funciones nuevas solo se alcanzan por input real,
+cero impacto en el camino de arranque sin input — confirmado
+re-corriendo `compare_boot_trace.py`: mismo hash exacto que antes en
+el mismo punto de divergencia conocido). Verificado VISUALMENTE de
+nuevo: el cursor del menú de idioma ahora se mueve de verdad con las
+flechas (captura de pantalla con "Nederlands" resaltado tras bajar el
+cursor), sin cerrarse.**
+
+**Patrón esperable hacia adelante, documentado para no sorprenderse:**
+cada vez que el input real alcance una rama de código nunca antes
+ejecutada (un botón distinto, un menú más profundo, un minijuego),
+es MUY probable que aparezca una nueva dirección no resuelta —
+**esto no es un bug del recomp, es el análisis estático de Fase 1
+siendo necesariamente incompleto para código solo alcanzable por
+saltos indirectos data-dependientes** (exactamente el caso ya
+documentado para `0x080000ec`/`0x03001BA0` en Fase 1/3). El flujo de
+una sola invocación (`discover_and_lift.py <dirección>` +
+reconfigurar CMake + reconstruir) ya es mecánico y rápido — jugar y
+resolver sobre la marcha es ahora el método de descubrimiento más
+eficiente para lo que queda de Fase 5, más directo que seguir
+prediciendo divergencias de timing a ciegas.
