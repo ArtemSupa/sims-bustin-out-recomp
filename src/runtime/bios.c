@@ -97,7 +97,19 @@ static void swi_cpuset_common(CpuState *cpu, int is_fast) {
      * de CPU". Sin esto, una pantalla de carga (tipicamente CpuFastSet
      * sobre buffers grandes) seria gratis, justo el caso que el modelo
      * de ciclos busca evitar. */
-    g_cpu_cycles += (uint64_t)count * (uint64_t)(is_fast ? 2 : (word32 ? 4 : 3));
+    /* Wait-state real de ROM si el ORIGEN cae en ROM (ver
+     * src/runtime/cycle_hook.h, cycle_rom_wait_extra() -- docs/
+     * DECISIONS.md 2026-10-22, calibracion): mismo criterio que
+     * dma.c -- GBATEK no distingue el origen del acceso para efectos
+     * de wait-states, y esta ROM dispara CpuSet reales ROM->IWRAM
+     * durante la inicializacion (ver docs/HARDWARE.md, "FUN_08039e78"/
+     * "FUN_08016a48"). fixed_source nunca aplica a ROM en esta ROM
+     * (seria un "fill" constante, no una copia real), pero el chequeo
+     * de rango es sobre `src` tal cual llega, antes de cualquier
+     * avance del loop de abajo. */
+    uint32_t rom_extra_per_unit =
+        (src >= UINT32_C(0x08000000) && src < UINT32_C(0x0A000000)) ? cycle_rom_wait_extra() : 0u;
+    g_cpu_cycles += (uint64_t)count * (uint64_t)((is_fast ? 2 : (word32 ? 4 : 3)) + rom_extra_per_unit);
 
     for (uint32_t i = 0; i < count; i++) {
         if (word32) {

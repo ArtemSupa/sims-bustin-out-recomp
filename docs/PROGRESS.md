@@ -390,16 +390,42 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     no es un bug nuevo, es la manifestación concreta de esa brecha ya
     conocida. No se investigó más a fondo en esta entrada.
   - **136/136 tests, 0 regresiones.**
+  - **Calibración real intentada (2026-10-22, ver `docs/DECISIONS.md`
+    misma fecha): dos mejoras genuinas aplicadas, insuficientes.**
+    Medido con BizHawk (`tools/trace/irq_handler_copy_probe.lua`,
+    nuevo): la copia real de `_user_irq_handler` ocurre en el ciclo
+    `686071`; nuestra simulación llegaba en el ciclo `291137` (~2.36x
+    de brecha). Causa real: el costo fijo de wait-state de ROM
+    (`CYCLE_ROM_FETCH_EXTRA`) estaba calibrado para `WAITCNT` YA
+    reconfigurado, pero `main()` lo configura como su PRIMER acto —
+    todo el crt0 corre antes bajo el default lento de reset (GBATEK).
+    Corregido con `cycle_rom_wait_extra()` (lee `WAITCNT` real en
+    runtime, `src/runtime/cycle_hook.h`), aplicado tanto al fetch de
+    instrucción (`tools/lifter/codegen.py`, re-lifteado 426/426) como
+    a transferencias DMA/CpuSet con origen ROM (`dma.c`/`bios.c`).
+    **Mejora medida: solo ~11%** (291137→323295) — investigado por
+    qué: el 99% del tiempo en este tramo es UN SOLO DMA real grande
+    (fill de un buffer, origen no-ROM, ya calibrado correctamente
+    antes). **Hallazgo más profundo, sin resolver:** el mecanismo de
+    sincronización (`cycle_tick()`) solo corre en labels/loops —
+    tramos largos sin loops (como este) dejan que el CPU se adelante
+    masivamente antes de que el hardware se ponga al día, por lo que
+    un snapshot de "frame N" puede no ser fiel en esos tramos. Esto
+    es una limitación arquitectónica, no un costo mal calibrado — no
+    se cerró en esta sesión. Las dos mejoras se mantienen (correctas
+    en sí mismas, GBATEK). **136/136 tests, 0 regresiones** — la
+    divergencia de `iwram_sha1` del frame 0 sigue exactamente igual.
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Cerrar (o acotar más) la brecha de calibración de ciclos de CPU
-   que causa la divergencia de IWRAM en el frame 0** — recalibrar
-   `estimate_cycles()` (`tools/lifter/codegen.py`) contra el punto
-   exacto de la copia de `_user_irq_handler` a IWRAM (`0x03001ba0`),
-   usando `tests/compare_boot_trace.py tests/golden/boot_120.csv` como
-   criterio de éxito (debería dejar de divergir en IWRAM en el frame
-   0 si la calibración mejora lo suficiente).
+1. **Decidir si agregar más puntos de sincronización al modelo de
+   ciclos** (ver `docs/DECISIONS.md` 2026-10-22, "hallazgo más
+   profundo") — hoy `cycle_tick()` solo corre en labels/loops; tramos
+   largos sin loops dejan avanzar el CPU muy por delante del hardware
+   antes de cualquier chequeo. Esto es una decisión de diseño (dónde
+   agregar los puntos: cada `return`, cada N instrucciones, etc.), no
+   una calibración puntual — evaluar el costo/beneficio antes de
+   implementar.
 2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 

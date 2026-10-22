@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "cpu.h"
+#include "bus.h"
 
 /* Reloj de CPU: ciclos acumulados por el codigo lifteado (ver
  * tools/lifter/codegen.py, estimate_cycles()). Nunca se resetea durante
@@ -43,6 +44,32 @@ static inline void cycle_tick(CpuState *cpu) {
 }
 
 void cycle_set_tick_hook(CycleTickHook hook);
+
+/* Sobrecargo REAL de wait-states de ROM en el fetch de instruccion,
+ * dependiente del valor ACTUAL de WAITCNT (0x04000204, GBATEK "Gamepak
+ * Memory Wait Control") -- reemplaza el costo fijo que se usaba antes
+ * (ver docs/DECISIONS.md 2026-10-22, calibracion): WAITCNT arranca en
+ * su default de reset (N=4,S=2 ciclos para el wait state 0, bits2-3=00)
+ * hasta que el juego lo reconfigura (esta ROM lo hace como el PRIMER
+ * acto real de `main()`, antes de eso TODO el crt0 + el inicio de
+ * `main()` corren bajo el default lento) -- un costo fijo calibrado
+ * para el valor YA reconfigurado sobreestimaba la velocidad real de
+ * ese tramo inicial por un factor de ~2.36x (medido contra BizHawk
+ * real, el punto exacto de la copia de `_user_irq_handler` a IWRAM).
+ * Se asume siempre N-cycle (el caso mas lento real, GBATEK tabla
+ * 0..3->4,3,2,8) en vez de distinguir N/S real -- distinguir
+ * requeriria trackear si el acceso anterior fue a la direccion
+ * inmediatamente contigua, que esta aproximacion deliberada no modela
+ * (ver el criterio ya establecido: "pacing razonable, no cycle-exact").
+ * `tools/lifter/codegen.py` emite una llamada a esto, en vez de un
+ * literal fijo, SOLO para instrucciones que viven en ROM real
+ * (0x08000000-0x09FFFFFF) -- nunca para codigo ya copiado a IWRAM. */
+static inline uint32_t cycle_rom_wait_extra(void) {
+    static const uint32_t N_CYCLE_TABLE[4] = {4u, 3u, 2u, 8u};
+    uint16_t waitcnt = mem_read16(UINT32_C(0x04000204));
+    uint32_t ws0_first = (uint32_t)((waitcnt >> 2) & 0x3u);
+    return N_CYCLE_TABLE[ws0_first] - 1u; /* CYCLE_BASE ya cuenta el 1er ciclo */
+}
 
 /* Pone g_cpu_cycles en 0 -- solo para un test que corra mas de un
  * "boot" en el mismo proceso (hoy nadie lo necesita, cada test es su

@@ -3219,3 +3219,90 @@ su propia tarea en sesiones anteriores, no un bug puntual nuevo.
 **136/136 tests, 0 regresiones.** Cambio de código real mantenido:
 `scheduler_set_frame_hook()` (nuevo, costo cero si no se registra —
 mismo patrón que los demás hooks de `scheduler.c`).
+
+### 2026-10-22 (continuación) — Calibración real: dos mejoras genuinas aplicadas (wait-states de ROM dinámicos, dependientes de WAITCNT real), pero insuficientes — y un hallazgo más profundo sobre el mecanismo de sincronización
+
+A pedido explícito del usuario ("segui con la calibración"), se midió
+con precisión el punto exacto (BizHawk real, `tools/trace/
+irq_handler_copy_probe.lua`, nuevo — usa `emu.totalexecutedcycles()`)
+en que se copia `_user_irq_handler` a `0x03001ba0`: **ciclo real
+`686071`** (vía escritura real, confirmado por backtrace de `gdb` que
+pasa por `run_transfer()` en `dma.c`, disparada desde `func_0801f854`,
+llamada desde `func_08025c0c` = `main` real). Nuestra simulación
+llegaba al mismo punto en el ciclo `291137` — brecha real de **~2.36x**.
+
+**Causa real identificada, respaldada por GBATEK:** `main()` configura
+`WAITCNT` (`0x04000204`) como su PRIMER acto real (ya documentado en
+`docs/HARDWARE.md`, "`main` real"), pero el modelo de ciclos existente
+(`CYCLE_ROM_FETCH_EXTRA=1`, un literal FIJO, agregado en una
+calibración anterior) estaba calibrado para el valor YA
+reconfigurado (3,1 con prefetch) — GBATEK ("Gamepak Memory Wait
+Control") dice que el default de reset es MÁS LENTO (4,2), y *todo*
+el crt0 + el inicio de `main()` corren bajo ese default antes de la
+reconfiguración. Un costo fijo para el valor rápido subestimaba
+sistemáticamente el costo real de ESE tramo.
+
+**Corregido con dos cambios reales, reemplazando el literal fijo por
+una lectura DINÁMICA del `WAITCNT` actual:**
+1. `cycle_rom_wait_extra()` (nueva, `src/runtime/cycle_hook.h`, inline):
+   lee `WAITCNT` real, devuelve `N_CYCLE_TABLE[ws0_first] - 1`
+   (tabla real GBATEK: `0..3 -> 4,3,2,8` ciclos) — asume siempre
+   N-cycle (el caso más lento; distinguir N/S real requeriría trackear
+   si el acceso anterior fue contiguo, fuera del alcance de esta
+   aproximación deliberada). `tools/lifter/codegen.py` ahora emite una
+   llamada a esto (en vez de un literal) en el FETCH de cada
+   instrucción que vive en ROM — se re-lifteó todo (426/426).
+2. El mismo cálculo se aplicó a las transferencias que LEEN de ROM:
+   `run_transfer()` (`dma.c`) y `swi_cpuset_common()` (`bios.c`) ahora
+   cobran `rom_extra_per_unit` adicional por cada unidad transferida
+   cuando `src` cae en `0x08000000-0x09FFFFFF` — GBATEK no distingue
+   el origen del acceso para efectos de wait-states, así que una
+   transferencia de DMA/CpuSet que lee ROM paga lo mismo que pagaría
+   la CPU leyendo esos bytes con LDR.
+
+**Resultado medido:** el punto de la copia del handler ahora ocurre en
+el ciclo `323295` (antes `291137`) — una mejora real del **~11%**,
+bastante menor de lo esperado dado que la brecha total es ~2.36x.
+Investigando por qué la mejora fue tan modesta (con `fprintf` temporal
+en varios puntos de la cadena de llamadas, revertido después): **el
+99% de ambos valores (291137 y 323295) corresponde a UN SOLO DMA real
+grande** (un fill/clear de un buffer — probablemente VRAM o similar,
+disparado por `func_080350b4`/`func_08035128`, parte de la
+inicialización gráfica de `main()`), cuyo origen NO es ROM (es un
+"fill" con valor constante, no una copia) — por eso mi fix de
+wait-state de ROM no lo afecta, y ese DMA específico YA estaba
+calibrado correctamente antes de esta sesión (GBATEK: 2 ciclos por
+unidad, sin wait-state de ROM si el origen no es ROM). El resto del
+código (fetches de instrucción normales) SÍ mejoró con mi fix, pero es
+una fracción pequeña del tiempo total en este tramo específico.
+
+**Hallazgo más profundo, no resuelto en esta sesión — una limitación
+arquitectónica del mecanismo de sincronización, no un simple error de
+calibración de costos:** `cycle_tick()` (y por lo tanto
+`scheduler_tick()`, que pone al día el hardware simulado) solo se
+invoca en labels (`branch_targets` — ver `tools/lifter/codegen.py`),
+y las funciones involucradas en este tramo
+(`func_08025c0c`/`func_080350a4`/`func_080350b4`/`func_08035128`) son
+**estrictamente lineales, sin un solo loop ni label** (confirmado:
+`func_080350b4`, 96 bytes/48 instrucciones THUMB, cero
+`goto`/`while`/llamadas). Esto significa que el CPU ejecuta TODO este
+tramo (incluido el DMA grande) de forma instantánea en términos de
+"ciclos de hardware ya simulado" — el hardware solo se pone al día de
+golpe en el PRÓXIMO label que aparezca más adelante en la cadena de
+llamadas, cruzando potencialmente VARIOS límites de frame de una sola
+vez. **Esto implica que el volcado de "frame N" (`scheduler_set_frame_hook`,
+entrada anterior) puede capturar un estado de memoria que en
+realidad corresponde a trabajo de CPU que, en ciclos reales, ya
+avanzó bastante más allá de ese frame** — una comparación "snapshot
+por frame" no es completamente fiel en tramos largos sin loops. Cerrar
+esto de raíz requeriría más puntos de sincronización (ej. en cada
+`return` de función, o cada N instrucciones) — un cambio de diseño
+mayor, no una calibración puntual, y no se implementó en esta sesión.
+
+**Conclusión práctica:** las dos mejoras de esta entrada son reales y
+correctas (GBATEK), se mantienen, pero NO cierran la divergencia de
+`iwram_sha1` del frame 0 contra la traza golden (confirmado
+re-corriendo `tests/compare_boot_trace.py`: mismo hash exacto que
+antes de estos cambios) — la causa de fondo es más profunda que un
+costo mal calibrado. **136/136 tests, 0 regresiones.** Nueva
+herramienta reutilizable: `tools/trace/irq_handler_copy_probe.lua`.

@@ -46,28 +46,22 @@ CYCLE_SWI = 9           # entrada/salida de modo SVC (el COSTO DEL CUERPO
                         # real de cada swi se cobra aparte, en bios.c)
 
 # Sobrecargo por wait-states de ROM en el FETCH de la instruccion misma
-# (diferido explicitamente en el plan original de este modelo -- ver
-# docs/DECISIONS.md 2026-10-21 "modelar ciclos de CPU", punto 7: "sin
-# implementar ahora... candidato principal si la calibracion muestra
-# que vamos demasiado rapido"). Confirmado que hacia falta: calibrando
-# contra BizHawk real (ver docs/DECISIONS.md 2026-10-21, entrada de
-# calibracion), test_boot alcanzaba una decision de audio real en
-# ~frame 28 de simulacion, mientras que el juego real NUNCA la alcanza
-# en 300 frames reales -- un orden de magnitud de diferencia.
-# GBATEK ("Gamepak Memory Wait Control"): WAITCNT default tras reset es
-# 4,2 (N=4,S=2 ciclos), pero el firmware/SDK de practicamente todo juego
-# real lo reconfigura temprano a un ajuste mas rapido con prefetch
-# habilitado -- el valor real mas comun en carts fabricados es 3,1 con
-# prefetch, que para codigo SECUENCIAL (el caso dominante, los saltos ya
-# llevan su propio castigo via CYCLE_BRANCH) se acerca a 1S+1 extra =
-# 2 ciclos por fetch, contra el 1 ciclo "gratis" de IWRAM (bus de 32
-# bits, sin wait-states) que CYCLE_BASE ya asume. CYCLE_ROM_FETCH_EXTRA
-# modela esa diferencia: SOLO se cobra cuando la instruccion misma vive
-# en ROM (0x08000000-0x09FFFFFF), nunca para el codigo ya copiado a
-# IWRAM en runtime (el handler de IRQ, el mixer de audio, etc. -- ver
-# "Codigo copiado a IWRAM" en docs/HARDWARE.md), que corre a la
-# velocidad real de IWRAM sin wait-states.
-CYCLE_ROM_FETCH_EXTRA = 1
+# -- ver docs/DECISIONS.md 2026-10-21 "modelar ciclos de CPU" (punto 7
+# original) y 2026-10-22 (calibracion real). Un primer intento usó un
+# costo FIJO (calibrado para WAITCNT ya reconfigurado a 3,1) -- pero
+# WAITCNT arranca en su default de reset (N=4 ciclos, GBATEK "Gamepak
+# Memory Wait Control") hasta que el juego lo reconfigura, y ESTA ROM
+# lo hace como el PRIMER acto real de `main()` (confirmado,
+# docs/HARDWARE.md): todo el crt0 + el inicio de `main()` corren bajo
+# el default LENTO en hardware real. Un costo fijo para el valor rapido
+# sobreestimaba la velocidad de ESE tramo por ~2.36x (medido contra
+# BizHawk real, el punto exacto de la copia de `_user_irq_handler` a
+# IWRAM -- docs/DECISIONS.md 2026-10-22). Reemplazado por una llamada
+# real a `cycle_rom_wait_extra()` (src/runtime/cycle_hook.h), que lee
+# el WAITCNT ACTUAL en cada instruccion -- SOLO se emite cuando la
+# instruccion misma vive en ROM (0x08000000-0x09FFFFFF), nunca para el
+# codigo ya copiado a IWRAM en runtime (el handler de IRQ, el mixer de
+# audio, etc. -- ver "Codigo copiado a IWRAM" en docs/HARDWARE.md).
 ROM_BASE = 0x08000000
 ROM_END = 0x0A000000  # exclusivo
 
@@ -107,8 +101,6 @@ def estimate_cycles(insn: Instruction) -> int:
                     n_load += 1
 
     cost = CYCLE_BASE
-    if ROM_BASE <= insn.address < ROM_END:
-        cost += CYCLE_ROM_FETCH_EXTRA
     if n_load:
         cost += CYCLE_LOAD_FIRST + CYCLE_LOAD_EXTRA * (n_load - 1)
     cost += CYCLE_STORE_EACH * n_store
@@ -579,6 +571,8 @@ class FunctionLifter:
             # 2026-10-21) -- toda funcion lo paga, no solo las que tienen
             # loops, por eso va afuera del chequeo de branch_targets.
             self.lines.append(f"    g_cpu_cycles += {estimate_cycles(insn)};")
+            if ROM_BASE <= insn.address < ROM_END:
+                self.lines.append("    g_cpu_cycles += cycle_rom_wait_extra();")
             for op in insn.ops:
                 self._translate_op(insn.address, op)
             per_insn_text[insn.address] = self.lines

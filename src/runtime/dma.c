@@ -61,8 +61,22 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
      * wall-clock, esto hizo explotar g_cpu_cycles a miles de millones.
      * Solo el disparo INMEDIATO (una escritura real de CPU a CNT_H) es
      * trabajo nuevo que el modelo de ciclos no conocia todavia. */
-    uint64_t fifo_special_cost = 2 + (uint64_t)AUDIO_FIFO_REFILL_WORDS * 2u;
-    uint64_t generic_cost = 2 + (uint64_t)count * 2u;
+    /* Wait-state real de ROM (ver src/runtime/cycle_hook.h,
+     * cycle_rom_wait_extra() -- docs/DECISIONS.md 2026-10-22,
+     * calibracion): una transferencia de DMA que LEE de ROM paga el
+     * mismo sobrecargo real por unidad que pagaria la CPU leyendo esos
+     * mismos bytes con LDR/LDM -- GBATEK no distingue el origen del
+     * acceso a memoria para efectos de wait-states. Sin esto, las dos
+     * copias reales de crt0 (ROM->IWRAM/EWRAM, ~5.5KB+10KB, ver
+     * docs/HARDWARE.md) quedaban mucho mas rapidas que en hardware
+     * real -- el costo de ciclos de la CPU ejecutando instrucciones SI
+     * se corrigio (ver cycle_rom_wait_extra en el fetch), pero esta
+     * transferencia es trabajo de HARDWARE (el DMA controller), no
+     * instrucciones lifteadas, asi que necesita su propio cobro. */
+    uint32_t rom_extra_per_unit =
+        (src >= UINT32_C(0x08000000) && src < UINT32_C(0x0A000000)) ? cycle_rom_wait_extra() : 0u;
+    uint64_t fifo_special_cost = 2 + (uint64_t)AUDIO_FIFO_REFILL_WORDS * (2u + rom_extra_per_unit);
+    uint64_t generic_cost = 2 + (uint64_t)count * (2u + rom_extra_per_unit);
 
     /* El protocolo real de EEPROM (ver docs/DECISIONS.md 2026-10-19)
      * transmite 1 bit por cada unidad de 16 bits transferida, siempre
