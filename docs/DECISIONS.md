@@ -3356,3 +3356,60 @@ punto intermedio razonable, no un valor final cerrado.
 (especialmente a 1) es un cambio de filosofía del proyecto, no una
 mejora incremental, y debe decidirse explícitamente con el usuario
 antes de implementarse. **136/136 tests, 0 regresiones.**
+
+### 2026-10-22 (continuación) — HITO: el frame 0 coincide EXACTO con la traza golden real — `PERIODIC_SYNC_INTERVAL=1` + Forced Blank + `DISPCNT` inicial
+
+El usuario, sin tener el conocimiento técnico para evaluar el
+trade-off de la entrada anterior, delegó la decisión explícitamente
+("tu toma las decisiones"). Se decidió bajar
+`PERIODIC_SYNC_INTERVAL` de 16 a **1** (`tools/lifter/codegen.py`):
+`cycle_tick(cpu)` ahora corre después de CADA instrucción, sin
+excepción. Razonamiento: (a) es la única forma de garantizar
+fidelidad 100% del snapshot por frame (ya probado matemáticamente en
+la entrada anterior), (b) el overhead medido es insignificante en la
+práctica — re-lifteado 426/426 (~70s), `ctest` completo sigue
+corriendo en ~7s (136/136), y `test_boot` (120 frames reales) corre
+en 0.6s — nada de esto es un juego interactivo en tiempo real todavía
+(no existe la capa de plataforma SDL de la Fase 6), así que no hay
+ningún requisito de 60 FPS real que este cambio pudiera poner en
+riesgo. El modelo de COSTOS sigue siendo aproximado (no cambia
+`estimate_cycles()`), solo cambió la GRANULARIDAD de cuándo se
+chequea.
+
+**Resultado inmediato: `iwram_sha1`/`ewram_sha1`/`vram_sha1`/
+`palram_sha1`/`oam_sha1` del frame 0 pasaron a coincidir EXACTO con
+la traza golden** (confirmado con `tests/compare_boot_trace.py`) — la
+única divergencia restante era `screen_sha1`.
+
+**Investigada y corregida la divergencia de pantalla, un bug real
+nuevo (NO relacionado con ciclos):** comparando los píxeles crudos
+(`frame0_screen.bin` nuestro vs el PNG real decodificado de BizHawk),
+hardware real muestra la pantalla **completamente BLANCA** en el
+frame 0; nuestra simulación mostraba **completamente NEGRA**. Causa:
+`DISPCNT` (`0x04000000`, GBATEK "LCD I/O Registers") tiene el bit 7
+("Forced Blank" — fuerza la pantalla a blanco puro, sin dibujar nada
+de VRAM/paleta/OAM, hasta que el juego lo desactiva una vez que
+termina de configurar los gráficos) **activado por el BIOS real antes
+de que el juego tome control** — exactamente el mismo patrón de bug
+ya encontrado con `KEYINPUT` (ver la entrada "GIRO MAYOR" de esta
+sesión): el `memset` genérico de `bus_init()` deja `DISPCNT` en
+`0x0000` (Forced Blank desactivado, mostrando el backdrop de la
+paleta — también en `0x0000` = negro), en vez del valor real de
+reposo. **Corregido con dos cambios:**
+1. `src/runtime/compositor.c`: implementado el bit de Forced Blank —
+   si está activo, el framebuffer se llena de blanco puro (`0x7FFF`
+   BGR555) y se retorna sin dibujar nada más (GBATEK: Forced Blank
+   ignora TODAS las capas).
+2. `src/runtime/bus.c`, `bus_init()`: `mem_write16(0x04000000, 0x0080)`
+   junto al fix de `KEYINPUT` ya existente — mismo criterio, mismo
+   patrón.
+
+**Resultado final: el frame 0 completo (las 6 regiones del
+`CSV_HEADER`) coincide EXACTO con `tests/golden/boot_120.csv` —
+primera vez que esto pasa en toda la Fase 5.** La comparación ahora
+reporta su primera divergencia real en el **frame 1** (`ewram_sha1`),
+consistente con el criterio de Fase 2 ("corrigiendo la primera
+divergencia cada vez") — queda como el próximo paso real, no
+investigado en esta entrada.
+
+**136/136 tests, 0 regresiones.**

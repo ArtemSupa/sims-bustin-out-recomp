@@ -108,6 +108,19 @@ int bus_init(const char *rom_path) {
      * input real todavía). El valor real de reposo es 0xFFFF. */
     mem_write16(UINT32_C(0x04000130), UINT16_C(0xFFFF));
 
+    /* DISPCNT (0x04000000, GBATEK "LCD I/O Registers"): el BIOS real
+     * deja la pantalla en "Forced Blank" (bit7, `0x0080`) antes de que
+     * el juego tome control -- confirmado comparando contra la traza
+     * golden de la Fase 2 (docs/DECISIONS.md 2026-10-22): hardware
+     * real muestra pantalla BLANCA en el frame 0 (antes de que `main()`
+     * termine de configurar los gráficos), mientras que el `memset` de
+     * `g_io` arriba lo deja en `0x0000` -- sin Forced Blank, el
+     * compositor (ver `compositor_render_frame()`) renderiza el
+     * backdrop de la paleta (también en `0x0000` = negro) en vez del
+     * blanco real. El juego mismo desactiva este bit una vez que
+     * termina su configuración gráfica (patrón estándar del AGB SDK). */
+    mem_write16(UINT32_C(0x04000000), UINT16_C(0x0080));
+
     free(g_rom);
     g_rom = NULL;
     g_rom_size = 0;

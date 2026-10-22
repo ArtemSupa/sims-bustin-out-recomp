@@ -434,15 +434,32 @@ Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
     `PERIODIC_SYNC_INTERVAL` queda como perilla real (bajarlo mejora
     fidelidad, sube el costo) — 16 es un punto intermedio, no cerrado.
     **136/136 tests, 0 regresiones.**
+  - **HITO (2026-10-22, ver `docs/DECISIONS.md` misma fecha): el
+    frame 0 coincide EXACTO con la traza golden real — primera vez en
+    toda la Fase 5.** El usuario delegó la decisión sobre
+    `PERIODIC_SYNC_INTERVAL`; se bajó a **1** (cada instrucción) —
+    overhead medido insignificante (`ctest` completo ~7s, `test_boot`
+    120 frames ~0.6s; no hay todavía nada corriendo en tiempo real que
+    este cambio pudiera arriesgar). Esto hizo coincidir EWRAM/IWRAM/
+    VRAM/PALRAM/OAM del frame 0 exacto. La única divergencia restante
+    (pantalla) resultó ser un bug real nuevo, no relacionado con
+    ciclos: `DISPCNT` bit7 ("Forced Blank", GBATEK) debe estar
+    ACTIVADO por el BIOS real antes de que el juego tome control
+    (pantalla blanca hasta que el juego configure los gráficos) —
+    mismo patrón de bug que `KEYINPUT`. Corregido con dos cambios:
+    `compositor.c` ahora implementa Forced Blank (pantalla blanca
+    pura, ignora todas las capas), y `bus_init()` inicializa
+    `DISPCNT=0x0080` igual que ya hace con `KEYINPUT`. **Resultado:
+    las 6 regiones del frame 0 coinciden EXACTO con la traza golden.**
+    La primera divergencia real ahora aparece en el **frame 1**
+    (EWRAM) — próximo paso. **136/136 tests, 0 regresiones.**
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **Decidir explícitamente con el usuario si vale la pena bajar
-   `PERIODIC_SYNC_INTERVAL` más (hasta 1 = cycle-exact de facto) para
-   seguir cerrando la fidelidad del snapshot por frame** — es un
-   cambio de filosofía del proyecto, no una mejora incremental más;
-   la relación costo/beneficio (overhead de rendimiento vs. fidelidad
-   de comparación contra la traza golden) debe decidirse a propósito.
+1. **Investigar la divergencia real de EWRAM en el frame 1**
+   (`tests/compare_boot_trace.py tests/golden/boot_120.csv`) — el
+   frame 0 ya coincide exacto, este es el nuevo primer punto de
+   divergencia real a corregir.
 2. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 

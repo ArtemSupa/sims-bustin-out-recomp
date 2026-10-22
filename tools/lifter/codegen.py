@@ -91,7 +91,7 @@ ROM_END = 0x0A000000  # exclusivo
 # entre syncs, bastante grande para no agregar overhead medible en el
 # camino comun (la enorme mayoria de instrucciones no dispara ESTE
 # chequeo, solo 1 de cada 16).
-PERIODIC_SYNC_INTERVAL = 16
+PERIODIC_SYNC_INTERVAL = 1
 
 # Opcodes de control de flujo real: su primer input puede ser una
 # direccion RAM (el DESTINO del salto/llamada), que no es una lectura de

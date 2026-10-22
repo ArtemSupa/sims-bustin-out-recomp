@@ -56,6 +56,23 @@ void compositor_render_frame(uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_
     uint16_t dispcnt = mem_read16(REG_DISPCNT);
     uint32_t mode = (uint32_t)(dispcnt & DISPCNT_MODE_MASK);
 
+    /* Forced Blank (DISPCNT bit7, GBATEK "LCD I/O Registers"): fuerza
+     * la pantalla a BLANCO PURO (no negro, no el backdrop) sin dibujar
+     * nada de VRAM/paleta/OAM -- el hardware real lo usa típicamente
+     * durante el arranque, antes de que el juego termine de configurar
+     * los gráficos (confirmado real: la traza golden de la Fase 2
+     * muestra pantalla blanca en el frame 0, antes de esto nuestro
+     * compositor ignoraba el bit por completo y mostraba el backdrop
+     * -- ver docs/DECISIONS.md 2026-10-22). */
+    if (dispcnt & UINT16_C(0x0080)) {
+        for (int y = 0; y < GBA_SCREEN_HEIGHT; y++) {
+            for (int x = 0; x < GBA_SCREEN_WIDTH; x++) {
+                framebuffer[y][x] = UINT16_C(0x7FFF);
+            }
+        }
+        return;
+    }
+
     /* Color de "backdrop" (GBATEK): paleta de fondo, entrada 0 -- se
      * ve donde ningún fondo ni sprite cubre el píxel. */
     uint16_t backdrop = mem_read16(BG_PALETTE_BASE);
