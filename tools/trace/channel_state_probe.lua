@@ -46,12 +46,13 @@ memory.usememorydomain("System Bus")
 local hit_count = 0
 local function on_hit()
     hit_count = hit_count + 1
+    local b2 = memory.read_u8(CHAN_ADDR + 0x2)
     local b1e = memory.read_u8(CHAN_ADDR + 0x1e)
     local b1f = memory.read_u8(CHAN_ADDR + 0x1f)
     local b20 = memory.read_u8(CHAN_ADDR + 0x20)
     local b21 = memory.read_u8(CHAN_ADDR + 0x21)
-    logln(string.format("HIT #%d frame=%d: [+0x1e]=0x%02x [+0x1f]=0x%02x [+0x20]=0x%02x [+0x21]=0x%02x",
-        hit_count, emu.framecount(), b1e, b1f, b20, b21))
+    logln(string.format("HIT #%d frame=%d: [+0x2]=0x%02x [+0x1e]=0x%02x [+0x1f]=0x%02x [+0x20]=0x%02x [+0x21]=0x%02x",
+        hit_count, emu.framecount(), b2, b1e, b1f, b20, b21))
 end
 local ok, err = pcall(function()
     event.onmemoryexecute(on_hit, 0x0802401c, "csp_0802401c")
@@ -64,6 +65,20 @@ local ok2 = pcall(function()
     event.onmemoryexecute(on_hit_8, 0x030009b0, "csp_030009b0")
 end)
 
+-- Watch de ESCRITURA real sobre todo el struct de 0x2c bytes (stride
+-- real del pool, confirmado en generated/func_03000094.c) -- no solo
+-- lectura puntual, para ver CUANDO (si acaso) el hardware real escribe
+-- algo ahi, no solo si queda en 0 en los puntos ya muestreados.
+local write_log = {}
+local function on_any_write(addr, val)
+    write_log[#write_log + 1] = string.format("WRITE frame=%d addr=0x%x val=0x%x", emu.framecount(), addr, val)
+end
+for off = 0, 0x2b do
+    pcall(function()
+        event.onmemorywrite(on_any_write, CHAN_ADDR + off, "csp_write_" .. tostring(off))
+    end)
+end
+
 for frame = 0, NUM_FRAMES - 1 do
     if inputs[frame] then
         joypad.set(inputs[frame])
@@ -71,6 +86,10 @@ for frame = 0, NUM_FRAMES - 1 do
     emu.frameadvance()
 end
 
-logln(string.format("Fin: %d hits en 0x0802401c, %d hits en 0x030009b0, en %d frames", hit_count, hit8, NUM_FRAMES))
+for _, line in ipairs(write_log) do
+    logln(line)
+end
+logln(string.format("Fin: %d hits en 0x0802401c, %d hits en 0x030009b0, %d escrituras reales al struct, en %d frames",
+    hit_count, hit8, #write_log, NUM_FRAMES))
 out:close()
 client.exitCode(0)

@@ -614,21 +614,26 @@ cerrarse del todo, así que puede haber glitches sutiles.
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **BLOQUEADOR ACTUAL: encontrar por qué el buscador de "slot libre"
-   de `func_03000094` (línea de la escritura hardcodeada de voz=8:
-   `generated/func_03000094.c:643-655`, confirmada con un watchpoint de
-   hardware de `gdb` — mucho más rápido que un breakpoint condicional)
-   elige una dirección de canal EWRAM distinta a la que elige el
-   hardware real** — ver `docs/DECISIONS.md` 2026-10-22 (dos entradas:
-   "RECONECTADO con el dead-end 'voz 8' original" + la de seguimiento
-   con la línea exacta). Ya confirmado: AMBOS lados escriben el mismo
-   `8` hardcodeado (no es "si escribe", es "a qué slot") — el hardware
-   real toma la misma decisión de alto nivel (K=0 → "voz 8") pero
-   aloca/usa un slot distinto. Próximo paso concreto: comparar el
-   ESTADO COMPLETO del pool de hasta 32 slots (cuáles aparecen
-   ocupados) entre nuestro modelo y hardware real, justo ANTES de que
-   el loop de búsqueda corra — probablemente conectado con el alocador
-   de free-list ya investigado antes (`func_08027b88`/`func_08027830`).
+1. **BLOQUEADOR ACTUAL: "voz 8" se dispara en nuestro modelo (hardcodeo
+   en `generated/func_03000094.c:643-655`) de forma AUTÓNOMA — NO
+   depende del input del usuario (confirmado corriendo `sims_play` sin
+   tocar ninguna tecla, igual se dispara)** — ver `docs/DECISIONS.md`
+   2026-10-22, entrada "GIRO IMPORTANTE". **La hipótesis anterior ("el
+   pool de canales ya está divergido") quedó DESCARTADA con evidencia
+   real**: el slot 0 en hardware real se escribe UNA sola vez (frame 1,
+   memset de arranque, todo en `0x00`) y nunca más se toca — está
+   tan libre como en nuestro modelo. Hipótesis nueva, más simple:
+   algún evento de audio autónomo (probable jingle/sonido de menú) se
+   dispara en un momento donde nuestro modelo no encuentra voces
+   libres REALES (cae al fallback hardcodeado de voz 8), mientras que
+   hardware real, en el punto equivalente, sí encuentra una voz
+   disponible. **Importante para el próximo paso: las corridas de
+   `sims_play` bajo `gdb` NO son deterministas en ciclos absolutos**
+   (ritma frames con reloj de pared real, `SDL_Delay` — confirmado:
+   el mismo breakpoint disparó en ciclos muy distintos en corridas
+   repetidas) — hace falta un arnés determinista (estilo
+   `test_boot.c`, sin capa de plataforma real-time) con input agregado
+   para poder comparar ciclo a ciclo contra BizHawk con rigor.
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`

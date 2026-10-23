@@ -4220,3 +4220,63 @@ equivalente es el camino más directo, siguiendo el mismo patrón ya
 usado hoy. **136/136 tests, 0 regresiones** — ningún archivo fuente
 quedó modificado por esta investigación (pura instrumentación de
 `gdb`, nunca commiteada).
+
+## 2026-10-22 (continuación) — GIRO IMPORTANTE: la hipótesis del "pool de canales divergido" queda DESCARTADA con evidencia real — "voz 8" NO depende del input del usuario, y las corridas de `sims_play` bajo `gdb` no son deterministas
+
+Siguiendo el próximo paso ya documentado, se extendió
+`tools/trace/channel_state_probe.lua` para vigilar TODO el struct del
+slot 0 (44 bytes, el stride real confirmado en
+`generated/func_03000094.c`: el loop de búsqueda avanza `lr += 0x2c`)
+con `event.onmemorywrite`, no solo una lectura puntual.
+
+**Resultado real: el hardware real escribe el slot 0 completo (los 44
+bytes) exactamente UNA VEZ, en el frame 1, y SIEMPRE con `0x00`** — la
+inicialización/memset de arranque del pool, nada más. **Nunca más se
+toca en los 900 frames siguientes.** Esto **descarta directamente** la
+hipótesis de la entrada anterior ("el slot 0 ya está ocupado en
+hardware real por una asignación previa") — el slot 0 real queda
+completamente libre (occupancy byte en `+0x2` = `0`) durante toda la
+ventana observada, igual que en nuestro modelo.
+
+**Segundo hallazgo, más importante: la rama que hardcodea voz=8
+(`func_03000094`, línea `643`-`655`) se dispara en nuestro modelo
+INCLUSO SIN NINGÚN INPUT DEL USUARIO** — confirmado corriendo
+`sims_play.exe` bajo `gdb` sin tocar ninguna tecla. Esto **invalida la
+premisa central de las dos entradas anteriores** (que esta rama
+estuviera conectada a la secuencia "confirmar idioma"): el disparo real
+es **autónomo** (muy probablemente un jingle/sonido de arranque del
+menú, independiente del botón A) — la correlación con `K==0` y el
+input de confirmar que parecía encajar antes era casualidad de
+*timing*, no una relación causal real.
+
+**Tercer hallazgo, metodológico, importante para cualquier
+investigación futura con `sims_play`:** el mismo breakpoint
+(`func_03000094.c:655`), corrido varias veces bajo `gdb` sin ningún
+cambio de código ni de input, disparó en **ciclos de CPU distintos
+cada vez** (`42814027`, `267530827`, `151801675`) — una variación de
+hasta ~6x entre corridas. **Causa real: `sims_play` (a diferencia de
+`test_boot`/BizHawk, ambos deterministas) ritma los frames con
+`SDL_GetPerformanceCounter`/`SDL_Delay` (reloj de PARED real, ver
+`src/platform/sdl_platform.c`) — el momento exacto en que `gdb` logra
+adjuntarse y arrancar el proceso varía un poco cada vez (overhead de
+disco/SO), así que la cantidad de frames "reales" ya transcurridos en
+el momento en que se dispara cualquier breakpoint también varía.**
+Esto significa: **comparar conteos de ciclos absolutos entre corridas
+de `sims_play` bajo `gdb` no es fiable** — cualquier comparación
+cuantitativa rigurosa (como las de hoy) necesita un arnés determinista
+(estilo `test_boot.c`, sin capa de plataforma real-time) con soporte de
+input agregado, no `sims_play.exe` directo.
+
+**Estado: la investigación de "voz 8" queda abierta de nuevo, con una
+hipótesis más simple y más prometedora que la del pool divergido —
+algún evento de audio AUTÓNOMO (no disparado por el usuario) se
+dispara en un momento donde nuestro modelo no encuentra voces libres
+reales (forzando el fallback hardcodeado de voz 8), mientras que
+hardware real, en el punto equivalente, sí encuentra una voz real
+disponible y nunca cae en ese fallback.** Próximo paso real: construir
+un arnés determinista (no `sims_play`) que reproduzca la secuencia de
+arranque + intro sin reloj de pared, para poder comparar ciclo a ciclo
+de verdad contra BizHawk, igual que ya se hace con `test_boot.c` para
+el arranque puro. **136/136 tests, 0 regresiones** — nuevamente, pura
+investigación, ningún archivo fuente modificado (solo
+`tools/trace/channel_state_probe.lua`, extendido).
