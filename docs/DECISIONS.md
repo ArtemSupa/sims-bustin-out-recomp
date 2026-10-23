@@ -4425,3 +4425,114 @@ el estado del pool de canales de audio contra BizHawk real en el
 momento exacto antes de que `func_03000094` busque un slot libre —
 el paso que ya estaba documentado como pendiente, ahora por fin
 posible con rigor.
+
+## 2026-10-22 (continuación) — Causa raíz de "voz 8" empujada un nivel más abajo de nuevo: NO es `func_03000094` (el "asignador") — es que `func_0802401c` ni siquiera debería llamar a la cadena que termina ahí; localizado hasta el `mem_write16` exacto que pone el bit equivocado
+
+Con el arnés determinista nuevo (entrada anterior), se retomó el
+"próximo paso" documentado y se encontró que la pregunta estaba mal
+planteada: no hacía falta comparar el pool de 32 slots (todos daban
+libres en ambos lados, ver abajo) — la pregunta real era **si hardware
+real llega siquiera a intentar asignar un canal en este punto.**
+
+**Paso 1 — dump del pool completo (gdb, `BOOT_INPUT_CSV=tools/trace/
+inputs/to_main_menu.csv`, único breakpoint real porque `func_03000094`
+corre UNA sola vez antes del crash en nuestro modelo):** los 32 slots
+del pool (`TABLE_BASE=0x020008b4`, stride `0x2c`) dan **todos
+"ocupación=0" (libres)** en nuestro modelo en el momento de la
+llamada — contradice la hipótesis de que el asignador "no encuentra
+nada libre": si hay 32 slots libres, cualquier búsqueda normal
+encontraría el primero. Esto ya indicaba que `func_03000094` no hace
+una búsqueda simple de los 32 slots en este caso — tiene un camino
+rápido basado en un parámetro (`r2`) que indexa un slot específico
+directo (`lr = TABLE_BASE + (r2&0xff)*0x2c`), y el hardcodeo de voz=8
+depende de un test de bits (`r2 = r0 & r1`, ya documentado antes) que
+en esta llamada da `r0=1, r1=2` → AND=0 → toma el camino de fallo.
+
+**Paso 2 — ¿de dónde salen `r0=1` y `r1=2`?** `r1=2` resultó ser un
+byte constante de una tabla embebida en ROM/IWRAM copiado tal cual
+(mismo para ambos lados, no es sospechoso). `r0=1` sale de un contador
+de secuencia real en IWRAM `0x03000600` (apuntado por
+`0x30002dc`), que vale `0` antes de esta llamada y se incrementa a `1`
+— es decir, **esta es la PRIMERA vez que se ejecuta esta ruta desde el
+arranque.** Con esto no alcanzaba para saber si el contador "debería"
+empezar distinto en hardware real.
+
+**Paso 3 — el giro real: `func_03000094` NUNCA se ejecuta en hardware
+real.** Nuevo probe de BizHawk (`tools/trace/voice_alloc_probe.lua`,
+SaveRAM limpio confirmado antes de correr): watch simultáneo sobre
+`0x03000094` (el asignador) y, de control, `0x0802401c` (ya confirmado
+que SÍ corre 427-431 veces). Resultado en 900 frames reales: **`
+0x0802401c` = 431 llamadas (control correcto), `0x03000094` = 0
+llamadas.** Osea, el problema NUNCA estuvo dentro del asignador — está
+en si se llega a invocarlo siquiera.
+
+**Paso 4 — ¿en qué eslabón de la cadena diverge?** Backtrace real de
+`gdb` en nuestro modelo: `func_0802401c` → `func_08040ffc` →
+`func_0804c878` (dispatch indirecto) → `func_030002ec` (dispatch
+indirecto) → `func_03000094`. Se extendió el probe para vigilar los 3
+eslabones intermedios: **los 4 (`0x03000094`, `0x08040ffc`,
+`0x0804c878`, `0x030002ec`) dan 0 llamadas en hardware real, mientras
+`0x0802401c` (control) da 81 en 200 frames.** La divergencia está
+DENTRO de `func_0802401c` mismo: decide si llamar a `func_08040ffc` o
+no, según un bitmask de 16 bits leído de una tabla de despacho de
+eventos en IWRAM (`generated/func_0802401c.c` líneas 26-119): lee
+`TABLE_A=mem_read32(0x8024040)` (ROM, apunta a IWRAM `0x03004250`),
+`ptr=mem_read32(0x8024044)` (ROM, apunta a IWRAM `0x030040e0`),
+`selector_byte=mem_read8(ptr+49)`, y usa
+`bitmask=mem_read16(TABLE_A+selector_byte*2)`. Si `bitmask&0x1` →
+llama a `func_08040ffc` (la cadena completa hasta el crash). Si
+`bitmask&(0x2|0x4)` → llama a `func_08024114` (camino seguro, sin
+`func_08040ffc`). Si `bitmask&0xc0` → otra rama con `func_08040ffc`
+también. Si ningún bit → no-op.
+
+**Paso 5 — localizado el valor exacto que diverge:** nuevo probe
+(`tools/trace/event_selector_probe.lua`, mismo patrón, SaveRAM
+limpio): en hardware real, en las primeras 20 llamadas reales
+(frames 40 a 77), **`selector_byte` es `0x00` — IDÉNTICO a nuestro
+modelo** — pero **`bitmask` da `0x0000` en TODAS, mientras en nuestro
+modelo da `0xfc01`** (bit0 SET → dispara el camino del crash). Mismas
+direcciones (`TABLE_A=0x03004250`, `ptr=0x030040e0`,
+`sel_addr=0x03004111`), mismo índice, **valor distinto en la tabla**.
+
+**Paso 6 — ¿de dónde sale ese `0xfc01`?** No es basura sin inicializar
+(IWRAM se memsetea a 0 en `bus_init()`, confirmado). Watchpoint de
+hardware de `gdb` sobre `g_iwram[0x4250]` (seteado DESPUÉS de
+`bus_init()` corre — seteado antes del `run` no engancha, lección
+nueva) encontró la única escritura real antes del crash:
+`mem_write16(0x03004250, 0xfc01)` en `generated/func_0801f168.c:978`,
+llamada desde `func_08027cac` (el loop principal del juego, línea 447)
+→ `func_0801f168(r0=0x1, r1=0x030042d0, r2=0x03001da0, r3=0x1)`. Dentro
+de esa función, el patrón en la línea de escritura es un clásico
+read-modify-write "limpiar bits reconocidos" (`r2 = r2 & ~r3`, mismo
+truco XOR+AND ya visto en otras funciones de este motor) — pero en
+esta llamada puntual `r3` (máscara a limpiar) termina en `0`, así que
+no limpia nada: el valor `0xfc01` sale de ANTES de esa línea, de la
+lógica interna de `func_0801f168` que convierte el `event_id=1`
+(parámetro `r0` de entrada) en un bitmask — todavía sin rastrear hasta
+el bit exacto que produce el `0xFC` del byte alto (la parte
+sospechosa: bit0=1 es consistente con "event_id=1", pero el byte alto
+`0xFC` no tiene explicación encontrada todavía).
+
+**Estado: NO resuelto, pausado en un punto sólido.** La pregunta ya no
+es "por qué el asignador falla" (eso fue un callejón sin salida
+parcial, aunque todo lo documentado ahí sigue siendo cierto como
+mecanismo) sino: **¿por qué `func_08027cac` (el loop principal) llama
+a `func_0801f168(event_id=1, ...)` en este punto del arranque, cuando
+hardware real aparentemente no lo hace (o lo hace con argumentos que
+no ponen el bit0)?** Candidato más fuerte, sin confirmar: alguna
+condición previa en `func_08027cac` (quizás ligada al mismo campo de
+estado de Sappy/M4A en `0x03005d90` ya investigado antes, o a un
+contador/temporizador que en nuestro modelo ya cumplió su condición de
+disparo y en hardware real todavía no, por la brecha de calibración de
+ciclos de ~5.5% ya conocida) decide si hacer esta llamada. Próximo
+paso concreto: inspeccionar con `gdb` el call site real en
+`func_08027cac` (alrededor de la línea 447 de
+`generated/func_08027cac.c`) para ver qué condición puntual decide
+llamar a `func_0801f168` con estos argumentos, y comparar esa condición
+(probablemente un contador o un flag leído de memoria) contra
+hardware real.
+
+Herramientas nuevas, reutilizables: `tools/trace/voice_alloc_probe.lua`,
+`tools/trace/event_selector_probe.lua`. **136/136 tests, 0
+regresiones** — investigación pura, sin tocar `generated/` ni
+`src/runtime/`.

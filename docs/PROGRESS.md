@@ -632,10 +632,22 @@ cerrarse del todo, así que puede haber glitches sutiles.
    salida byte-idéntica), y **reproduce el bug de punta a punta**
    (`dispatch_call(): 0x00000000`, salto a NULL, con
    `BOOT_FRAME_LIMIT=60 BOOT_INPUT_CSV=tools/trace/inputs/to_main_menu.csv`).
-   **Próximo paso real, ahora desbloqueado:** comparar con este arnés,
-   ciclo a ciclo, el estado del pool de canales de audio contra BizHawk
-   real en el momento exacto antes de que `func_03000094` busque un
-   slot libre.
+   **ACTUALIZADO (misma fecha, entrada siguiente en DECISIONS.md):** ya
+   se usó el arnés para esa comparación — el pool de 32 slots da LIBRE
+   en ambos lados (no era el problema). El hallazgo real: hardware real
+   **NUNCA ejecuta `func_03000094` ni la cadena que lleva ahí**
+   (`func_08040ffc`/`func_0804c878`/`func_030002ec`, 0 llamadas en 900
+   frames reales, confirmado con `tools/trace/voice_alloc_probe.lua`).
+   La divergencia está DENTRO de `func_0802401c`: lee un bitmask de
+   eventos de IWRAM `0x03004250` que en hardware real vale `0x0000`
+   pero en nuestro modelo vale `0xfc01` (bit0 set → dispara la cadena
+   del crash) — confirmado con `tools/trace/event_selector_probe.lua`.
+   Ese `0xfc01` lo escribe `func_0801f168` (línea 978), llamada desde
+   `func_08027cac` (el loop principal) con `event_id=1`. **Próximo paso
+   real:** inspeccionar con `gdb` qué condición en `func_08027cac`
+   (~línea 447) decide llamar a `func_0801f168(event_id=1, ...)` en
+   este punto, y por qué hardware real no la toma (o la toma con otros
+   argumentos).
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`
