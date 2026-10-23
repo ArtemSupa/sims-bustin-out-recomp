@@ -43,6 +43,16 @@ void platform_init(const char *window_title) {
         fprintf(stderr, "platform_init: SDL_CreateTexture fallo: %s\n", SDL_GetError());
         exit(1);
     }
+    /* Bug real reportado por el usuario: la ventana a veces se abre
+     * SIN foco real de teclado del SO (tipico al lanzar un proceso
+     * GUI desde una terminal en Windows -- el foco se lo queda la
+     * terminal) -- SDL_GetKeyboardState() refleja el estado interno
+     * de SDL, que solo se actualiza con eventos de teclado REALES del
+     * SO, así que sin foco, ninguna tecla real llega aunque el
+     * usuario la este apretando de verdad. SDL_RaiseWindow() fuerza
+     * el pedido de foco (en Windows, vía SetForegroundWindow) justo
+     * después de crear la ventana. */
+    SDL_RaiseWindow(g_window);
     g_perf_freq = SDL_GetPerformanceFrequency();
     g_next_frame_perf = SDL_GetPerformanceCounter();
 }

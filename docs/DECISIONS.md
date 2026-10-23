@@ -4280,3 +4280,32 @@ de verdad contra BizHawk, igual que ya se hace con `test_boot.c` para
 el arranque puro. **136/136 tests, 0 regresiones** — nuevamente, pura
 investigación, ningún archivo fuente modificado (solo
 `tools/trace/channel_state_probe.lua`, extendido).
+
+## 2026-10-22 (continuación) — Bug real de UX corregido: la ventana de `sims_play` a veces se abría sin foco real de teclado del SO
+
+El usuario reportó que, en varias corridas reales, la ventana se abría
+y el input no hacía nada — no era percepción: la misma automatización
+de pruebas de esta sesión (`SendKeys` de PowerShell) necesitaba forzar
+el foco de la ventana explícitamente (`AppActivate`/`SetForegroundWindow`)
+para que cualquier tecla simulada llegara a tener efecto, a veces
+fallando incluso con eso. **Causa real**: `SDL_GetKeyboardState()`
+(usada por `read_keys_from_keyboard()`, `src/platform/sdl_platform.c`)
+refleja el estado interno de SDL, que solo se actualiza con eventos de
+teclado REALES del sistema operativo — sin foco de ventana, el SO
+nunca entrega esos eventos, así que ninguna tecla real llega aunque el
+usuario la esté apretando de verdad. Lanzar un proceso GUI desde una
+terminal en Windows es un caso clásico donde la ventana nueva no roba
+el foco automáticamente (la terminal se lo queda).
+
+**Corregido**: `SDL_RaiseWindow(g_window)` justo después de crear la
+ventana en `platform_init()` — pide el foco explícitamente (en
+Windows, internamente vía `SetForegroundWindow`). **Verificado real:
+antes del fix, `GetForegroundWindow()` (API de Windows) no apuntaba
+siempre al proceso de `sims_play`; después del fix, apunta a
+`sims_play` de inmediato al arrancar, sin ninguna acción manual** —
+confirmado además con una tecla real simulada SIN forzar el foco a
+mano (algo que antes de este fix jamás funcionaba en las pruebas de
+esta sesión): el cursor del menú se movió al toque. **136/136 tests, 0
+regresiones** (código de plataforma, no cubierto por ningún test
+automatizado — verificación real, visual, como corresponde a una capa
+que no tiene arnés de test propio todavía).
