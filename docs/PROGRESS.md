@@ -643,11 +643,17 @@ cerrarse del todo, así que puede haber glitches sutiles.
    pero en nuestro modelo vale `0xfc01` (bit0 set → dispara la cadena
    del crash) — confirmado con `tools/trace/event_selector_probe.lua`.
    Ese `0xfc01` lo escribe `func_0801f168` (línea 978), llamada desde
-   `func_08027cac` (el loop principal) con `event_id=1`. **Próximo paso
-   real:** inspeccionar con `gdb` qué condición en `func_08027cac`
-   (~línea 447) decide llamar a `func_0801f168(event_id=1, ...)` en
-   este punto, y por qué hardware real no la toma (o la toma con otros
-   argumentos).
+   `func_08027cac` (el loop principal) con `event_id=1`.
+   **ACTUALIZADO 2026-10-23:** se confirmó con BizHawk real + input
+   scripteado (`to_main_menu.csv`) que hardware real llama a
+   `func_0801f168` con los MISMOS argumentos exactos
+   (`r0=1,r1=0x30042d0,r2=0x3001da0,r3=1`) y dejó la tabla sin tocar —
+   el bug está DENTRO de `func_0801f168`, no en el call-site. Acotado a
+   un loop de swap/reordenamiento en `generated/func_0801f168.c`
+   líneas 205-774 (`r2` entra como `0x3001da0` y sale como `0xfc01` ahí
+   adentro). **Próximo paso real:** auditar ese loop instrucción por
+   instrucción contra la semántica ARM/Thumb real (candidato más
+   probable: una comparación de signo/orden mal lifteada).
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`

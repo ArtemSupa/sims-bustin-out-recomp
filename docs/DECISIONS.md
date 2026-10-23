@@ -4573,3 +4573,58 @@ Fase 5, `func_08024138`/`func_0801f5c8`) hasta `func_08027cac` línea
 **136/136 tests, 0 regresiones** — solo se corrió el binario existente
 con distintas variables de entorno, ningún archivo fuente tocado por
 este hallazgo puntual.
+
+## 2026-10-23 (continuación) — "Voz 8" localizada hasta DENTRO de `func_0801f168`: con argumentos IDÉNTICOS a hardware real, el bug está en un loop de swap/reordenamiento, no en el call-site
+
+Siguiendo la pista de la entrada anterior, se extendió
+`tools/trace/event_selector_probe.lua` para loguear los argumentos
+reales de entrada a `func_0801f168` (vía `emu.getregister`, con
+`ESP_INPUTS` para aplicar `to_main_menu.csv` en BizHawk real — SaveRAM
+limpio confirmado y re-limpiado después de un descuido que lo
+contaminó entre dos corridas consecutivas, ver
+[[feedback_bizhawk_saveram_contamination]]).
+
+**Resultado clave: hardware real llama a `func_0801f168` con
+EXACTAMENTE los mismos argumentos que nuestro modelo**
+(`r0=0x1, r1=0x030042d0, r2=0x03001da0, r3=0x1`, frame 49 en ambos
+lados) **y el mismo "gate" de entrada** (`mem_read16(0x3004258)=0`,
+también descartado como causa). Pese a input idéntico, **hardware real
+deja la tabla en `0x0000` (sin cambios) y nuestro modelo escribe
+`0xfc01`.** Esto descarta por completo la hipótesis de la entrada
+anterior (una condición previa en `func_08027cac` decidiendo mal si
+llamar) — el bug está DENTRO de `func_0801f168` mismo: misma entrada,
+salida distinta = error real de lifting/traducción en esta función
+puntual, no una decisión de alto nivel divergente.
+
+**Rastreo con breakpoints en cada label de `func_0801f168.c`
+(`L_0801f184` → `L_0801f1a8` → `L_0801f25c` → ...):** `r2` entra como
+`0x03001da0` (el puntero original) y para cuando se llega a
+`L_0801f25c` ya vale `0xfc01` — el cambio ocurre dentro del bloque
+`L_0801f1a8` (líneas 205-774), que es un **loop con patrón de
+swap/intercambio** entre dos arreglos en IWRAM apuntados por `r4`/`r5`
+(lectura de `mem_read16`, escritura cruzada, XOR de valores — patrón
+clásico de intercambio de dos elementos, probablemente reordenando una
+cola de eventos pendientes por prioridad cada vez que se encola uno
+nuevo). Es una función larga (1210 líneas generadas) con aritmética de
+índices real (`r6` como contador, `r6<<1` como offset de 16 bits) —
+no se terminó de auditar instrucción por instrucción esta sesión.
+
+**Estado: la causa raíz está ahora acotada a una sola función y un
+solo bloque de ~570 líneas generadas (líneas 205-774 de
+`generated/func_0801f168.c`), con un caso de prueba 100% reproducible
+y determinista para verificar cualquier fix** (`BOOT_FRAME_LIMIT=60
+BOOT_INPUT_CSV=tools/trace/inputs/to_main_menu.csv`, comparar contra
+`r2` en `L_0801f25c` que en hardware real estaria dando otra cosa que
+no sea `0xfc01` — todavía no se confirmó el valor "correcto" real
+porque el loop nunca llega a tocar la tabla en hardware real, así que
+el equivalente observable es simplemente "sale del loop sin haber
+escrito nada en 0x03004250"). Próximo paso real: auditar a mano, o con
+`gdb` paso a paso, el loop de intercambio completo (líneas 205-774)
+contra la semántica ARM/Thumb real documentada, buscando un error
+clásico de signo/orden en una comparación (candidato más probable para
+este tipo de bug de lifting).
+
+**136/136 tests, 0 regresiones.** Herramienta extendida:
+`tools/trace/event_selector_probe.lua` (ahora soporta input real vía
+`ESP_INPUTS` y loguea argumentos de `func_0801f168` + el gate de
+entrada).
