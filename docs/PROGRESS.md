@@ -679,11 +679,23 @@ cerrarse del todo, así que puede haber glitches sutiles.
    de su límite real (`r8=0x114=276`). Confirma al 100% la conclusión
    original (2026-10-21): es un truco real y deliberado del motor de
    audio (reusa este registro para un índice no relacionado de la cola
-   de IRQ) — no un bug de lifting ni de calibración general. **Próximo
-   paso real, acotado:** decodificar qué determina cuántas iteraciones
-   hace este loop interno por llamada (probablemente ciclos desde el
-   último tick de audio/Timer1 — calibración específica de audio, no
-   de arranque general) — un sub-proyecto propio, no trivial.
+   de IRQ) — no un bug de lifting ni de calibración general.
+   **LOCALIZADO CON PRECISIÓN MILIMÉTRICA (misma fecha, entrada
+   siguiente de DECISIONS.md):** nuestro modelo llama al secuenciador
+   de audio (`func_03001080`) **21 veces** antes de que
+   `func_0802401c` dispare por primera vez; hardware real, **20**
+   (`tools/trace/seq_call_count_probe.lua`, SaveRAM limpio) — una de
+   más alcanza para explicar el crash (buffer de canal de ~198
+   muestras, cada llamada activa consume hasta 276). Dato que complica
+   la lectura simple: hardware real ARRANCA el secuenciador 9 frames
+   más tarde que nosotros (frame 30 vs 21,
+   `tools/trace/seq_first_call_probe.lua`) pero el conteo final da
+   casi igual — confirma que el secuenciador no hace trabajo real en
+   cada frame que corre, tiene su propio gating interno
+   (`FUN_080497f8`, decodificada: devuelve 276 o 0 según un gate de
+   dos globales IWRAM). **Próximo paso real, mecánico pero no
+   trivial:** rastrear llamada por llamada (~20) cuál pasa el gate en
+   cada lado para encontrar la ÚNICA que diverge.
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`

@@ -5021,3 +5021,147 @@ de esta sesión ya muy larga):
 
 **136/136 tests, 0 regresiones** — pura investigación con `gdb`,
 ningún archivo de `src/`/`generated/` tocado esta entrada.
+
+## 2026-10-23 (continuación) — Decodificado el mixer Y el asignador COMPLETOS con Ghidra; descartadas TODAS las hipótesis de "bug de lógica" por datos ROM-constantes verificados — la única variable real que queda es cuántos ticks de mezcla ya pasaron para este canal, no calibración general de arranque
+
+A pedido explícito del usuario ("seguí sin preguntar, tomá las
+decisiones vos"), se decompilaron con `DecompileOne.java` las dos
+funciones centrales completas (antes solo se habían leído fragmentos
+del `.c` lifteado línea por línea): `func_03000c48` (el mixer, 1485
+líneas lifteadas → 175 líneas de pseudo-C legible) y `func_03000094`
+(el asignador, 650+ líneas lifteadas → 108 líneas). Mucho más rápido y
+mucho más claro que seguir leyendo C generado a mano — confirma que
+esta herramienta debería usarse DESDE EL PRINCIPIO en vez de como
+último recurso.
+
+**El mixer decompilado revela el algoritmo real de avance de posición
+PCM del motor Sappy/M4A** (forward/reverse looping con wraparound,
+patrón público conocido de descompilaciones como `pokeemerald`):
+`channel[+8]`=puntero de lectura actual (dirección ABSOLUTA de ROM
+dentro de los datos de la muestra), `channel[+0xc]`=puntero de fin,
+`channel[+0x14]`=paso de reproducción (8.8 fixed point, signo=
+dirección), `channel[+0x1c]`/`[+0x28]`=estado de loop. El valor
+`local_30` que termina convirtiéndose en el `r12=0xc4` que causa el
+crash es la "distancia hasta el fin del buffer, en muestras,
+alineada a 4" — **un cálculo perfectamente legítimo para SU propio
+uso interno**, confirmado con los datos reales del canal:
+`channel[8]=0x08b5009e`, `channel[0xc]=0x08b50164` (distancia real
+`0xc6`=198 — una muestra de sonido corta, ~198 bytes, consistente con
+un efecto de "confirmar idioma").
+
+**El asignador decompilado revela EXACTAMENTE qué decide el hardcodeo
+de voz=8** (línea 67-73 del pseudo-C): `if (*pbVar8 == 2) { bVar2 = 8;
+} else { bVar2 = (channel[0x22] & *pbVar8) << 3; }`, donde `pbVar8`
+resulta ser el puntero ya conocido de sesiones anteriores
+(`mem_read32(0x30002e0) = 0x03000092`, confirmado por
+`tools/trace/exec_trajectory_probe.lua` hace varias sesiones: primeros
+bytes `02 00 f0 47`). **`*pbVar8 = mem_read8(0x03000092) = 0x02` — ES
+DATO ROM CONSTANTE, no estado dinámico.** Esto significa que el
+hardcodeo de voz=8 **se dispara exactamente igual en hardware real**
+para esta misma ruta de asignación — confirma al 100%, con evidencia
+nueva y distinta, la conclusión ya documentada hace varias sesiones
+("cualquier canal inicializado por esta ruta SIEMPRE recibe voz=8 por
+diseño real del motor, no es un bug").
+
+**Se verificó, uno por uno, que CADA valor relevante de la cadena es
+ROM-constante o fijo, descartando sistemáticamente cada hipótesis de
+"bug de lógica/lifting":**
+- `channel[0x21]=0`: viene de otro gate ROM-constante
+  (`*0x30002e4`) + `param_6==0` → rama determinista, sin divergencia
+  posible.
+- `channel[8]`/`channel[0xc]` (posición/fin real): direcciones ABSOLUTAS
+  de ROM, calculadas desde `param_1` (puntero al sonido específico) —
+  ROM-constante si `param_1` mismo es correcto (no se encontró
+  evidencia de que no lo sea).
+- **`param_3` (cuántas muestras mezclar en esta llamada al mixer):
+  medido con `gdb` en 5 llamadas reales consecutivas — SIEMPRE
+  `0x114`=276, una CONSTANTE FIJA, no un valor que varíe con el
+  timing.** Descarta la hipótesis de que la brecha de calibración
+  general (ya reducida a ~1.08%) sea la causa directa de ESTE valor
+  puntual.
+
+**Conclusión, tras descartar sistemáticamente cada pieza de datos
+ROM-constante: la única variable que queda sin verificar es si ESTA
+es realmente la PRIMERA vez que el mixer procesa este canal desde su
+asignación, o si ya corrieron varios ciclos de mezcla previos que
+fueron avanzando `channel[8]` desde un valor inicial más grande hasta
+los ~198 bytes-restantes capturados.** Si el número de "ticks de
+mezcla ya transcurridos desde la asignación" difiere entre nuestro
+modelo y hardware real (aunque cada tick individual sea
+determinista/ROM-driven), el REMANENTE exacto en el momento del
+crash también diferiría — reconectando con timing, pero de forma
+mucho más acotada que "calibración general de arranque": sería
+específicamente "cuántos ticks de Timer1/mezcla de audio pasaron
+entre la asignación del canal y el primer intento real de
+reproducirlo", no el ~1.08% residual ya medido del arranque general.
+
+**No investigado más esta sesión — requiere trazar `channel[8]` a
+través de MÚLTIPLES llamadas consecutivas al mixer desde el momento
+exacto de la asignación (no solo la última, que ya se hizo), para
+confirmar cuántos "ticks" ya pasaron y si ese conteo es plausible o
+sospechosamente alto.** Herramientas y método ya están listos
+(`DecompileOne.java`, el arnés determinista, los breakpoints de `gdb`
+ya usados en esta entrada) — el próximo paso es mecánico, no
+exploratorio: repetir el mismo patrón de trazado para el canal entre
+su asignación y el crash, contando cuántas veces se reduce
+`channel[8]`.
+
+**136/136 tests, 0 regresiones** — pura investigación con Ghidra y
+`gdb`, ningún archivo de `src/`/`generated/` tocado.
+
+## 2026-10-23 (continuación) — Localizado el número exacto: nuestro modelo llama al secuenciador de audio UNA vez de más que hardware real para el mismo punto (21 vs 20), pese a arrancarlo 9 frames ANTES — descarta "cuántas muestras pide cada tick" (es una constante ROM fija, 276) y acota la causa a CUÁNDO el secuenciador hace trabajo real
+
+Continuación directa (a pedido explícito del usuario, "seguí sin
+preguntar"). Se decompilaron con `DecompileOne.java` dos funciones más:
+`func_03001080` (el secuenciador real) y, siguiendo su cadena hasta la
+fuente de `param_3` (cuántas muestras mezclar por llamada al mixer),
+`FUN_080497f8` (una función ROM de 90 bytes, no catalogada hasta
+ahora en `symbols/functions.csv` con ese nombre descriptivo pero sí ya
+lifteada bajo `FUN_080497f8`).
+
+**`FUN_080497f8` decodificada por completo:** `param_3` NO se calcula
+a partir de ciclos transcurridos — es un **literal ROM fijo, `0x114`
+(276)**, devuelto completo cada vez que un gate (comparación de dos
+globales IWRAM, `*0x08049864 == *0x08049868`, mas un contador de
+"slot" que envuelve cada 4) da verdadero; si no, devuelve `0`. Esto
+descarta la hipótesis de la entrada anterior ("quizás `param_3` varía
+con el timing") — es binario: 276 o 0, nunca un valor intermedio.
+
+**Medido con `gdb` cuántas veces ya corrió el secuenciador
+(`func_03001080`) para el momento exacto en que `func_0802401c` (el
+handler de "A presionada", ya confirmado idéntico en ambos lados)
+dispara por primera vez:** nuestro modelo, **21 llamadas**. Con un
+probe nuevo de BizHawk (`tools/trace/seq_call_count_probe.lua`,
+SaveRAM limpio, mismo input real `to_main_menu.csv`), hardware real:
+**20 llamadas** — **una de más en nuestro modelo**, con un buffer de
+canal de solo ~198 muestras y cada llamada activa consumiendo hasta
+276 de un golpe, una sola llamada de más alcanza de sobra para
+explicar el crash completo.
+
+**Dato que complica la lectura simple ("arranca antes, suma más
+llamadas"):** con un segundo probe nuevo
+(`tools/trace/seq_first_call_probe.lua`, sin input, mismo criterio),
+**hardware real arranca el secuenciador en el frame natural 30 —
+nuestro modelo lo arranca en el frame 21, 9 frames ANTES.** Pese a ese
+arranque mucho más temprano, el conteo final de llamadas da
+CASI IGUAL (21 vs 20, no ~30 vs 20 como se esperaría si tickeara una
+vez por frame sin parar desde el arranque). **Esto significa que el
+secuenciador NO hace "trabajo real" en cada frame que corre — tiene su
+propio gating interno** (coherente con `FUN_080497f8` devolviendo `0`
+la mayoría de las veces) **que, en ambos lados, termina convergiendo a
+un conteo de llamadas casi idéntico pese al distinto punto de
+arranque — la divergencia real no está en CUÁNDO arranca, está en
+exactamente CUÁL de esas ~20 llamadas hace trabajo real y cuál no.**
+
+**Estado: localizado con precisión milimétrica (una llamada de
+diferencia, en un punto exacto del arranque) pero NO resuelto —
+requiere rastrear llamada por llamada (de las ~20-21) cuáles pasan el
+gate de `FUN_080497f8`/`*0x08049864==*0x08049868` en cada lado, para
+encontrar la ÚNICA llamada donde diverge.** Es mecánico (mismo patrón
+de breakpoints + probes ya usado toda esta entrada) pero son ~20
+puntos de comparación, no uno — trabajo real para la próxima sesión,
+no algo para resolver "a ciegas" adivinando.
+
+**136/136 tests, 0 regresiones.** Herramientas nuevas, reutilizables:
+`tools/trace/seq_call_count_probe.lua`,
+`tools/trace/seq_first_call_probe.lua`.
