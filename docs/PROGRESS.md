@@ -707,13 +707,19 @@ cerrarse del todo, así que puede haber glitches sutiles.
    causa real es que el secuenciador arranca 9 frames naturales antes
    de lo debido (frame 21 vs 30 real) — como el conteo de frames
    naturales también es reloj-de-hardware-puro, esto ES la brecha
-   general de calibración de ciclos (ya en ~1.08%) actuando sobre el
-   código de inicialización que corre ANTES de habilitar el
-   secuenciador. **Próximo paso real, simplificado:** continuar la
-   MISMA bisección de calibración de ciclos de hoy
-   (`func_08027b88`/`exec_cycles_probe.lua`), apuntada esta vez al
-   tramo específico "arranque → secuenciador habilitado" (frames
-   ~21-30), no un proyecto de audio separado.
+   general de calibración de ciclos actuando sobre el código de
+   inicialización que corre ANTES de habilitar el secuenciador.
+   **VERIFICADO (misma fecha, última entrada de DECISIONS.md):** la
+   cifra de "9 frames" es real y consistente, no un error de medición
+   — `func_08027b88` ocurre en frame natural 2 (nuestro) vs 3 (real),
+   un desfase de apenas 1 frame ahí (consistente con ~1.08%) que
+   **CRECE a 9 frames** hacia el arranque del secuenciador. Confirma
+   que hay OTRA fuente de brecha concentrada (misma familia que las
+   copias DMA ya arregladas hoy), en algún punto entre esos dos
+   checkpoints, todavía sin localizar. **Próximo paso real, bien
+   acotado:** repetir la bisección con `exec_cycles_probe.lua`/`gdb`
+   dentro de esa ventana específica (frame ~2-3 hasta ~21-30), mismo
+   método que ya funcionó hoy.
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`

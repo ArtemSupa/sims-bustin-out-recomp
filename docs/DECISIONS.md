@@ -5259,3 +5259,42 @@ preciso en vez de uno difuso.
 
 **136/136 tests, 0 regresiones** — auditoría de código existente, sin
 cambios.
+
+## 2026-10-23 (verificación de rigor, RESUELTA) — Los "9 frames" SÍ son consistentes: `func_08027b88` ocurre en el frame natural 2 (nuestro) vs 3 (real) — un desfase chico que CRECE a 9 frames hacia el arranque del secuenciador, confirmando que hay OTRA fuente de brecha concentrada todavía sin encontrar, no un error de medición
+
+Antes de seguir construyendo sobre "el secuenciador arranca en el
+frame 21 nuestro vs 30 real" se cuestionó la cifra (entrada anterior,
+ahora corregida): 9 frames de diferencia parecían demasiado grandes
+comparados con los `7354` ciclos (~1.08%) ya medidos en
+`func_08027b88`. **Se verificó directamente en qué frame natural
+ocurre `func_08027b88` en cada lado — y el misterio se resuelve
+solo:** nuestro modelo lo alcanza en el **frame natural 2**
+(`g_hw_frames_done=2`, confirmado con `gdb`); hardware real lo
+alcanza en el **frame 3** (ya medido hoy mismo con
+`exec_cycles_probe.lua`: `HIT #1: frame=3 cycles=688402`). **Un
+desfase de apenas 1 frame en ese punto — perfectamente consistente con
+~1.08%** (no hay ninguna inconsistencia de referencia entre
+`g_hw_frames_done` y `emu.framecount()` de BizHawk, miden el mismo
+evento desde el mismo punto).
+
+**La conclusión real, entonces, no es "la medición de 9 frames está
+mal" — es que la brecha CRECE de 1 frame (en el punto ~frame 2-3) a 9
+frames (en el punto ~frame 21-30), dentro del MISMO arranque.** Esto
+es exactamente el mismo patrón ya encontrado y corregido hoy (la
+brecha NO es uniforme: se concentra en lugares puntuales, como las dos
+copias de `.data` vía software — ver la entrada de hoy sobre
+`cycle_mem_access_extra()`) — **hay con casi total seguridad OTRA
+fuente de brecha concentrada, de la misma familia, en algún lugar del
+tramo entre `func_08027b88` (frame ~2-3) y el arranque del
+secuenciador (frame ~21-30), todavía sin localizar.**
+
+**Próximo paso real, bien acotado:** repetir exactamente el mismo
+método que ya funcionó hoy (bisección con `exec_cycles_probe.lua` +
+`gdb`, buscando una función intermedia entre esos dos puntos,
+igual que se hizo para encontrar las copias DMA) dentro de esta
+ventana específica, en vez de en todo el arranque como se hizo la
+primera vez.
+
+**136/136 tests, 0 regresiones** — verificación de rigor sobre una
+conclusión de esta misma sesión; se confirmó como válida en vez de
+descartarla sin chequear.
