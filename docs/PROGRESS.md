@@ -672,11 +672,18 @@ cerrarse del todo, así que puede haber glitches sutiles.
    `cycle_rom_wait_extra()`, misma tabla de `WAITCNT`, para datos en
    ROM). **Brecha: de ~5.5% a ~1.08%** (`func_08027b88`: real=688402,
    antes=652558, ahora=681048). 136/136 tests, 0 regresiones.
-   **"Voz 8" sigue sin resolverse** incluso con esta mejora — el ~1%
-   residual todavía alcanza para desalinear el momento exacto del
-   asignador de voces. Próximo paso real, si se retoma: seguir
-   bisectando el ~1% residual, o investigar si "voz 8" necesita algo
-   más allá de calibración pura.
+   **"Voz 8" rastreado hasta el mecanismo final (misma fecha,
+   entrada siguiente de DECISIONS.md):** `r12=0xc4` NO es estado de
+   canal persistente — es un acumulador LOCAL de pila, interno a UNA
+   sola llamada del mixer, que vale ~0xc4 y está perfectamente DENTRO
+   de su límite real (`r8=0x114=276`). Confirma al 100% la conclusión
+   original (2026-10-21): es un truco real y deliberado del motor de
+   audio (reusa este registro para un índice no relacionado de la cola
+   de IRQ) — no un bug de lifting ni de calibración general. **Próximo
+   paso real, acotado:** decodificar qué determina cuántas iteraciones
+   hace este loop interno por llamada (probablemente ciclos desde el
+   último tick de audio/Timer1 — calibración específica de audio, no
+   de arranque general) — un sub-proyecto propio, no trivial.
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`

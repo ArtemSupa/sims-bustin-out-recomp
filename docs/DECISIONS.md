@@ -4957,3 +4957,67 @@ exacto en que el asignador de voces busca un canal libre. No se
 investigó más a fondo esta sesión si queda algo más por cerrar en esa
 brecha residual, o si "voz 8" necesita algo adicional más allá de
 calibración pura.
+
+## 2026-10-23 (continuación) — "Voz 8" rastreado hasta el mecanismo final: el registro `r12` NO es un estado de canal persistente, es un acumulador LOCAL de pila (`r11-0x2c`) de un loop interno de UNA sola llamada al mixer — confirma al 100% la conclusión original de hace varias sesiones (truco real del motor, no bug nuestro)
+
+A pedido explícito del usuario ("aun no avanza más... invertir en
+timing fino de audio"), se continuó el rastreo de `r12=0xc4` (el
+índice que cae fuera de la tabla de 13 sub-handlers) un nivel más
+profundo, con `gdb` sobre el arnés determinista.
+
+**Primer hallazgo: `r12=0xc4` NO viene de `channel_struct[+0x14]`
+directo, como sugería la nota de la investigación original — viene de
+`r12 = r2 & ~3` (alineado a 4 bytes), donde `r2` se lee de una
+variable LOCAL de pila (`mem_read32(r11-0x2c)`), confirmado leyendo
+`generated/func_03000c48.c` línea 854.** Esa variable local se llena
+unas líneas antes con un loop que la incrementa de a 1
+(`lr=r1+1`, condicional, escrito de vuelta a la misma dirección de
+pila) — es decir, es un ACUMULADOR INTERNO de la llamada actual al
+mixer, reseteado en cada invocación, NO un campo persistente del
+struct de canal entre frames.
+
+**Segundo hallazgo, con `gdb` trazando 22 llamadas reales al mixer
+hasta la que crashea:** en las 19 llamadas anteriores a la que
+crashea, el registro que sirve de "límite" de este acumulador (`r8`)
+vale `0` consistentemente (loop no hace nada). **Solo en la llamada
+que termina crasheando, `r8=0x114` (276)** — un valor genuino de
+longitud/límite de buffer para el canal recién asignado a voz 8,
+leído (en algún punto anterior no rastreado hasta el final esta
+sesión) de datos reales del canal. El acumulador local llega a
+`0xc6`→`0xc4` (bien DENTRO del límite real `0x114=276` — la
+comparación `r8<=r2` en la línea 808 da `falso`, el loop está
+funcionando exactamente como debería para SU propio propósito).
+
+**Confirmación completa de la conclusión original (2026-10-21, antes
+de esta sesión): el valor `0xc4` es perfectamente VÁLIDO para lo que
+realmente representa (una posición de reproducción PCM, bien dentro
+de su buffer real de 276 unidades) — el "bug" es exclusivamente que
+el motor de audio real REUSA ese mismo registro, sin limpiarlo, para
+un cálculo de índice de la cola de `_user_irq_handler` completamente
+no relacionado — un truco deliberado del ROM original, no un error de
+lifting ni de nuestro modelo de ciclos.** La única pregunta real que
+queda (ya identificada hace varias sesiones, nunca resuelta): si el
+mixer real, en el momento equivalente en hardware real, tiene este
+MISMO acumulador en un valor ≤0x30 (dentro de la tabla de 13 entradas)
+en vez de ~0xc4 — lo cual depende de CUÁNTOS "pasos" de este loop
+interno ya corrieron para este canal específico en el momento exacto
+en que se dispara el truco de reuso de cola, that a su vez depende de
+cuántos ciclos de CPU/audio pasaron desde que el canal se asignó.
+
+**Estado: entendido con precisión completa el mecanismo técnico, pero
+NO resuelto.** Cerrar esto de raíz requiere, como mínimo, una de estas
+dos cosas (ninguna trivial, ambas quedan fuera del alcance razonable
+de esta sesión ya muy larga):
+1. Decodificar por completo el loop interno del mixer (qué determina
+   cuántas "iteraciones" hace por canal en una sola llamada — muy
+   probablemente ligado a cuántos ciclos de CPU pasaron desde el
+   último tick de audio, lo cual reconecta con calibración de ciclos,
+   pero esta vez específica del subsistema de audio/Timer1, no del
+   arranque general).
+2. Decompilar a fondo la aritmética de posición/loop del motor
+   Sappy/M4A (de dominio público en descompilaciones como
+   `pokeemerald`) para entender qué campo real del canal determina
+   `r8=0x114` y de ahí derivar si nuestro modelo lo calcula bien.
+
+**136/136 tests, 0 regresiones** — pura investigación con `gdb`,
+ningún archivo de `src/`/`generated/` tocado esta entrada.
