@@ -4773,3 +4773,57 @@ voces para "no hardcodear 8" sería tapar el síntoma, no la causa
 
 **136/136 tests, 0 regresiones.** Herramienta nueva, reutilizable:
 `tools/analysis/ghidra_scripts/DecompileOne.java`.
+
+## 2026-10-23 (continuación) — Siguiendo la pista de calibración hacia `func_0804ca80`: la pista está MUERTA — ya no cuesta ~188000 ciclos, el loop sospechoso nunca se ejecuta
+
+A pedido del usuario ("dale", continuar cerrando la brecha de
+calibración), se retomó el último paso pendiente documentado para esto
+desde hace varias sesiones: `func_0804ca80`, identificado como "la
+función más grande de la cadena" donde se concentraba la sobrecarga de
+~188000 ciclos (ver entrada 2026-10-22 "Corregido el malentendido...").
+
+**Decodificado por completo con `DecompileOne.java` + lectura directa
+de su literal pool desde el archivo ROM (mismo método que la entrada
+anterior):** la vieja suposición ("probablemente renderiza texto
+carácter por carácter a un tilemap") era incorrecta. La función real:
+1. Arma un patrón de bits (16 valores de 1 bit) a partir de dos
+   parámetros numéricos, en un buffer local de pila.
+2. Llama a `func_0804c93c`, que decodificado por separado resulta ser
+   un **disparo de DMA3 real, síncrono, con espera activa** —
+   registros reales confirmados vía literal pool:
+   `DMA3SAD=0x040000D4`, `DMA3DAD=0x040000D8`,
+   `DMA3CNT=0x040000DC/DE` (bit15 = enable/busy, el `while` espera a
+   que se limpie). Copia el patrón de bits armado a algún destino
+   (`VRAM`, casi seguro — un efecto de revelado tipo "barra de
+   progreso" o animación de puntos, probablemente del logo de EA o un
+   loading screen).
+3. Un loop que espera hasta 136 scanlines (vía `VCOUNT=0x04000006`,
+   confirmado) ANTES de volver — una pausa de ritmo deliberada, no
+   relacionada con el DMA (ese ya terminó de forma síncrona en el paso
+   2).
+
+**Medido con instrumentación temporal (`fprintf`, revertida —
+re-lifteada después con `tools/lifter/lift.py --function 0804ca80`,
+`generated/` nunca se commitea igual):** en las 22 llamadas reales que
+ocurren en 900 frames sin input, **el loop de espera de 136 scanlines
+NUNCA se ejecuta ni una sola vez** (`loop_iters=0` las 22 veces) — la
+función toma el camino de salida temprana siempre, y cuesta solo
+**~2978 ciclos por llamada** (~65.500 ciclos totales en las 22
+llamadas). **Esto está muy lejos de los ~188000 ciclos que motivaron
+identificar esta función como sospechosa hace varias sesiones.**
+
+**Conclusión: la pista está muerta — ya no reproduce el síntoma
+original.** Lo más probable es que alguna de las correcciones de
+calibración de sesiones posteriores (wait-states de DMA/EWRAM del
+2026-10-22, que bajaron la brecha general de ~2.12x a ~1.055x) haya
+resuelto esto de rebote, sin que nadie volviera a medir este punto
+específico para confirmarlo hasta ahora. **No tiene sentido seguir
+"auditando" una función que ya no muestra el problema** — el próximo
+paso real, si se quiere seguir cerrando la brecha general, es
+RE-MEDIR desde cero contra BizHawk en vez de seguir el rastro viejo
+(que puede estar completamente obsoleto en más de un lugar, dado que
+varias correcciones de calibración se hicieron después de que se
+documentara esta pista).
+
+**136/136 tests, 0 regresiones** — instrumentación temporal, revertida,
+ningún cambio de código quedó de esta entrada.

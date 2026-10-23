@@ -680,15 +680,16 @@ cerrarse del todo, así que puede haber glitches sutiles.
    tiene la lógica de mezcla implementada desde Fase 4, solo falta la
    salida real) y persistencia de guardado a disco (`save.c` vive solo
    en RAM hoy).
-4. **Medir el tamaño real del string/tabla que procesa
-   `func_0804ca80`** (via `gdb`, inspeccionando el puntero con tag
-   `_0x4b400` al entrar a la función) y contar cuántas veces itera cada
-   uno de sus loops anidados en nuestro modelo. Si el conteo de
-   iteraciones coincide con lo esperado, la causa es costo-por-
-   instrucción mal calibrado para este patrón (loops ALU-densos con
-   accesos de 1-2 bytes) — candidato real para ajustar
-   `CYCLE_BASE`/`CYCLE_LOAD_FIRST`/etc. en `codegen.py`, con
-   justificación GBATEK, no a ciegas.
+4. **PISTA MUERTA (confirmado 2026-10-23):** `func_0804ca80` ya NO
+   cuesta ~188000 ciclos — decodificada por completo (dispara un DMA3
+   síncrono + pausa de ritmo vía VCOUNT, no "renderiza texto"), medida
+   con instrumentación temporal: 22 llamadas en 900 frames, el loop de
+   espera nunca itera, ~2978 ciclos/llamada (~65.500 total). Alguna
+   corrección de calibración posterior (wait-states de DMA/EWRAM,
+   2026-10-22) debe haberlo resuelto de rebote. **Si se sigue cerrando
+   la brecha general, el próximo paso real es RE-MEDIR desde cero
+   contra BizHawk** (no seguir este rastro viejo, puede estar obsoleto
+   en más de un lugar).
 5. Avanzar con las secuencias de input grabadas (`tools/trace/inputs/`),
    corrigiendo la primera divergencia cada vez.
 
