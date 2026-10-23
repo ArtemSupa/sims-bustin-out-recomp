@@ -657,7 +657,16 @@ cerrarse del todo, así que puede haber glitches sutiles.
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`
-   en stderr/gdb al explorar `sims_play`).
+   en stderr/gdb al explorar `sims_play`). **Herramientas nuevas
+   2026-10-23** para acelerar esto: `tools/lifter/
+   auto_discover_loop.py` (automatiza el loop reactivo con el arnés
+   determinista — hoy no encuentra nada nuevo porque "voz 8" bloquea
+   cualquier camino que presione A) y `tools/lifter/
+   find_jump_tables.py` (detector estático del idioma de tabla de
+   salto, inspirado en la lección de MinishCapRecomp — ya encontró y
+   resolvió `0x08049bf0`, symbols/functions.csv 453→454; quedan 6
+   entradas más de esa misma tabla apuntando a IWRAM sin resolver,
+   necesitan snapshot de IWRAM importado en el proyecto de Ghidra).
 3. Audio real (`SDL_AudioDeviceID` en `sdl_platform.c`, `audio.c` ya
    tiene la lógica de mezcla implementada desde Fase 4, solo falta la
    salida real) y persistencia de guardado a disco (`save.c` vive solo

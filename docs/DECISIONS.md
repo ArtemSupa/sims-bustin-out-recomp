@@ -4628,3 +4628,71 @@ este tipo de bug de lifting).
 `tools/trace/event_selector_probe.lua` (ahora soporta input real vía
 `ESP_INPUTS` y loguea argumentos de `func_0801f168` + el gate de
 entrada).
+
+## 2026-10-23 (continuación) — Detector estático de tablas de salto (`find_jump_tables.py`): primera función nueva descubierta sin esperar a que el juego la pise en vivo
+
+A pedido explícito del usuario ("revisa otros repos de recomp de GBA...
+algo que ayude a que sea más rápido"), se investigaron los proyectos
+hermanos ya citados en este `CLAUDE.md` (`gbarecomp`, `MinishCapRecomp`).
+Su lección central, documentada en el `ISSUES.md` de Minish Cap: *"Every
+per-game manual entry we accumulate is evidence of a finder gap that,
+once closed, would have caught it for free"* — implementaron
+reconocimiento automático del idioma canónico de tabla de salto del
+compilador y pasaron de descubrir tablas a mano a encontrar 162 tablas
+y +1385 funciones nuevas en una sola pasada.
+
+**Implementado: `tools/lifter/find_jump_tables.py`** — escaneo estático
+de texto sobre `generated/*.c` (NO toca Ghidra, NO modifica nada):
+detecta el patrón exacto que nuestro lifter emite para "leer tabla +
+indexar + despachar":
+```
+rBASE = mem_read32(CONST)
+idx   = rINDEX << N
+addr  = rBASE + idx
+rTGT  = mem_read32(addr)
+cpu->pc = rTGT [& 0xfffffffe]
+dispatch_call(cpu, cpu->pc)
+```
+Un pequeño seguimiento de definiciones por variable (registro o
+temporal) dentro de cada función, sin necesidad de volver a invocar
+Ghidra/p-code. Probado contra el caso ya conocido (`func_03000c48`,
+tabla en IWRAM `0x03001078`→ROM `0x08d6f4a4`) — encuentra los 3 de los
+6 `dispatch_call` de esa función que SÍ son este idioma (los otros 3
+son saltos directos vía registro, no tabla indexada — correctamente
+descartados). Corrido sobre los 453 archivos de `generated/`: solo esa
+tabla matchea el patrón de 32 bits hoy (el otro patrón grande ya
+conocido, el bitmask de 16 bits de `func_0802401c`, es intencionalmente
+distinto — no es un despacho de código, es una lectura de flags).
+
+**Primer resultado real:** la tabla de `0x08d6f4a4` se puede leer
+DIRECTO del archivo ROM (es ROM estática, sin necesidad de correr el
+emulador) — 13 entradas reales (confirma la tabla de 13 slots ya
+documentada desde Fase 1), con dos entradas (`0x08049bf0`, compartida
+en los índices 7 y 15, probablemente el handler "nulo"/no usado) que
+**todavía no estaban en `symbols/functions.csv`**. Resuelta con el
+flujo ya existente: `discover_and_lift.py 0x08049bf0 --arm` — limpio,
+436 bytes, sin dependencias nuevas. **symbols/functions.csv: 453→454.**
+Las otras 6 entradas de la tabla apuntan a direcciones de IWRAM (código
+copiado en runtime) — quedan pendientes, necesitan que el proyecto de
+Ghidra tenga el snapshot de IWRAM importado para esa dirección
+puntual, no se intentó esta sesión.
+
+**Bug real encontrado de paso, con impacto más allá de esta tabla:**
+después de agregar `func_08049bf0.c`, el build empezó a fallar con
+`ld returned 1/5 exit status` sin ningún detalle — se investigó
+extensamente (memoria del sistema, Visor de sucesos de Windows, hasta
+pedirle al usuario que liberara RAM) antes de encontrar la causa real:
+`ar`/`nm` mostraban `func_08049bf0` como **`U` (referencia sin
+resolver)**, nunca como símbolo definido — el `.c` nuevo JAMÁS se había
+agregado al target `generated_funcs`, porque su lista de fuentes usa
+`file(GLOB ...)` en `CMakeLists.txt`, que CMake solo re-evalúa al
+**reconfigurar** (`cmake -S . -B build`), no en cada `cmake --build`.
+**Corregido en `discover_and_lift.py`**: ahora reconfigura CMake
+automáticamente después de agregar cada función nueva, así que este
+problema no puede volver a pasar silenciosamente (ni a mano ni en
+`auto_discover_loop.py`). Lección de proceso: ante un `ld` que falla
+sin ningún mensaje, verificar PRIMERO con `ar t`/`nm` si el símbolo
+nuevo realmente está en la librería antes de sospechar de memoria o
+del linker.
+
+**136/136 tests, 0 regresiones.**

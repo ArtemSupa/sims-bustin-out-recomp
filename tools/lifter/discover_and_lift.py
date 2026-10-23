@@ -144,6 +144,23 @@ def main() -> int:
     )
     print(gen_result.stdout.strip())
 
+    # Reconfigurar CMake es obligatorio despues de un archivo generated/
+    # nuevo: el target `generated_funcs` arma su lista de fuentes con
+    # file(GLOB ...), que CMake solo re-evalua al reconfigurar -- sin
+    # este paso, el .c nuevo queda afuera de la build (ar/nm lo muestran
+    # como "U", referencia sin resolver) y ld falla sin mensaje claro
+    # (ver docs/DECISIONS.md 2026-10-23, "glob stale de CMake").
+    reconf_result = subprocess.run(
+        ["cmake", "-S", ".", "-B", "build"],
+        cwd=str(ROOT), capture_output=True, text=True,
+    )
+    if reconf_result.returncode != 0:
+        print("ERROR: fallo 'cmake -S . -B build' despues de agregar el archivo nuevo:", file=sys.stderr)
+        print(reconf_result.stdout[-2000:], file=sys.stderr)
+        print(reconf_result.stderr[-2000:], file=sys.stderr)
+        return 1
+    print("CMake reconfigurado (recoge el .c nuevo en el proximo build).")
+
     gen_file = ROOT / "generated" / f"func_{addr:08x}.c"
     deps = set()
     if gen_file.exists():
