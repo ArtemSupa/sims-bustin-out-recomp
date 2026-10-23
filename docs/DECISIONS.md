@@ -4536,3 +4536,40 @@ Herramientas nuevas, reutilizables: `tools/trace/voice_alloc_probe.lua`,
 `tools/trace/event_selector_probe.lua`. **136/136 tests, 0
 regresiones** — investigación pura, sin tocar `generated/` ni
 `src/runtime/`.
+
+## 2026-10-23 — Corrección: "voz 8" NO es autónomo, depende del input (`BOOT_INPUT_CSV` lo prueba limpio) — la conclusión anterior se basó en una corrida no determinista
+
+Mientras se armaba automatización de descubrimiento (ver entrada
+siguiente), se corrió `test_boot` con el arnés determinista nuevo en
+dos condiciones controladas: `BOOT_FRAME_LIMIT=900` **sin**
+`BOOT_INPUT_CSV` (cero input) → **llega a los 900 frames sin
+abortar**. La misma corrida **con** `BOOT_INPUT_CSV=tools/trace/
+inputs/to_main_menu.csv` (que aprieta A en los frames 40-42, "confirmar
+inglés") → aborta antes del frame 60, la misma cadena de "voz 8" ya
+documentada.
+
+Esto **contradice directamente** la entrada "GIRO IMPORTANTE"
+(2026-10-22) que concluía "voz 8 NO depende del input del usuario,
+confirmado corriendo sims_play sin tocar ninguna tecla". Esa conclusión
+se basó en una corrida de `sims_play` bajo `gdb` sin arnés determinista
+— la misma entrada ya documentaba que esas corridas no son
+deterministas en ciclos absolutos, así que "no toqué ninguna tecla" no
+garantizaba que el estado de input fuera realmente equivalente a cero
+input en el punto exacto donde importa. Con el arnés determinista
+nuevo, la comparación es limpia y repetible: **apretar A en el frame
+40-42 SÍ es lo que dispara la cadena.**
+
+No cambia el mecanismo ya localizado (el bitmask de eventos en IWRAM
+`0x03004250`, escrito por `func_0801f168` vía `func_08027cac`) — lo
+que cambia es que ahora hay una pista real y concreta de POR QUÉ se
+dispara: la propia respuesta del juego a "A presionada" probablemente
+encola un evento de sonido (la confirmación de idioma), y es ESE
+encolado el que termina escribiendo el bitmask equivocado. Candidato
+mucho más acotado para la próxima sesión que investigue esto a fondo:
+rastrear la cadena real desde el handler de input (ya conocido de la
+Fase 5, `func_08024138`/`func_0801f5c8`) hasta `func_08027cac` línea
+~410-447, en vez de buscar a ciegas una condición de timing cíclica.
+
+**136/136 tests, 0 regresiones** — solo se corrió el binario existente
+con distintas variables de entorno, ningún archivo fuente tocado por
+este hallazgo puntual.
