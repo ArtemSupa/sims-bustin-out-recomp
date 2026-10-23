@@ -5216,3 +5216,46 @@ desde cero.
 **136/136 tests, 0 regresiones** — pura investigación, ningún archivo
 de `src/`/`generated/` tocado en esta entrada ni en las dos
 anteriores de hoy.
+
+## 2026-10-23 (corrección final) — `timer.c` auditado: Timer1/DMA Sound YA es preciso (corre sobre el reloj real de hardware, no sobre la estimación de costo de instrucciones) — la causa real es que el secuenciador arranca 9 frames antes de lo debido, y ESO sí es la brecha general de calibración, no algo audio-específico
+
+Último chequeo de esta investigación. Se auditó `src/runtime/timer.c`
+contra la entrada anterior (hipótesis: "quizás Timer1 está mal
+calibrado"). **Resultado: `timer_step()` se llama con
+`PPU_CYCLES_PER_LINE` desde `advance_one_line()` (`scheduler.c`) —
+depende de `g_hw_cycles`, el reloj de hardware REAL (scanlines,
+`PPU_CYCLES_PER_LINE=1232`, constante fija de GBATEK), NO de
+`g_cpu_cycles` (nuestra estimación de costo de las instrucciones del
+juego).** Esto significa que el Timer1/DMA Sound FIFO (el "índice de
+buffer" que gatilla el patrón de 4 fases de la entrada anterior) **ya
+es cycle-accurate contra hardware real por construcción** — no hace
+falta auditar su fórmula, GBATEK, ni nada específico de audio.
+
+**Esto reencuadra la causa real:** la pieza que SÍ diverge es CUÁNDO
+arranca el secuenciador (frame natural 21 en nuestro modelo, 30 en
+hardware real, ya medido en la entrada de hoy sobre
+`seq_first_call_probe.lua`) — y como el conteo de frames naturales es
+TAMBIÉN reloj-de-hardware-puro (VBlank real, no estimación), un
+desfase de 9 frames ahí **no es un misterio de audio: es la brecha
+general de calibración de ciclos de CPU (la que bajamos de ~5.5% a
+~1.08% hoy mismo) actuando sobre el código de inicialización del
+juego que corre ANTES de habilitar el secuenciador** — cuánto trabajo
+estimado "entra" en cada VBlank real determina en qué frame natural
+se termina ese tramo de inicialización, y un ~1% de error acumulado
+sobre ~21-30 frames (~600.000-840.000 ciclos reales) es perfectamente
+capaz de mover el resultado varios frames.
+
+**Conclusión real: NO hace falta un proyecto de calibración
+específico del motor de audio — hace falta CONTINUAR la bisección
+general de calibración ya empezada hoy (`func_08027b88`,
+~5.5%→~1.08%), esta vez apuntada al tramo específico entre el
+arranque y "el secuenciador se habilita" (frame natural ~21-30), en
+vez de seguir explorando el motor Sappy/M4A en sí (que ya se demostró
+ROM-constante y determinista en cada pieza auditada hoy).** Esto
+simplifica el próximo paso real para la próxima sesión: es la MISMA
+bisección de calibración de siempre (mismo método, mismas
+herramientas — `exec_cycles_probe.lua`/`gdb`), con un objetivo nuevo y
+preciso en vez de uno difuso.
+
+**136/136 tests, 0 regresiones** — auditoría de código existente, sin
+cambios.

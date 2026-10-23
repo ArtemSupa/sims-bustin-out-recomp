@@ -698,13 +698,22 @@ cerrarse del todo, así que puede haber glitches sutiles.
    incrementado por la IRQ real de recarga del FIFO de DMA Sound vía
    Timer1 — NO por VBlank, a diferencia del secuenciador). Confirmado
    con `gdb`: 2 de cada ~20 llamadas caen en fase "2" y se saltan
-   (`gate=0`, cero muestras). **La causa real es sincronización entre
-   DOS relojes de hardware a ritmos distintos (VBlank 59.7275Hz vs
-   Timer1/DMA FIFO, mucho más rápido) — no un número de calibración
-   único para ajustar.** Próximo paso real, acotado pero necesita su
-   propia sesión: auditar `src/runtime/audio.c`/`timer.c` contra la
-   fórmula exacta de GBATEK para el período de recarga del FIFO de DMA
-   Sound (Timer1 overflow rate), ciclo a ciclo contra BizHawk.
+   (`gate=0`, cero muestras).
+   **CORRECCIÓN FINAL (misma fecha, última entrada de DECISIONS.md):
+   `timer.c` auditado — Timer1/DMA Sound YA es cycle-accurate** (corre
+   sobre `g_hw_cycles`, el reloj real de hardware vía
+   `PPU_CYCLES_PER_LINE`, no sobre nuestra estimación de costo de
+   instrucciones) — **no hace falta un proyecto de audio aparte.** La
+   causa real es que el secuenciador arranca 9 frames naturales antes
+   de lo debido (frame 21 vs 30 real) — como el conteo de frames
+   naturales también es reloj-de-hardware-puro, esto ES la brecha
+   general de calibración de ciclos (ya en ~1.08%) actuando sobre el
+   código de inicialización que corre ANTES de habilitar el
+   secuenciador. **Próximo paso real, simplificado:** continuar la
+   MISMA bisección de calibración de ciclos de hoy
+   (`func_08027b88`/`exec_cycles_probe.lua`), apuntada esta vez al
+   tramo específico "arranque → secuenciador habilitado" (frames
+   ~21-30), no un proyecto de audio separado.
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`
