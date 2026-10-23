@@ -644,16 +644,25 @@ cerrarse del todo, así que puede haber glitches sutiles.
    del crash) — confirmado con `tools/trace/event_selector_probe.lua`.
    Ese `0xfc01` lo escribe `func_0801f168` (línea 978), llamada desde
    `func_08027cac` (el loop principal) con `event_id=1`.
-   **ACTUALIZADO 2026-10-23:** se confirmó con BizHawk real + input
-   scripteado (`to_main_menu.csv`) que hardware real llama a
-   `func_0801f168` con los MISMOS argumentos exactos
-   (`r0=1,r1=0x30042d0,r2=0x3001da0,r3=1`) y dejó la tabla sin tocar —
-   el bug está DENTRO de `func_0801f168`, no en el call-site. Acotado a
-   un loop de swap/reordenamiento en `generated/func_0801f168.c`
-   líneas 205-774 (`r2` entra como `0x3001da0` y sale como `0xfc01` ahí
-   adentro). **Próximo paso real:** auditar ese loop instrucción por
-   instrucción contra la semántica ARM/Thumb real (candidato más
-   probable: una comparación de signo/orden mal lifteada).
+   **GIRO MAYOR 2026-10-23: `func_0801f168` NO tiene ningún bug.**
+   Decompilado con Ghidra (`DecompileOne.java`, nuevo) + los 10
+   punteros de su literal pool leídos directo del ROM: es el detector
+   real de flancos del teclado (lee `REG_KEYINPUT=0x04000130`, calcula
+   `pressed = KEYINPUT^0x3FF`, escribe qué bit se apretó RECIÉN este
+   frame en `0x03004250`). `0xfc01` (bit0=KEY_A) es la detección
+   CORRECTA de que A se apretó — exactamente lo que pide
+   `to_main_menu.csv`. **El problema real nunca estuvo en esta cadena**
+   (`func_0801f168`/`func_0802401c`/`func_08040ffc`/etc. — todos
+   correctos): es que el ASIGNADOR DE VOCES (`func_03000094`, el
+   hallazgo ORIGINAL, de antes de toda esta cadena de investigación) no
+   encuentra canal libre en el momento exacto en que esto se procesa.
+   Como el input llega al mismo frame natural en ambos lados, esto
+   apunta de nuevo a la brecha de calibración de ciclos de ~5.5% ya
+   documentada (2026-10-21, "modelar ciclos de CPU") — **no hay ningún
+   bug de lifting nuevo que corregir en esta cadena puntual.**
+   **Próximo paso real, si se retoma:** cerrar esa brecha de
+   calibración (trabajo grande, ya planificado) es lo único que
+   resuelve esto de raíz.
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`

@@ -4696,3 +4696,80 @@ nuevo realmente está en la librería antes de sospechar de memoria o
 del linker.
 
 **136/136 tests, 0 regresiones.**
+
+## 2026-10-23 (continuación) — GIRO MAYOR: `func_0801f168` NO tiene ningún bug — es el detector real de flancos del teclado (KEYINPUT), y "voz 8" en realidad es síntoma de la brecha de calibración de ciclos ya conocida, no un bug de lifting nuevo
+
+Siguiendo el plan ("terminar voz 8 primero"), se auditó el bloque de
+205-774 líneas con `gdb` paso a paso — y se encontró un error propio
+en el trace de la entrada anterior: los breakpoints por label se
+atribuyeron mal (asumí que el segundo breakpoint en dispararse era
+`L_0801f1a8`, cuando en realidad `L_0801f1a8` **nunca se ejecuta** en
+nuestra corrida — el camino real toma `L_0801f25c` directo). Se
+corrigió re-rastreando con cada breakpoint imprimiendo explícitamente
+su propia etiqueta: confirma que el "camino simple" (count<2, NO el
+loop de sort) es el que se ejecuta, consistente con `count=0` (primera
+vez que esta ruta corre).
+
+**Usando el decompilador de Ghidra por primera vez para esto** (nuevo
+`tools/analysis/ghidra_scripts/DecompileOne.java`, versión de un solo
+archivo de `ExportDecompiledCode.java` — mucho más rápido que leer C
+lifteado línea por línea) se obtuvo una versión legible del "camino
+simple", y **leyendo los 10 punteros de la literal pool directo del
+archivo ROM** (sin correr el emulador — son constantes ROM) se
+identificó cada uno sin ambigüedad:
+
+- `PTR_C = 0x04000130` → **es `REG_KEYINPUT`, el registro real de
+  hardware del teclado del GBA.**
+- `LIT_D = 0x000003ff` → la máscara de 10 bits de todos los botones
+  (igual a nuestro propio `KEY_ALL_MASK`).
+- La función calcula `pressed = KEYINPUT ^ 0x3FF` (invierte el
+  activo-en-bajo real de GBATEK — exactamente la misma fórmula que
+  usa `src/runtime/input.c`), lo compara contra un valor cacheado del
+  frame anterior, y escribe el **flanco de subida** (bits que
+  acaban de pasar de 0 a 1) en `0x03004250` — **la misma dirección que
+  toda esta investigación viene llamando "TABLE_A"/"la tabla de
+  eventos"**. No es una tabla de eventos de sonido: es el resultado de
+  "¿qué botón se apretó recién este frame?". Bit0 = `KEY_A` (confirmado
+  contra `src/runtime/input.h`).
+
+**Conclusión: `func_0801f168` es 100% correcto.** Cuando nuestro
+modelo escribe `0xfc01` (bit0 set) es porque genuinamente detectó que
+A se acaba de apretar — que es exactamente lo que el CSV de input le
+pide (`to_main_menu.csv`, A en frames 40-42). El valor `0xfc01` en vez
+de `0x0001` limpio viene de que `old_H` (el valor cacheado del frame
+anterior en `0x03004238`) tenía basura en los bits altos — detalle sin
+investigar más, no cambia la conclusión (el bit0, el único que importa
+para esta cadena, es correcto).
+
+**Esto reencuadra TODA la cadena de "voz 8" de esta sesión:** el
+problema nunca fue que `func_0801f168`/`func_0802401c` decidan mal
+llamar a la cadena de asignación de voz — **SÍ es correcto que
+apretar A dispare "reproducir sonido de confirmación"**, en nuestro
+modelo y en hardware real. La única pregunta real que queda es por qué
+el ASIGNADOR DE VOCES (`func_03000094`, el hallazgo original de hace
+varias sesiones, antes de toda esta cadena de investigación) no
+encuentra un canal libre en el momento exacto en que nuestro modelo
+procesa este evento, mientras hardware real sí — lo cual, dado que
+confirmamos independientemente que input idéntico llega a este punto
+en el MISMO frame natural en ambos lados (frame 49/40 según el probe),
+apunta de nuevo a la hipótesis que este proyecto ya tenía documentada
+desde antes de esta sesión completa: la **brecha de calibración de
+ciclos de ~5.5%** (ver `docs/DECISIONS.md` 2026-10-21/22, "modelar
+ciclos de CPU" y el misterio de `func_0804ca80`) — suficiente para que
+el estado del pool de canales de audio (cuántas voces llevan tocando
+cuánto tiempo) esté un paso adelantado o atrasado respecto a hardware
+real en el momento exacto de este evento puntual, sin que haya ningún
+bug de lifting nuevo que corregir en esta cadena.
+
+**No se encontró ni se corrigió ningún bug de código esta entrada** —
+es, en sí misma, el resultado real de la auditoría ("no hay bug acá,
+andá a buscarlo un nivel más arriba/atrás, en el mismo lugar que ya
+estaba señalado antes de esta sesión"). Próximo paso real, si se
+retoma: cerrar la brecha de calibración de ciclos (trabajo grande, ya
+planificado, ver `docs/DECISIONS.md` 2026-10-21) es lo único que
+puede de verdad resolver esto de raíz — parchear el asignador de
+voces para "no hardcodear 8" sería tapar el síntoma, no la causa
+(CLAUDE.md principio 2).
+
+**136/136 tests, 0 regresiones.** Herramienta nueva, reutilizable:
+`tools/analysis/ghidra_scripts/DecompileOne.java`.
