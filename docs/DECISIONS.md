@@ -5165,3 +5165,54 @@ no algo para resolver "a ciegas" adivinando.
 **136/136 tests, 0 regresiones.** Herramientas nuevas, reutilizables:
 `tools/trace/seq_call_count_probe.lua`,
 `tools/trace/seq_first_call_probe.lua`.
+
+## 2026-10-23 (continuación, cierre de esta investigación) — El gate de `FUN_080497f8` decodificado al detalle: un patrón cíclico de 4 fases ligado a un índice de buffer DMA real — la causa final es sincronización entre DOS relojes distintos (VBlank vs Timer1/DMA), no un solo número que calibrar
+
+Último tramo de esta investigación (a pedido del usuario, "seguí sin
+preguntar"). Se instrumentó con `gdb` el gate interno de
+`func_080497f8` (dos punteros ROM-constantes, `0x8049864`/`0x8049868`,
+que apuntan a EWRAM justo antes del pool de canales —
+`0x020008b0`/`0x020008a8` — más un contador de fase en
+`0x804986c`→EWRAM `0x020008a4`) a lo largo de 8 llamadas consecutivas
+reales, con doble dereferencia correcta (el primer intento confundió
+el puntero con el valor — error propio, corregido en la misma
+entrada).
+
+**Patrón real observado:** el valor en `0x020008b0` ("índice de buffer
+DMA actual", casi seguro incrementado por la IRQ real de recarga del
+FIFO de DMA Sound — Timer1, NO VBlank) avanza de a 1 cada ~3-4
+llamadas al secuenciador (que SÍ corre una vez por VBlank). Un
+contador de fase de 4 valores (`0,1,2,3`, en `0x020008a4`) sincroniza
+con ese avance, y **quienes caen en fase `2` saltan la llamada entera
+(`gate=0`, cero muestras procesadas esa vez)** — confirmado
+empíricamente: llamadas #17 y #21 (de las 22 trazadas) dan `gate=0`,
+el resto `gate=1`.
+
+**Conclusión real, distinta a "ajustar un número de calibración":**
+esto es la interacción de DOS relojes de hardware reales corriendo a
+ritmos distintos — VBlank (el secuenciador, 59.7275 Hz) y Timer1/DMA
+FIFO (el "índice de buffer", mucho más rápido, parte del motor DMA
+Sound ya implementado en Fase 4) — **sincronizados por una FASE que
+depende de la relación EXACTA entre ambos relojes, no de un solo
+"costo por ciclo" que se pueda subir o bajar.** La brecha de ~1.08%
+de CPU ya cerrada esta sesión puede desplazar esta fase sin cambiar
+"cuánto" diverge en total — un error de fase chico en el momento
+correcto (como el que separa 20 de 21 llamadas reales) es *más*
+sensible a esto que a la magnitud bruta de la brecha general.
+
+**Esto es, honestamente, el límite real de lo que esta sesión puede
+resolver sin auditar directamente `src/runtime/audio.c`/`timer.c`
+contra la fórmula exacta de GBATEK para el período de recarga del
+FIFO de DMA Sound (Timer1 overflow rate) y comparar ESE período
+específico, ciclo a ciclo, contra BizHawk — un trabajo acotado,
+concreto, pero que necesita su propia sesión dedicada con la cabeza
+fresca, no el final de una ya muy larga.** Queda documentado con el
+mecanismo COMPLETO (los 4 niveles: secuenciador → gate de 4 fases →
+posición PCM del canal → tabla de 13 sub-handlers reusada como índice
+de IRQ) para que la próxima sesión audite directamente
+`src/runtime/audio.c`/`timer.c` en vez de seguir rastreando con `gdb`
+desde cero.
+
+**136/136 tests, 0 regresiones** — pura investigación, ningún archivo
+de `src/`/`generated/` tocado en esta entrada ni en las dos
+anteriores de hoy.

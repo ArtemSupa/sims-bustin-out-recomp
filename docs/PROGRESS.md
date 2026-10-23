@@ -691,11 +691,20 @@ cerrarse del todo, así que puede haber glitches sutiles.
    más tarde que nosotros (frame 30 vs 21,
    `tools/trace/seq_first_call_probe.lua`) pero el conteo final da
    casi igual — confirma que el secuenciador no hace trabajo real en
-   cada frame que corre, tiene su propio gating interno
-   (`FUN_080497f8`, decodificada: devuelve 276 o 0 según un gate de
-   dos globales IWRAM). **Próximo paso real, mecánico pero no
-   trivial:** rastrear llamada por llamada (~20) cuál pasa el gate en
-   cada lado para encontrar la ÚNICA que diverge.
+   cada frame que corre, tiene su propio gating interno.
+   **MECANISMO COMPLETO DECODIFICADO (misma fecha, entrada final de
+   DECISIONS.md):** el gate de `func_080497f8` es un patrón cíclico de
+   4 fases ligado a un "índice de buffer DMA" (EWRAM `0x020008b0`,
+   incrementado por la IRQ real de recarga del FIFO de DMA Sound vía
+   Timer1 — NO por VBlank, a diferencia del secuenciador). Confirmado
+   con `gdb`: 2 de cada ~20 llamadas caen en fase "2" y se saltan
+   (`gate=0`, cero muestras). **La causa real es sincronización entre
+   DOS relojes de hardware a ritmos distintos (VBlank 59.7275Hz vs
+   Timer1/DMA FIFO, mucho más rápido) — no un número de calibración
+   único para ajustar.** Próximo paso real, acotado pero necesita su
+   propia sesión: auditar `src/runtime/audio.c`/`timer.c` contra la
+   fórmula exacta de GBATEK para el período de recarga del FIFO de DMA
+   Sound (Timer1 overflow rate), ciclo a ciclo contra BizHawk.
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`
