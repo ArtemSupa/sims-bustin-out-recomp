@@ -616,24 +616,26 @@ cerrarse del todo, así que puede haber glitches sutiles.
 
 1. **BLOQUEADOR ACTUAL: "voz 8" se dispara en nuestro modelo (hardcodeo
    en `generated/func_03000094.c:643-655`) de forma AUTÓNOMA — NO
-   depende del input del usuario (confirmado corriendo `sims_play` sin
-   tocar ninguna tecla, igual se dispara)** — ver `docs/DECISIONS.md`
-   2026-10-22, entrada "GIRO IMPORTANTE". **La hipótesis anterior ("el
-   pool de canales ya está divergido") quedó DESCARTADA con evidencia
-   real**: el slot 0 en hardware real se escribe UNA sola vez (frame 1,
-   memset de arranque, todo en `0x00`) y nunca más se toca — está
-   tan libre como en nuestro modelo. Hipótesis nueva, más simple:
-   algún evento de audio autónomo (probable jingle/sonido de menú) se
+   depende del input del usuario** — ver `docs/DECISIONS.md` 2026-10-22,
+   entrada "GIRO IMPORTANTE". La hipótesis del "pool de canales ya
+   divergido" quedó DESCARTADA con evidencia real (el slot 0 en
+   hardware real es tan libre como en nuestro modelo). Hipótesis
+   vigente: algún evento de audio autónomo (probable jingle de menú) se
    dispara en un momento donde nuestro modelo no encuentra voces
-   libres REALES (cae al fallback hardcodeado de voz 8), mientras que
-   hardware real, en el punto equivalente, sí encuentra una voz
-   disponible. **Importante para el próximo paso: las corridas de
-   `sims_play` bajo `gdb` NO son deterministas en ciclos absolutos**
-   (ritma frames con reloj de pared real, `SDL_Delay` — confirmado:
-   el mismo breakpoint disparó en ciclos muy distintos en corridas
-   repetidas) — hace falta un arnés determinista (estilo
-   `test_boot.c`, sin capa de plataforma real-time) con input agregado
-   para poder comparar ciclo a ciclo contra BizHawk con rigor.
+   libres REALES, mientras hardware real sí. **Ya NO hace falta
+   `sims_play`+`gdb` (no determinista) para investigar esto** — ver
+   la entrada siguiente de `docs/DECISIONS.md` (misma fecha,
+   "arnés determinista con input construido y verificado"):
+   `tests/runtime/test_boot.c` ahora acepta `BOOT_FRAME_LIMIT` y
+   `BOOT_INPUT_CSV` (mismo formato CSV que los probes de BizHawk),
+   100% determinista (verificado: dos corridas idénticas producen
+   salida byte-idéntica), y **reproduce el bug de punta a punta**
+   (`dispatch_call(): 0x00000000`, salto a NULL, con
+   `BOOT_FRAME_LIMIT=60 BOOT_INPUT_CSV=tools/trace/inputs/to_main_menu.csv`).
+   **Próximo paso real, ahora desbloqueado:** comparar con este arnés,
+   ciclo a ciclo, el estado del pool de canales de audio contra BizHawk
+   real en el momento exacto antes de que `func_03000094` busque un
+   slot libre.
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`

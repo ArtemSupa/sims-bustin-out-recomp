@@ -455,15 +455,29 @@ add_test(NAME audio COMMAND test_audio)
 set(DISPATCH_TABLE_FILE "${CMAKE_SOURCE_DIR}/generated/dispatch_table.c")
 if(EXISTS "${DISPATCH_TABLE_FILE}")
     file(GLOB ALL_GENERATED_FUNCS "${CMAKE_SOURCE_DIR}/generated/func_*.c")
+    # Biblioteca estatica compartida por test_dispatch_table/test_boot/
+    # sims_play (ver docs/DECISIONS.md 2026-10-22, "ld.exe crashea al
+    # linkear ~470 objetos sueltos"): pasarle a ld.exe un .a ya armado en
+    # vez de 470 argumentos .c/.o sueltos en la linea de comando evita un
+    # crash real y reproducible de esta build de binutils (access
+    # violation en msvcrt.dll, confirmado con el Visor de sucesos de
+    # Windows -- no es antivirus, ni un bug de este repo). Efecto
+    # colateral bueno: ar solo re-empaqueta los .o que cambiaron, asi que
+    # recompilar/relinkear despues de tocar 1-2 funciones es mas rapido.
+    add_library(generated_funcs STATIC
+        "${DISPATCH_TABLE_FILE}"
+        ${ALL_GENERATED_FUNCS}
+    )
+    target_include_directories(generated_funcs PRIVATE src/runtime)
+
     add_executable(test_dispatch_table
         tests/runtime/test_dispatch_table.c
         tests/runtime/mem_test_double.c
         src/runtime/bios.c
         src/runtime/dispatch_hook.c
         src/runtime/cycle_hook.c
-        "${DISPATCH_TABLE_FILE}"
-        ${ALL_GENERATED_FUNCS}
     )
+    target_link_libraries(test_dispatch_table PRIVATE generated_funcs)
     target_include_directories(test_dispatch_table PRIVATE src/runtime)
     target_compile_definitions(test_dispatch_table PRIVATE
         SYMBOLS_CSV_PATH="${CMAKE_SOURCE_DIR}/symbols/functions.csv")
@@ -491,13 +505,13 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/runtime/bg_render.c
         src/runtime/obj_render.c
         src/runtime/compositor.c
+        src/runtime/input.c
         src/runtime/scheduler.c
         src/runtime/dispatch_hook.c
         src/runtime/cycle_hook.c
         src/runtime/bios.c
-        "${DISPATCH_TABLE_FILE}"
-        ${ALL_GENERATED_FUNCS}
     )
+    target_link_libraries(test_boot PRIVATE generated_funcs)
     target_include_directories(test_boot PRIVATE src/runtime)
     target_compile_definitions(test_boot PRIVATE
         ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
@@ -539,13 +553,11 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/runtime/dispatch_hook.c
         src/runtime/cycle_hook.c
         src/runtime/bios.c
-        "${DISPATCH_TABLE_FILE}"
-        ${ALL_GENERATED_FUNCS}
     )
     target_include_directories(sims_play PRIVATE src/runtime src/platform)
     target_compile_definitions(sims_play PRIVATE
         ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
-    target_link_libraries(sims_play PRIVATE SDL2::SDL2-static)
+    target_link_libraries(sims_play PRIVATE generated_funcs SDL2::SDL2-static)
     if(MSVC)
         target_compile_options(sims_play PRIVATE /W4)
     else()

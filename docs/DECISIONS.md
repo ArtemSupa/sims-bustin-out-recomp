@@ -4309,3 +4309,119 @@ esta sesión): el cursor del menú se movió al toque. **136/136 tests, 0
 regresiones** (código de plataforma, no cubierto por ningún test
 automatizado — verificación real, visual, como corresponde a una capa
 que no tiene arnés de test propio todavía).
+
+## 2026-10-22 — Falso positivo: "banderas rosadas" en selección de idioma NO es un bug
+
+**Reporte del usuario:** en la pantalla de selección de idioma, las
+banderas que deberían ser blancas se ven rosadas con bordes blancos.
+
+**Investigación:** se descartó la primera hipótesis obvia (desincronización
+de `swi_rluncomp_vram()`, implementada esta sesión para el logo de EA) con
+un breakpoint real de `gdb` sobre la función — nunca se dispara durante
+todo el arranque hasta esta pantalla, así que las banderas no pasan por
+esa SWI en absoluto. Se volcaron los 128 OAM reales (`gdb`,
+`mem_read16(0x07000000 + i*8)` en bucle) y se identificaron los sprites de
+banderas: 5 pares de OBJ no-afines 4bpp (32x16 cada mitad), todos con
+`pal_bank=0`. Se volcó el contenido crudo de VRAM de sus tiles — el
+patrón de nibbles (solo índices 0/1/3, textura "ocupada" en vez de
+bloques sólidos) parecía sospechoso a simple vista.
+
+**Verificación contra hardware real (BizHawk, núcleo mGBA, SaveRAM limpio
+— `tools/trace/lang_select_screenshot.lua`, nuevo):** se bootea la ROM
+real hasta el frame 400 y 900 (idénticos entre sí → no es una animación
+en curso, es un estado estable) y se captura pantalla. **El hardware
+real muestra exactamente el mismo fenómeno**: la bandera central es un
+carrusel/animación de banderas superpuestas (bandera del Reino Unido
+rotada/comprimida sobre la bandera de EE.UU., con el cantón azul
+asomando en las esquinas) — visualmente "ocupado" y con tonos
+rosa/blanco por la compresión de las franjas rojas y blancas de la
+Union Jack al rotar. La composición general (caja redondeada, "English"
+en amarillo arriba, bandera de Reino Unido limpia en las esquinas fuera
+de la caja) calza con lo que ya se veía en `sims_play`.
+
+**Conclusión:** NO es una divergencia del recomp. Es el comportamiento
+real de un widget de selector de idioma con animación de banderas
+superpuestas/rotando, capturado en un punto intermedio de su ciclo — el
+mismo tipo de "ruido visual" que ya se ve en el hardware de referencia.
+Ninguna línea de código se tocó. Herramienta nueva conservada en
+`tools/trace/lang_select_screenshot.lua` por si hace falta reusarla
+para comparar otros frames de esta pantalla a futuro.
+
+**Nota metodológica:** antes de asumir "esto se ve raro" == bug, el
+camino correcto (CLAUDE.md principio 1) es comparar contra BizHawk
+primero — este caso es exactamente el motivo por el que esa regla
+existe: una captura aislada de `sims_play` sin referencia habría llevado
+a cazar un bug inexistente.
+
+## 2026-10-22 (continuación) — Arnés determinista con input (`test_boot` extendido) construido y verificado; reproduce "voz 8" de forma 100% determinista; de paso, un crash real de `ld.exe` (no antivirus) diagnosticado y evitado
+
+Siguiente paso ya documentado (entrada "GIRO IMPORTANTE" más arriba):
+`sims_play` bajo `gdb` no sirve para comparar ciclos con rigor porque
+ritma frames con reloj de pared real. Se extendió `tests/runtime/
+test_boot.c` (mismo mecanismo `setjmp`/`longjmp` + `scheduler_wait_vblank`
+ya usado, 100% determinista) con dos variables de entorno opcionales,
+sin cambiar el comportamiento por defecto de `ctest -R boot`:
+- `BOOT_FRAME_LIMIT`: overridea `FRAME_LIMIT` (120) en tiempo de
+  ejecución.
+- `BOOT_INPUT_CSV`: ruta a un CSV con el mismo formato que ya usan los
+  probes de BizHawk (`tools/trace/inputs/*.csv`, "frame,Up,Down,Left,
+  Right,A,B,L,R,Select,Start") — semántica de PULSO por fila (un frame
+  sin fila = sin ningún botón ese frame), igual que `joypad.set()` en
+  los probes Lua existentes. Aplicado en `on_natural_frame()` (mismo
+  punto donde `sims_play` llama a `platform_present_and_poll()`), así
+  que el timing relativo input↔hardware es el mismo mecanismo en ambos.
+
+**Verificado determinista de verdad:** corrida dos veces con
+`BOOT_FRAME_LIMIT=60 BOOT_INPUT_CSV=tools/trace/inputs/to_main_menu.csv`,
+salida **byte-idéntica** entre corridas (a diferencia de `sims_play`
+bajo `gdb`, que variaba hasta 6x en ciclos absolutos). **Reproduce el
+bug de "voz 8" de punta a punta, determinista**: con esa combinación,
+`dispatch_call()` llega a `direccion no resuelta: 0x00000000` — un
+salto a NULL, consistente con la causa raíz ya documentada (el mixer
+indexa la tabla de 13 sub-handlers con un offset fuera de rango,
+`0x03004290+0xc4=0x03004354`, cayendo en memoria de IWRAM que nunca se
+escribió y por lo tanto vale `0`). Antes había que cazar esto con `gdb`
+sobre `sims_play` esperando que el reloj de pared alineara justo en el
+momento correcto — ahora se reproduce con un solo comando, siempre
+igual. Esto habilita por fin comparar ciclo a ciclo contra BizHawk con
+rigor (el paso que se había dejado pendiente), aunque esa comparación
+en sí todavía no se hizo esta entrada — queda para la próxima.
+
+**Efecto secundario importante, no relacionado con el objetivo
+original:** mientras se armaba esto, `test_boot.exe` dejó de poder
+*linkear* (`ld.exe` crasheaba de verdad — confirmado con el Visor de
+sucesos de Windows: `Código de excepción: 0xc0000005` (access
+violation) dentro de `msvcrt.dll`, invocado desde `ld.exe` — NO era
+antivirus, aunque al principio parecía por el patrón intermitente;
+confirmado porque **el crash persistió incluso después de que el
+usuario agregó una exclusión de Defender para `build/`**, y persistía
+igual con `-O3 -DNDEBUG` sin `-g`). Causa real, mucho más simple de lo
+que sugería el síntoma: el nuevo código de `test_boot.c` llama a
+`input_set_keys()`/`input_check_irq()`, pero `src/runtime/input.c`
+**nunca se agregó a las fuentes del target `test_boot` en
+`CMakeLists.txt`** — un `undefined reference` normal en cualquier otro
+linker, pero esta build particular de `ld.exe` (binutils
+`2.47.20260726`, una build muy nueva) **crashea en vez de reportar el
+símbolo faltante con un error limpio**. Agregado `src/runtime/input.c`
+a las fuentes de `test_boot` → linkea al primer intento, siempre.
+
+**Se mantiene, como mejora real y no como parche del síntoma anterior**:
+de paso se refactorizaron `test_dispatch_table`/`test_boot`/`sims_play`
+para compartir una sola biblioteca estática nueva, `generated_funcs`
+(`add_library(generated_funcs STATIC ...)` con los 450 `generated/
+func_*.c` + `dispatch_table.c`), en vez de que cada uno de los tres
+targets repita la lista plana de 450 archivos en su propio
+`add_executable()`. No fue lo que arregló el crash (se probó y seguía
+crasheando con la biblioteca estática, antes de encontrar la causa
+real de `input.c` faltante) pero es una limpieza real y válida por su
+cuenta: `ar` solo reempaqueta los `.o` que cambiaron, así que
+recompilar/relinkear tras tocar 1-2 funciones generadas es más rápido
+para los tres targets. **136/136 tests, 0 regresiones** — `ctest -R
+"^boot$" -V` con las variables de entorno SIN setear confirma el mismo
+comportamiento de siempre (120 frames, 78 `VBlankIntrWait` reales).
+
+**Próximo paso real:** usar este arnés para comparar, ciclo a ciclo,
+el estado del pool de canales de audio contra BizHawk real en el
+momento exacto antes de que `func_03000094` busque un slot libre —
+el paso que ya estaba documentado como pendiente, ahora por fin
+posible con rigor.

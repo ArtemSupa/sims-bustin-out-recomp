@@ -38,6 +38,7 @@
 #include "cycle_hook.h"
 #include "ppu.h"
 #include "compositor.h"
+#include "input.h"
 
 #ifndef ROM_PATH
 #define ROM_PATH "rom/baserom.gba"
@@ -50,6 +51,55 @@ extern void func_08000000(CpuState *cpu);
 static jmp_buf g_escape;
 static int g_frames_done = 0;
 static uint64_t g_cycles_prev_frame = 0;
+static int g_frame_limit = FRAME_LIMIT;
+
+/* Arnés determinista con input (ver docs/DECISIONS.md 2026-10-22,
+ * "GIRO IMPORTANTE" -- sims_play bajo gdb NO es determinista en ciclos
+ * porque ritma frames con reloj de pared real; este test SÍ lo es,
+ * mismo mecanismo de siempre (setjmp/longjmp + scheduler_wait_vblank),
+ * así que correrlo repetidas veces bajo gdb da el MISMO ciclo cada vez.
+ * BOOT_INPUT_CSV (opcional): ruta a un CSV con el mismo formato que
+ * usan los probes de BizHawk (tools/trace/inputs/*.csv), "frame,Up,
+ * Down,Left,Right,A,B,L,R,Select,Start" -- un 1/0 por botón, UN frame
+ * de pulso cada vez que aparece una fila (no "mantenido": un frame sin
+ * fila = sin ningún botón apretado ESE frame, igual semántica que
+ * joypad.set() de BizHawk en los probes ya existentes). Sin la
+ * variable seteada, cero cambio de comportamiento (nunca se llama
+ * input_set_keys(), igual que antes de este cambio). */
+#define MAX_INPUT_FRAMES 8192
+static uint16_t g_input_mask[MAX_INPUT_FRAMES];
+static int g_has_input_table = 0;
+
+static void load_input_csv(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        printf("FAIL: no se pudo abrir BOOT_INPUT_CSV=%s\n", path);
+        exit(1);
+    }
+    char line[256];
+    if (!fgets(line, sizeof(line), f)) { fclose(f); return; } /* header */
+    while (fgets(line, sizeof(line), f)) {
+        int frame, up, down, left, right, a, b, l, r, sel, start;
+        int n = sscanf(line, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+            &frame, &up, &down, &left, &right, &a, &b, &l, &r, &sel, &start);
+        if (n != 11) continue;
+        if (frame < 0 || frame >= MAX_INPUT_FRAMES) continue;
+        uint16_t mask = 0;
+        if (up)    mask |= KEY_UP;
+        if (down)  mask |= KEY_DOWN;
+        if (left)  mask |= KEY_LEFT;
+        if (right) mask |= KEY_RIGHT;
+        if (a)     mask |= KEY_A;
+        if (b)     mask |= KEY_B;
+        if (l)     mask |= KEY_L;
+        if (r)     mask |= KEY_R;
+        if (sel)   mask |= KEY_SELECT;
+        if (start) mask |= KEY_START;
+        g_input_mask[frame] = mask;
+    }
+    fclose(f);
+    g_has_input_table = 1;
+}
 
 /* Si está seteada, BOOT_TRACE_OUT_DIR hace que cada frame vuelque los
  * mismos datos crudos que tools/trace/record_trace.lua vuelca desde
@@ -133,6 +183,11 @@ static void on_natural_frame(CpuState *cpu) {
     (void)cpu;
     int frame_idx = g_hw_frames_done; /* 0-indexado, igual que record_trace.lua */
     g_hw_frames_done++;
+    if (g_has_input_table) {
+        uint16_t mask = (frame_idx < MAX_INPUT_FRAMES) ? g_input_mask[frame_idx] : 0;
+        input_set_keys(mask);
+        input_check_irq();
+    }
     if (g_trace_out_dir) {
         dump_region(frame_idx, "ewram", UINT32_C(0x02000000), UINT32_C(0x00040000));
         dump_region(frame_idx, "iwram", UINT32_C(0x03000000), UINT32_C(0x00008000));
@@ -141,13 +196,21 @@ static void on_natural_frame(CpuState *cpu) {
         dump_region(frame_idx, "oam", UINT32_C(0x07000000), UINT32_C(0x00000400));
         dump_screen(frame_idx);
     }
-    if (g_hw_frames_done >= FRAME_LIMIT) {
+    if (g_hw_frames_done >= g_frame_limit) {
         longjmp(g_escape, 1);
     }
 }
 
 int main(void) {
     g_trace_out_dir = getenv("BOOT_TRACE_OUT_DIR");
+    const char *frame_limit_env = getenv("BOOT_FRAME_LIMIT");
+    if (frame_limit_env) {
+        g_frame_limit = atoi(frame_limit_env);
+    }
+    const char *input_csv_env = getenv("BOOT_INPUT_CSV");
+    if (input_csv_env) {
+        load_input_csv(input_csv_env);
+    }
     int ok = (bus_init(ROM_PATH) == 0);
     if (!ok) {
         printf("FAIL: bus_init no pudo cargar %s\n", ROM_PATH);
@@ -169,7 +232,7 @@ int main(void) {
         /* Si func_08000000 retorna SIN pasar por longjmp, es inesperado
          * -- el main real de un juego de GBA nunca vuelve. */
         printf("FAIL: func_08000000 retorno sin llegar a %d frames naturales "
-               "de hardware (volvio solo)\n", FRAME_LIMIT);
+               "de hardware (volvio solo)\n", g_frame_limit);
         bus_shutdown();
         return 1;
     }
