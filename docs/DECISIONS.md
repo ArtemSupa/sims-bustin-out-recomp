@@ -4904,3 +4904,56 @@ acotar en qué mitad del camino se concentra la diferencia, y repetir.
 
 **136/136 tests, 0 regresiones** — pura medición, ningún archivo de
 `src/`/`generated/` tocado.
+
+## 2026-10-23 (continuación) — Causa real encontrada y corregida: `cycle_mem_access_extra()` nunca cobraba wait-states de ROM como ORIGEN de datos (solo como fetch de instrucción) — brecha baja de ~5.5% a ~1.08%
+
+Bisección continuada en el tramo pre-`main()` ya localizado. El
+desvío inicial llevó a una pista falsa (DMA del crt0, descartada: los
+4 DMA reales de limpieza de memoria ocurren DESPUÉS de que la brecha
+ya existe por completo, cronometrados vía `run_transfer()`/`gdb` —
+cumulative `g_cpu_cycles` en el primer DMA real es `96101`, DESPUÉS de
+la entrada a `main()` en `95847`). El verdadero origen: `main()` llama
+dos veces a `func_08000288` ANTES de su propio trabajo — no es DMA,
+**es un loop de software puro** (`LDR` de 4 bytes desde ROM + `STR` al
+destino, decremento, rama — sin SWI, sin `dispatch_call`, sin tocar
+ningún registro de DMA). Son las copias reales `.data` de ROM→IWRAM
+(5552 bytes) y ROM→EWRAM (10232 bytes) del arranque real (crt0),
+confirmado con `gdb` leyendo `r1`(src)/`r2`(dst)/`r4` en cada llamada.
+
+**La causa real:** `cycle_mem_access_extra()` (`cycle_hook.h`) solo
+conocía EWRAM como región con wait-state real para un LOAD/STORE de
+una instrucción lifteada — **nunca cobraba nada cuando el DATO leído
+o escrito vivía en ROM.** GBATEK no distingue "acceso a instrucción"
+de "acceso a dato" para wait-states: paga la misma tabla de `WAITCNT`
+en ambos casos. El modelo ya cobraba esto correctamente para el
+FETCH de una instrucción que vive en ROM (`cycle_rom_wait_extra()`,
+ya usado en todo el código generado) — pero un `LDR`/`STR` cuyo
+DESTINO/ORIGEN de datos cae en ROM (como este loop de copia, que lee
+1388+2558 words directo de ROM) nunca pagaba nada extra por ese lado.
+Con miles de accesos reales en este loop puntual, el déficit se
+acumula rápido.
+
+**Fix (`cycle_mem_access_extra()`, `src/runtime/cycle_hook.h`):**
+agregado el rango ROM (`0x08000000`-`0x0A000000`), reusando
+`cycle_rom_wait_extra()` (ya lee `WAITCNT`) para el costo de 8/16 bits,
+y `2*N+1` para 32 bits (GBATEK: ROM tiene bus real de 16 bits, un
+acceso de 32 bits son dos accesos secuenciales de 16 — mismo criterio
+de aproximación ya usado para el caso EWRAM existente, sin distinguir
+N real de S real por separado). Cambio de una sola función inline en
+un header — no hace falta re-lifteat nada, solo recompilar.
+
+**Resultado, mismo checkpoint ya validado (`func_08027b88`, ejecución
+real):** nuestro modelo pasa de **652558** a **681048** ciclos;
+hardware real sigue en **688402**. **Brecha: de ~5.5% a ~1.08%**
+(35844 → 7354 ciclos). **136/136 tests, 0 regresiones**, `test_boot`
+sigue llegando limpio a 900 frames naturales (857 `VBlankIntrWait`,
+antes 858 — shift mínimo esperable).
+
+**"Voz 8" sigue sin resolverse con este fix solo** — se probó de
+nuevo con `BOOT_INPUT_CSV=to_main_menu.csv`: sigue abortando en
+`dispatch_call: 0x00000000`. El ~1% de brecha residual, aunque mucho
+más chico, aparentemente todavía alcanza para desalinear el momento
+exacto en que el asignador de voces busca un canal libre. No se
+investigó más a fondo esta sesión si queda algo más por cerrar en esa
+brecha residual, o si "voz 8" necesita algo adicional más allá de
+calibración pura.

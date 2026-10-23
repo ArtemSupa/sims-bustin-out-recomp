@@ -660,17 +660,23 @@ cerrarse del todo, así que puede haber glitches sutiles.
    apunta de nuevo a la brecha de calibración de ciclos de ~5.5% ya
    documentada (2026-10-21, "modelar ciclos de CPU") — **no hay ningún
    bug de lifting nuevo que corregir en esta cadena puntual.**
-   **Re-medida 2026-10-23 con metodología robusta (checkpoint por
-   EJECUCIÓN de una dirección de código fija, no por escritura a una
-   dirección de datos dinámica — la vieja quedó obsoleta, el free-list
-   se corrió de lugar en memoria por todo el código nuevo de estas
-   sesiones):** `func_08027b88` corre en el ciclo real **688402**
-   (BizHawk, SaveRAM limpio) vs **652558** en nuestro modelo — **brecha
-   de ~5.5%, prácticamente idéntica a la última medición conocida,
-   confirmada estable pese a todos los cambios intermedios.** Sigue sin
-   identificarse DÓNDE se acumulan los ~35844 ciclos. **Próximo paso
-   real:** bisección entre el arranque y este checkpoint con
-   `tools/trace/exec_cycles_probe.lua` sobre funciones intermedias.
+   **RESUELTO EN GRAN PARTE 2026-10-23:** bisección (checkpoint por
+   EJECUCIÓN de dirección de código fija, no por escritura a datos —
+   la vieja quedó obsoleta, el free-list se corrió de lugar en
+   memoria) localizó la causa real: `cycle_mem_access_extra()`
+   (`src/runtime/cycle_hook.h`) nunca cobraba wait-states de ROM como
+   ORIGEN/DESTINO de un `LDR`/`STR` de datos (solo como fetch de
+   instrucción) — el crt0 copia `.data` real de ROM a IWRAM/EWRAM con
+   un loop de software (no DMA) que lee miles de words de ROM sin
+   pagar nada extra por eso. **Corregido** (reusa
+   `cycle_rom_wait_extra()`, misma tabla de `WAITCNT`, para datos en
+   ROM). **Brecha: de ~5.5% a ~1.08%** (`func_08027b88`: real=688402,
+   antes=652558, ahora=681048). 136/136 tests, 0 regresiones.
+   **"Voz 8" sigue sin resolverse** incluso con esta mejora — el ~1%
+   residual todavía alcanza para desalinear el momento exacto del
+   asignador de voces. Próximo paso real, si se retoma: seguir
+   bisectando el ~1% residual, o investigar si "voz 8" necesita algo
+   más allá de calibración pura.
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`

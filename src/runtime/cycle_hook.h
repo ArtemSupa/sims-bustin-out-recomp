@@ -104,10 +104,30 @@ static inline uint32_t cycle_rom_wait_extra(void) {
  * de una divergencia real contra la traza golden -- agregar numeros sin
  * medir violaria el principio de este proyecto de no adivinar sin
  * verificar, asi que quedan en 0 (deferido, documentado en
- * docs/DECISIONS.md) hasta que una divergencia real los justifique. */
+ * docs/DECISIONS.md) hasta que una divergencia real los justifique.
+ *
+ * ROM como ORIGEN/DESTINO de un LOAD/STORE (no de un fetch de
+ * instruccion -- eso ya lo cubre cycle_rom_wait_extra() arriba): GBATEK
+ * no distingue "acceso a dato" de "acceso a instruccion" para efectos de
+ * wait-states, los dos pagan la MISMA tabla de WAITCNT. Hallazgo real
+ * (ver docs/DECISIONS.md 2026-10-23, re-medicion de la brecha de
+ * calibracion de ciclos): el crt0 copia .data real de ROM a IWRAM/EWRAM
+ * con un loop de software (LDR de ROM + STR al destino, func_08000288),
+ * no con DMA -- cada LDR desde ROM no pagaba NINGUN wait-state extra
+ * (esta funcion solo conocia EWRAM), subestimando miles de accesos
+ * reales en el arranque. Acceso de 32 bits a ROM (bus real de 16 bits)
+ * cuesta DOS accesos secuenciales de 16 bits -- se aproxima como
+ * `2*N+1` (mismo criterio ya usado para EWRAM: no vale la pena
+ * distinguir N real vs S real por separado, ver comentario de arriba),
+ * reusando el mismo wait-state de WAITCNT que ya lee
+ * cycle_rom_wait_extra(). */
 static inline uint32_t cycle_mem_access_extra(uint32_t addr, uint32_t size_bytes) {
     if (addr >= UINT32_C(0x02000000) && addr < UINT32_C(0x03000000)) {
         return (size_bytes == 4u) ? 5u : 2u;
+    }
+    if (addr >= UINT32_C(0x08000000) && addr < UINT32_C(0x0A000000)) {
+        uint32_t n = cycle_rom_wait_extra();
+        return (size_bytes == 4u) ? (2u * n + 1u) : n;
     }
     return 0u;
 }
