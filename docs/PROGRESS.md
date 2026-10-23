@@ -660,9 +660,17 @@ cerrarse del todo, así que puede haber glitches sutiles.
    apunta de nuevo a la brecha de calibración de ciclos de ~5.5% ya
    documentada (2026-10-21, "modelar ciclos de CPU") — **no hay ningún
    bug de lifting nuevo que corregir en esta cadena puntual.**
-   **Próximo paso real, si se retoma:** cerrar esa brecha de
-   calibración (trabajo grande, ya planificado) es lo único que
-   resuelve esto de raíz.
+   **Re-medida 2026-10-23 con metodología robusta (checkpoint por
+   EJECUCIÓN de una dirección de código fija, no por escritura a una
+   dirección de datos dinámica — la vieja quedó obsoleta, el free-list
+   se corrió de lugar en memoria por todo el código nuevo de estas
+   sesiones):** `func_08027b88` corre en el ciclo real **688402**
+   (BizHawk, SaveRAM limpio) vs **652558** en nuestro modelo — **brecha
+   de ~5.5%, prácticamente idéntica a la última medición conocida,
+   confirmada estable pese a todos los cambios intermedios.** Sigue sin
+   identificarse DÓNDE se acumulan los ~35844 ciclos. **Próximo paso
+   real:** bisección entre el arranque y este checkpoint con
+   `tools/trace/exec_cycles_probe.lua` sobre funciones intermedias.
 2. Una vez resuelto lo anterior: seguir jugando y resolviendo
    direcciones nuevas sobre la marcha (`python tools/lifter/
    discover_and_lift.py <dirección>`, reportada por `dispatch_call()`

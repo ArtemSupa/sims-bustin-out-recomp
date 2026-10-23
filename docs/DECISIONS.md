@@ -4851,3 +4851,56 @@ nuevas sin resolver. `symbols/functions.csv`: 454→460.
 **Todas las 13 entradas de la tabla del mixer (`0x08d6f4a4`, IWRAM
 `0x030002d8`) catalogadas por primera vez.** 136/136 tests, 0
 regresiones, build limpio al primer intento.
+
+## 2026-10-23 (continuación) — Re-medida la brecha de calibración de ciclos desde cero: sigue en ~5.5%, estable, pero el checkpoint viejo (dirección fija de memoria) quedó obsoleto — hace falta uno nuevo basado en ejecución, no en escritura
+
+A pedido explícito del usuario ("re-medir la brecha de ciclos contra
+BizHawk"), se intentó reusar el checkpoint ya establecido
+(`0x02002810`, la escritura del free-list real de `func_08027b88`,
+~5.5% medido 2026-10-22). **Resultado: el checkpoint por dirección fija
+ya no sirve.** Con `gdb` se confirmó que `func_08027b88` sigue
+corriendo (36 veces en 900 frames) pero **ya no escribe a
+`0x02002810`** — ese valor ahora se escribe a `0x02003024`, y
+`0x02002810` mismo aparece como VALOR (no dirección) en otra escritura.
+La estructura del free-list se corrió de lugar en memoria — esperable
+dado todo el código nuevo descubierto/lifteado en las sesiones
+intermedias (más asignaciones/escrituras tempranas que antes). Compara
+direcciones hardcodeadas de estructuras dinámicas es frágil ante
+cualquier cambio en el código que corre antes.
+
+**Fix de metodología: usar la EJECUCIÓN de una dirección fija (código,
+no datos dinámicos) como checkpoint, no una ESCRITURA a una dirección
+de datos.** Las direcciones de código (ROM/IWRAM) no se mueven nunca,
+a diferencia de estructuras asignadas dinámicamente en EWRAM. Nuevo
+`tools/trace/cycle_checkpoint_probe.lua` (por si hace falta volver a
+comparar por escritura a futuro) + reuso de `exec_cycles_probe.lua`
+(ya existía, probe por ejecución) apuntado a la entrada de
+`func_08027b88` misma.
+
+**Medido limpio (SaveRAM confirmado y re-limpiado después de un
+descuido que lo contaminó entre dos corridas, mismo patrón de
+siempre):**
+- Hardware real: primera ejecución de `func_08027b88` en el ciclo
+  **688402** (frame 3) — idéntico con o sin SaveRAM contaminado,
+  confirma que este checkpoint temprano no depende de datos de
+  guardado.
+- Nuestro modelo: primera ejecución en el ciclo **652558**.
+- **Brecha: 35844 ciclos, ~5.5% — prácticamente IDÉNTICA a la última
+  medición conocida (688412 vs 652599, 2026-10-22), pese a todos los
+  cambios de código de las sesiones intermedias.**
+
+**Conclusión: la brecha es real, estable y no se movió** — ninguna de
+las correcciones/descubrimientos de las últimas sesiones la empeoró ni
+la mejoró de rebote (confirma, de paso, que el fix de wait-states de
+DMA/EWRAM del 2026-10-22 sigue vigente y no se rompió). **No se
+identificó todavía DÓNDE se acumulan los ~35844 ciclos** — misma
+situación que antes de esta re-medición, solo que ahora confirmada con
+metodología robusta en vez de un checkpoint potencialmente obsoleto.
+Próximo paso real, si se retoma: bisección entre el arranque (ciclo 0)
+y este checkpoint (652558 simulado / 688402 real) — medir un punto
+intermedio real con `exec_cycles_probe.lua` sobre alguna función
+conocida a mitad de camino de la cadena de inicialización, para
+acotar en qué mitad del camino se concentra la diferencia, y repetir.
+
+**136/136 tests, 0 regresiones** — pura medición, ningún archivo de
+`src/`/`generated/` tocado.
