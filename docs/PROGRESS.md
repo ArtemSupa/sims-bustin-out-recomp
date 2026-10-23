@@ -672,10 +672,11 @@ cerrarse del todo, así que puede haber glitches sutiles.
    determinista — hoy no encuentra nada nuevo porque "voz 8" bloquea
    cualquier camino que presione A) y `tools/lifter/
    find_jump_tables.py` (detector estático del idioma de tabla de
-   salto, inspirado en la lección de MinishCapRecomp — ya encontró y
-   resolvió `0x08049bf0`, symbols/functions.csv 453→454; quedan 6
-   entradas más de esa misma tabla apuntando a IWRAM sin resolver,
-   necesitan snapshot de IWRAM importado en el proyecto de Ghidra).
+   salto, inspirado en la lección de MinishCapRecomp). **Las 13
+   entradas de la tabla del mixer (`0x08d6f4a4`) ya están 100%
+   catalogadas** (`symbols/functions.csv` 453→460 — las 6 de IWRAM no
+   necesitaron reimportar ningún snapshot, el proyecto de Ghidra ya
+   tenía el contenido real de la Fase 1).
 3. Audio real (`SDL_AudioDeviceID` en `sdl_platform.c`, `audio.c` ya
    tiene la lógica de mezcla implementada desde Fase 4, solo falta la
    salida real) y persistencia de guardado a disco (`save.c` vive solo

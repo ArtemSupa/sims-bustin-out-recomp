@@ -4827,3 +4827,27 @@ documentara esta pista).
 
 **136/136 tests, 0 regresiones** — instrumentación temporal, revertida,
 ningún cambio de código quedó de esta entrada.
+
+## 2026-10-23 (continuación) — Resueltas las 6 direcciones de IWRAM que quedaban pendientes de la tabla de salto (`find_jump_tables.py`): las 13 entradas de la tabla ya están 100% catalogadas
+
+A pedido explícito del usuario ("y no vas a hacer lo que descubriste
+con el repo de legend of zelda?"), se retomaron las 6 direcciones de
+IWRAM de la tabla en `0x08d6f4a4` que habían quedado sin resolver
+(`0x03000604`, `0x03000684`, `0x030006a4`, `0x030007c0`, `0x030008a4`,
+`0x030008c8`) — se habían dejado pendientes asumiendo que hacía falta
+reimportar un snapshot de IWRAM (operación marcada como
+potencialmente destructiva, ver
+[[feedback_ghidra_project_destructive_ops]]).
+
+**Antes de arriesgar esa operación, se probó directo con
+`discover_and_lift.py` sobre la primera dirección** — funcionó
+limpio, y el código resultante es real y coherente (`ASR r0,r6,#31` +
+`PUSH {r3,r12,lr}` + llamada directa a otra dirección de IWRAM
+conocida), confirmando que el proyecto de Ghidra YA tiene contenido
+real de IWRAM importado de la Fase 1 — no hizo falta reimportar nada.
+Las otras 5 se resolvieron igual, todas limpias, sin dependencias
+nuevas sin resolver. `symbols/functions.csv`: 454→460.
+
+**Todas las 13 entradas de la tabla del mixer (`0x08d6f4a4`, IWRAM
+`0x030002d8`) catalogadas por primera vez.** 136/136 tests, 0
+regresiones, build limpio al primer intento.
