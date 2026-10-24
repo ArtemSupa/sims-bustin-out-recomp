@@ -5474,3 +5474,120 @@ chicas — el objetivo de esta pieza era descartar una regresión nueva
 del fix de EEPROM, no abrir una investigación de calibración nueva).
 
 136/136 tests, 0 regresiones — solo medición, sin cambios de código.
+
+## 2026-10-23 (RESUELTO -- bug real distinto, encontrado reproduciendo el reporte del usuario) -- 9 funciones de `symbols/functions.csv` estaban catalogadas como THUMB cuando en realidad son ARM
+
+El usuario reportó, después de confirmar el fix de EEPROM: "aun asi
+llega a la pantalla de maxis y se cierra". Reproducirlo a mano con
+`sims_play.exe` vía automatización de teclado (SendKeys/SendInput de
+PowerShell) resultó poco confiable -- SendKeys pierde pulsaciones
+silenciosamente en esta ventana SDL (de 5 "Abajo" enviados, solo 1-2
+registraban). El usuario aclaró su secuencia real por
+`AskUserQuestion`: "fui al idioma español, apreté la tecla z [A] y
+esperé".
+
+**Primer hallazgo: el CSV de regresión existente (`to_main_menu.csv`)
+solo prueba el camino con inglés por defecto (nunca presiona Abajo) --
+nunca ejercitó "seleccionar un idioma distinto al default".** Se
+construyó `tools/trace/inputs/to_espanol.csv` (5 Abajo + A) y se
+corrió con el arnés determinista (`BOOT_FRAME_LIMIT=2000`) --
+reprodujo un crash real, pero DISTINTO al de "voz 8":
+`dispatch_call: direccion no resuelta: 0x0300097E`.
+
+**Causa raíz (gdb + `DumpHalfwords.java`):** la cadena
+`func_03001080`->`func_0804a758`->`func_08049f64`->`func_0804cd08`->`func_03000578`->
+`dispatch_call(0x0300097e)` muestra que `func_03000578` termina en un
+`b` a una dirección **constante literal**, no una tabla de punteros --
+el lifter tradujo fielmente el `b` real, pero `func_03000578` estaba
+catalogada como **THUMB** (4 bytes) cuando sus bytes reales son
+inequívocamente **ARM** (segunda mitad de cada palabra de 32 bits
+empieza consistentemente con el nibble de condición `0xE`). Una rama
+THUMB de una función que en realidad es ARM no puede producir un
+destino válido -- por eso `0x0300097e` caía a mitad de una instrucción
+ARM ya catalogada. Mismo patrón ya documentado una vez para
+`FUN_03003370` (asumido THUMB por default, era ARM), pero esta vez
+afectó a 9 direcciones de una vez, todas descubiertas en sesiones
+anteriores vía `discover_and_lift.py` (asume THUMB por default) sin
+verificación manual byte a byte posterior.
+
+**Verificadas las 9 con `DumpHalfwords.java`:** `030004b4`, `030004c0`,
+`03000578`, `03000604`, `03000684`, `030006a4`, `030007c0`,
+`030008a4`, `030008c8` -- todas con el patrón ARM inconfundible.
+`030004da` (la única ya verificada manualmente antes) se re-confirmó
+genuinamente THUMB.
+
+**Corregidas con `DeleteFunctionAt.java` + `ReseedFunctionAt.java`**
+(este último limpia el desensamblado viejo antes de re-fijar el
+contexto correcto -- existía de una sesión anterior, nunca se había
+usado en lote), una por una, verificando cada tamaño reportado contra
+la siguiente dirección conocida. **8 de las 9 encajan perfectamente en
+cadena, sin un solo byte de solapamiento ni hueco inesperado**:
+`03000604`(128 bytes, termina exacto en `03000684`) -> `03000684`(32,
+termina exacto en `030006a4`) -> ... -> `030008a4`(36, termina exacto en
+`030008c8`) -> `030008c8`(232, **termina exactamente en `0x030009b0`**,
+el límite de la función YA conocida de una sesión anterior) -- fuerte
+evidencia de que la re-catalogación es correcta.
+
+**`030004c0` queda EXPLÍCITAMENTE sin resolver, no forzado:** el
+lifter detectó (`MalformedFunctionBoundaryError` ya existente) que un
+`CBRANCH` en `0x030004d4` salta a `0x030004d8`, un byte antes del
+límite calculado (24 bytes) y a solo 2 bytes de `030004da` (función ya
+conocida). Mismo patrón de clusters de límites compartidos ya visto
+en este proyecto -- investigación real pendiente, sacada del catálogo
+en vez de forzada.
+
+**Relifteadas las 8 correctas, tabla de dispatch regenerada, rebuild
+limpio, 136/136 tests, 0 regresiones.** Repro de Español corriendo en
+background al escribir esto para confirmar si resuelve el crash real
+reportado por el usuario (ver próxima entrada).
+
+## 2026-10-24 (investigación completada -- NO es un bug nuevo) -- Con el fix ARM/THUMB aplicado, el camino de Español llega mucho más lejos pero termina en el MISMO mecanismo de "voz 8" ya documentado, solo disparado más tarde
+
+Tras corregir las 9 funciones miscatalogadas (entrada anterior), se
+volvió a correr `to_espanol.csv` con `BOOT_FRAME_LIMIT=2000`. El
+crash de `0x0300097E` desapareció -- el juego ahora progresa hasta la
+VBlankIntrWait real **#80** (antes se detenía en la #29 por el bug de
+modo) -- pero termina en **el mismo `dispatch_call: direccion no
+resuelta: 0x00000000`** ya exhaustivamente documentado hoy mismo bajo
+"voz 8".
+
+**Backtrace idéntico al ya conocido** (confirmado con gdb,
+`cpu->target==0`): `func_03000c48` (el mixer, línea 257) ->
+`dispatch_call(0)`, llamado desde `func_03001080` (el secuenciador) ->
+`func_0804c874` -> `func_0801f680` (handler de VBlank) ->
+`func_03001ba0` (`_user_irq_handler`) -> `irq_service` ->
+`advance_one_line`. Es EXACTAMENTE la misma cadena que las ~7 entradas
+de ayer sobre "voz 8" (asignador de voces con hardcode ROM-constante,
+mixer reutilizando un registro de pila como índice de tabla).
+
+**Interpretación, no una regresión nueva:** la brecha de calibración
+de ciclos nunca se cerró a cero (documentado explícitamente como
+objetivo "mismo orden de magnitud, no exactitud" desde el plan
+original de modelar ciclos) -- el fix de EEPROM de ayer la redujo de
+~9 frames a ~1 frame en el punto de IME=1, y la batería de 15
+checkpoints de ayer mismo ya había encontrado un swing residual de
+~127000 ciclos sin investigar entre `func_0800109c` y `func_0800d564`
+(ver entrada de ayer). El camino de Español, al reproducir el jingle
+de EA + la fanfarria de Maxis (mucho más trabajo de audio sostenido
+que "mover el cursor y confirmar" del camino en inglés), simplemente
+le da tiempo suficiente a esa brecha residual para volver a agotar el
+pool real de canales libres en el punto exacto en que hardware real sí
+encuentra uno -- el mismo mecanismo, con más oportunidades de
+manifestarse.
+
+**No se fuerza ningún arreglo nuevo esta entrada.** Cerrar esto del
+todo requeriría continuar la bisección de calibración ya identificada
+como pendiente (el swing `0800109c`/`0800d564`), trabajo real y
+acotado pero de la MISMA naturaleza que ya se hizo 3 veces esta sesión
+-- no un misterio nuevo. Reportado con transparencia al usuario en vez
+de seguir apurando una resolución completa en la misma sesión
+(CLAUDE.md principio 3).
+
+**Dos bugs reales, genuinamente distintos, encontrados y corregidos
+hoy en el camino de "llegar a Maxis":** (1) 9 funciones
+ARM-catalogadas-como-THUMB (entrada anterior, corregido) -- bloqueaba
+el camino de Español específicamente, nunca antes ejercitado; (2) la
+brecha de calibración de ciclos residual (NO corregida hoy, ya
+conocida) -- la causa de que "voz 8" pueda seguir aaparenciendo en
+sesiones de juego más largas/con más audio. 136/136 tests, 0
+regresiones.

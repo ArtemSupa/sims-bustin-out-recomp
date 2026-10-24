@@ -642,6 +642,30 @@ cerrarse del todo, así que puede haber glitches sutiles.
    real) — mismo patrón de brecha concentrada ya visto antes, sin
    investigar todavía.
 
+   **ACTUALIZADO 2026-10-24 — el usuario reportó que, aun con el fix,
+   "llega a la pantalla de maxis y se cierra".** Investigación completa
+   (ver `docs/DECISIONS.md` 2026-10-24, dos entradas): encontró y
+   corrigió un SEGUNDO bug real, genuinamente distinto —
+   **9 funciones de `symbols/functions.csv` catalogadas como THUMB
+   cuando en realidad son ARM** (`030004b4`, `03000578`, `03000604`,
+   `03000684`, `030006a4`, `030007c0`, `030008a4`, `030008c8`
+   corregidas; `030004c0` queda fuera del catálogo, límite real sin
+   resolver) — bloqueaba específicamente el camino de "seleccionar un
+   idioma distinto a inglés" (nunca antes ejercitado; el CSV de
+   regresión existente solo prueba inglés por defecto). Con el fix, el
+   camino de Español avanza de VBlankIntrWait #29 a **#80** antes de
+   fallar — pero el fallo final es **el mismo mecanismo de "voz 8" ya
+   documentado** (mixer → `dispatch_call(0)`), simplemente disparado
+   más tarde porque el jingle de EA + la fanfarria de Maxis exigen
+   mucho más trabajo de audio sostenido que el camino en inglés,
+   dándole tiempo a la brecha de calibración residual (el swing
+   `0800109c`/`0800d564` de arriba) para volver a agotar el pool de
+   canales libres. **No es una regresión ni un misterio nuevo** —
+   cerrarlo del todo requiere continuar la bisección de calibración ya
+   identificada como pendiente arriba. Nuevo
+   `tools/trace/inputs/to_espanol.csv` (reproduce la secuencia real del
+   usuario: 5×Abajo + A). 136/136 tests, 0 regresiones.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 
