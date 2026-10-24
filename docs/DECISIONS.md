@@ -5591,3 +5591,62 @@ brecha de calibración de ciclos residual (NO corregida hoy, ya
 conocida) -- la causa de que "voz 8" pueda seguir aaparenciendo en
 sesiones de juego más largas/con más audio. 136/136 tests, 0
 regresiones.
+
+## 2026-10-24 (bisección adicional del swing 0800109c/0800d564) -- Localizado hasta 2 funciones de nivel 4, descartada la hipótesis de wait-states de VRAM/paleta/OAM con evidencia directa
+
+Continuando la bisección pendiente (entrada "aun asi llega a la
+pantalla de maxis" de ayer): el swing de ~165000 ciclos entre
+`func_0800d564` y `func_0800ad04` (dos checkpoints del arranque de
+`main()`) se localizó, nivel por nivel, usando el mismo método de
+siempre (checkpoints en BizHawk real + gdb contra `test_boot`, SaveRAM
+limpio cada vez):
+
+`func_0800d564` → ... → **`func_0801bafc`** (trampolín de 22 bytes que
+llama a 4 subfunciones en secuencia) → dentro de esa cadena,
+**`func_0802ead8`** (otro trampolín, de solo 2 subfunciones) →
+**`func_080278e4`** (~49000 ciclos de más en nuestro modelo) y
+**`func_08024d18`** (~53000 ciclos de más), medidos con precisión
+usando un probe de Lua que loguea TODAS las ejecuciones (no solo la
+primera) para poder aislar la invocación específica dentro de esta
+cadena de llamadas, ya que ambas funciones también se llaman desde
+otros puntos del arranque.
+
+**Hipótesis probada y DESCARTADA con evidencia directa:** el propio
+código de `cycle_mem_access_extra()` (`src/runtime/cycle_hook.h`) ya
+documenta que los wait-states reales de VRAM/paleta/OAM/IO (GBATEK)
+nunca se modelaron por falta de evidencia. Se instrumentó
+temporalmente (contadores globales, revertido después) para contar
+accesos a esas 4 regiones específicamente durante la ventana del
+swing (`g_cpu_cycles` entre 7590000 y 7840000) -- **resultado: 0
+accesos a paleta/VRAM/OAM, 1 solo acceso a I/O.** La brecha NO es un
+wait-state de hardware gráfico sin modelar.
+
+**Ambas funciones son, a su vez, más trampolines** (`func_080278e4`
+llama a `func_08027a48`/`func_08027b68`/`func_08027b88`/`func_08027b9c`/`func_08027c00`;
+`func_08024d18` llama a `func_08024dc0`/`func_08027a48`) -- el
+sobre-costo real está todavía un nivel (o más) más abajo. Nótese que
+`func_08027b88` es la MISMA función usada como checkpoint ancla en la
+bisección original del crt0 (2026-10-22/23) -- se re-confirma que se
+llama múltiples veces durante el arranque, no solo en ese punto
+temprano.
+
+**No se siguió bisectando más esta sesión** (CLAUDE.md principio 3:
+tareas chicas) -- la hipótesis más probable que queda en pie es una
+imprecisión del modelo de costo por instrucción (`estimate_cycles()`
+en `tools/lifter/codegen.py`) para el tipo de código que vive en esta
+rama (probablemente procesamiento de tablas/texto, dado el contexto de
+EA+Maxis), no un wait-state de memoria faltante. Próximo paso real,
+bien acotado: repetir el mismo patrón de bisección (probe de
+"todas las ejecuciones" + checkpoints en los 5 sub-trampolines) un
+nivel más abajo.
+
+Herramientas nuevas reutilizables: `tools/trace/gap_bisect_probe.lua`
+(barrido amplio de candidatos, primera ejecución de cada uno),
+`tools/trace/gap_bisect2_probe.lua`/`gap_bisect3_probe.lua` (mismo
+patrón, lista acotada), `tools/trace/gap_bisect4_probe.lua` (loguea
+TODAS las ejecuciones de una lista chica de direcciones, necesario
+cuando la misma función se llama desde múltiples puntos del arranque
+y hay que aislar una invocación específica).
+
+136/136 tests, 0 regresiones -- instrumentación de diagnóstico
+revertida, solo quedan las herramientas de `tools/trace/` nuevas.
