@@ -666,6 +666,33 @@ cerrarse del todo, así que puede haber glitches sutiles.
    `tools/trace/inputs/to_espanol.csv` (reproduce la secuencia real del
    usuario: 5×Abajo + A). 136/136 tests, 0 regresiones.
 
+   **ACTUALIZADO 2026-10-24 (continuación, misma fecha) — el usuario
+   confirmó con teclado físico real que el crash en INGLÉS (el camino
+   default) pasa SIEMPRE, no de forma intermitente** (corrige una
+   conclusión anterior basada en una muestra sintética insuficiente).
+   Esto confirma que es el caso normal de juego, no un edge case — se
+   retomó la recalibración completa N/S (ver `docs/DECISIONS.md`
+   2026-10-24, última entrada, para el detalle técnico completo).
+   **Localizado con precisión el próximo paso real:** `func_0804c9bc`
+   (el manejador real del protocolo EEPROM, confirmado decodificando
+   con `DecompileOne.java`) hace un escaneo LEGÍTIMO de la EEPROM
+   completa (1024 unidades = `EEPROM_STORAGE_SIZE/8`) al arrancar —
+   esto SÍ corre en hardware real también, no es un bug de lógica.
+   Pero el costo POR ITERACIÓN que cobra `estimate_cycles()`
+   (`tools/lifter/codegen.py`) está subestimado por ~2x (medido:
+   ~1929 ciclos/iteración nuestro vs ~4104 real) — la misma
+   imprecisión genérica de código denso en cálculos de flags
+   carry/overflow ya identificada para `func_080278e4`, ahora
+   amplificada ×1024 por la repetición. **Próximo paso bien acotado:**
+   auditar `estimate_cycles()` instrucción por instrucción contra
+   GBATEK para patrones ADD/SUB/CMP-con-flags — trabajo de auditoría
+   meticulosa, distinto (más lento) que la bisección por checkpoints.
+   El modelo N/S se revirtió de nuevo (sin esta corrección, crashea
+   SIEMPRE en vez de intermitente — peor que el estado commiteado) —
+   el prototipo actualizado sigue en
+   `docs/experiments/ns_s_cycle_model_2026-10-24.diff`. 136/136 tests,
+   0 regresiones, repo igual que antes de retomar el experimento.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 

@@ -5763,3 +5763,84 @@ corresponde (no al final de una sesión ya larga).
 
 136/136 tests, 0 regresiones -- el repo queda exactamente como estaba
 antes de este experimento.
+
+## 2026-10-24 (retomada la recalibración completa, localizado con precisión -- REVERTIDO de nuevo, trabajo de instrucción-por-instrucción pendiente) -- func_0804c9bc: un escaneo REAL de 1024 unidades de EEPROM, costado ~2x de menos por instrucción
+
+El usuario reportó, probando con teclado físico real, que el crash
+en inglés (el camino default) pasa **siempre**, no de forma
+intermitente -- corrige una conclusión anterior de esta sesión basada
+en pruebas sintéticas de teclado (SendKeys) con muestreo insuficiente
+(2/5 en una muestra rápida). Confirmado también reproduciendo
+directamente con `sims_play.exe` real (2 de 5 corridas crashearon
+igual, consistente con un margen de calibración fino que el timing no
+determinista de `sims_play` a veces cruza y a veces no -- pero el
+usuario, con timing real de teclado físico, lo cruza consistentemente).
+Dado que esto confirma que el problema es el caso NORMAL de juego, no
+un edge case, se retomó la recalibración completa (prototipo guardado
+ayer en `docs/experiments/ns_s_cycle_model_2026-10-24.diff`).
+
+**Localizado con precisión milimétrica, usando el mismo método de
+bisección de siempre pero un nivel más profundo:** con el modelo N/S
+reaplicado, el checkpoint de IME=1 volvió a frame 21 (el número roto).
+Bisectando el tramo `func_08037c0c`→`func_08027d54` (la cadena ya
+conocida de sesiones anteriores: `func_08037c0c`→`func_08037b90`→
+`func_08037e9c`→`func_08037fec`→`func_0804c9bc`), se encontró que
+`func_0804c9bc` se llama **1044 veces** en un loop ajustado, con costo
+muy uniforme en nuestro modelo (~1929 ciclos/llamada).
+
+**Decodificado con `DecompileOne.java`: `func_0804c9bc` ES el
+manejador real del protocolo EEPROM (toca `0x0D000000`, el puerto de
+EEPROM, vía `func_0804c93c` -- la misma función que una investigación
+de 2026-10-22 descartó erróneamente como "busy-wait que nunca se
+toma").** Tiene un guard real `if (param_1 < bound) { ...cuerpo
+caro... }`. Verificado con gdb (con la desreferencia de puntero
+CORRECTA -- un primer intento manual se equivocó, sacando una
+conclusión falsa de "bound=0, nunca se toma"): `bound=1024`, que
+**coincide exacto con `EEPROM_STORAGE_SIZE/8` (8 KB / 8 bytes = 1024
+unidades)**. Confirmado con un breakpoint directo en la rama cara: se
+entra exactamente 1044 veces (consistente, la pequeña diferencia
+sobre 1024 es de otras llamadas con distinto contexto). **Esto NO es
+un bug de lógica -- es un escaneo REAL y legítimo de la EEPROM
+COMPLETA, unidad por unidad, al arrancar, que correría igual en
+hardware real.**
+
+**La causa real de la regresión del N/S, entonces, es cuantitativa,
+no lógica:** usando el total real YA medido hoy con el método de
+siempre (BizHawk, SaveRAM limpio) para el tramo completo
+`func_08037c0c`→`func_08027d54` (6.586.808 ciclos reales) menos el
+costo YA verificado de los 22 commits reales de escritura de EEPROM
+(22×108368=2.384.096, el costo explícito que SÍ sigue siendo
+correcto), el costo real de "todo lo demás" (dominado por las 1024
+iteraciones del escaneo) es **4.202.712 ciclos ≈ 4104 ciclos/iteración
+real** -- casi exactamente **el DOBLE** de lo que nuestro modelo N/S
+cobra actualmente (~1929/iteración). Esto es la MISMA imprecisión
+genérica de `estimate_cycles()` ya identificada ayer para
+`func_080278e4` (código denso en cálculos de flags carry/overflow vía
+`pcode_carry32`/`pcode_scarry32`), ahora amplificada ×1024 por la
+repetición del loop -- no un wait-state faltante, no una divergencia
+de datos/iteraciones (ambas hipótesis ya descartadas), sino el
+MODELO DE COSTO POR INSTRUCCIÓN subestimando sistemáticamente este
+tipo de código, con una magnitud ahora medida con precisión (~2x).
+
+**Revertido de nuevo, explícitamente, antes de terminar la sesión:**
+con el N/S aplicado pero esta imprecisión de ~2x sin corregir, el
+boot con input por defecto (`to_main_menu.csv`) pasó de "crashear
+intermitentemente" (el estado commiteado de ayer) a **crashear
+SIEMPRE, de forma determinista** -- peor que el estado anterior.
+Verificado tras revertir: `BOOT_FRAME_LIMIT=900` completa limpio de
+nuevo, 136/136 tests.
+
+**Próximo paso real, ahora precisamente acotado para la próxima
+sesión:** auditar `estimate_cycles()` (`tools/lifter/codegen.py`)
+instrucción por instrucción contra GBATEK, específicamente para
+patrones con cálculo de flags carry/overflow (ADD/SUB/CMP con
+actualización de CY/OV, el patrón dominante en `func_0804c9bc` y
+`func_080278e4`) -- buscando dónde el costo genérico actual
+(`CYCLE_BASE`+loads/stores/mult) subestima por ~2x este tipo
+específico de instrucción. Es trabajo de auditoría meticulosa,
+instrucción por instrucción, genuinamente distinto (más lento, más
+detallado) que la bisección por checkpoints ya practicada toda esta
+sesión -- no se fuerza a continuar a esta hora.
+
+136/136 tests, 0 regresiones -- el repo queda exactamente como antes
+de retomar el experimento hoy.
