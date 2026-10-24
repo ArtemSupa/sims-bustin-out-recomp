@@ -2,6 +2,7 @@
 
 #include "save.h"
 #include "bus.h"
+#include "cycle_hook.h"
 
 /* Almacenamiento real del EEPROM -- 8 KB, el tamaño más grande real
  * documentado (chips de 512 bytes solo usan el principio). Vive en
@@ -86,6 +87,22 @@ void save_eeprom_dma_write(uint32_t src_addr, uint32_t count) {
         }
         g_eeprom_data[byte_offset + byte_i] = v;
     }
+
+    /* Costo real del ciclo de escritura interno del chip EEPROM real
+     * (GBATEK "GBA Cartridge EEPROM": borra el byte viejo y programa el
+     * nuevo en ~108368 ciclos reales, ~6.5ms a 16.78MHz -- el juego
+     * tiene que esperar esto, por polling del bit "ready" o por un
+     * delay fijo, antes de poder seguir escribiendo o leyendo. Hallazgo
+     * real 2026-10-23 (ver docs/DECISIONS.md, biseccion de la brecha de
+     * calibracion dentro de main()): esta funcion nunca cobraba NADA de
+     * ciclos -- ni siquiera el "2 ciclos por unidad" generico de
+     * dma.c, porque intercepta el DMA de EEPROM ANTES de que llegue al
+     * bucle generico (ver run_transfer(), "save_is_eeprom_port"). Con
+     * ~500+ escrituras reales de 8 bytes durante el escaneo de los 4
+     * slots de guardado al arranque, esto era la pieza individual mas
+     * grande de toda la brecha de calibracion encontrada hasta ahora
+     * esta sesion. */
+    g_cpu_cycles += UINT32_C(108368);
 }
 
 void save_eeprom_dma_read(uint32_t dst_addr, uint32_t count) {

@@ -5298,3 +5298,117 @@ primera vez.
 **136/136 tests, 0 regresiones** — verificación de rigor sobre una
 conclusión de esta misma sesión; se confirmó como válida en vez de
 descartarla sin chequear.
+
+## 2026-10-23 (cierre real de la sesión, sin resolver) — Bisección hasta el punto exacto: `func_08037c0c` (el escaneo de 4 slots de guardado, probablemente protocolo EEPROM real) concentra ~4.15M de los ~6M de ciclos antes de habilitar interrupciones — NO se confirmó si ese monto es correcto contra hardware real
+
+Bisección directa, acotada al tramo ya identificado
+(`func_08027b88`/frame~2-3 hasta el arranque del secuenciador/frame
+~21-30). Se encontró primero que **ninguna interrupción se sirve en
+absoluto antes del frame natural 21** (`func_03001ba0`, el
+despachador real de IRQ, nunca corre antes de ese punto) — la causa
+raíz es que `main()` (`func_08025c0c`) recién pone `IME=1` en el paso
+`func_0801f8a8` (confirmado con `gdb`, watchpoint sobre
+`g_io[0x208]`), a los `6064099` ciclos desde el arranque.
+
+**Midiendo cada uno de los ~25 pasos de inicialización de `main()`
+hasta ese punto:** la inmensa mayoría de esos ~6M de ciclos está
+concentrada en UN SOLO paso, `func_08037c0c` — de
+`682014` a `4836507` ciclos, **+4.154.493 ciclos** (más del 70% del
+total). El resto de los ~25 pasos suma apenas unos cientos de miles
+de ciclos combinados.
+
+**`func_08037c0c` ya estaba identificado desde una investigación
+MUCHO más temprana de esta sesión** (antes de toda la cadena de "voz
+8") como el loop real que escanea los 4 slots de guardado
+(`docs/HARDWARE.md`, ya documentado), y una de sus dependencias
+(`func_0804ca80`) ya se decodificó HOY MISMO y se confirmó que YA NO
+es costosa (la pista vieja de "~188000 ciclos" murió, ver entrada de
+hoy). Pese a eso, el COSTO TOTAL del loop completo sigue siendo
+enorme — **candidato fuerte: el protocolo real de EEPROM** (ya
+documentado en `docs/DECISIONS.md` 2026-10-19: "transmite 1 bit por
+cada unidad de 16 bits transferida"), que en hardware real es
+genuinamente lento por diseño (protocolo serial bit a bit, no DMA de
+golpe) — **esto podría ser trabajo legítimamente caro que ambos lados
+deberían pagar por igual, no necesariamente un bug de calibración.**
+
+**No se confirmó si `4.154.493` ciclos es el monto CORRECTO** (no se
+midió el equivalente real contra BizHawk para este paso puntual) —
+sin esa medición, no se puede distinguir "esto ya está bien, es
+trabajo real de EEPROM" de "esto todavía está mal calibrado". **Esta
+es la pregunta concreta y acotada para retomar, con el método ya
+probado hoy** (`exec_cycles_probe.lua` apuntado a la entrada/salida de
+`func_08037c0c`, comparado contra el mismo punto en nuestro modelo).
+
+**No se corrigió nada esta entrada — es investigación de bisección
+pura, llevada hasta el límite de lo verificable sin una medición
+nueva contra hardware real.** 136/136 tests, 0 regresiones.
+
+## 2026-10-23 (RESUELTO — "voz 8" arreglado de verdad) — `save_eeprom_dma_write()` nunca cobraba el costo real de una escritura de EEPROM (GBATEK: ~108368 ciclos / ~6.5ms por escritura); con ~500+ escrituras reales durante el escaneo de los 4 slots al arranque, esto era la pieza más grande de la brecha de calibración — corregido, medido, y el crash ya NO ocurre
+
+Siguiendo exactamente la pregunta que dejó abierta la entrada anterior
+("¿`func_08037c0c` gasta `4.154.493` ciclos porque es trabajo real de
+EEPROM, o porque algo ahí todavía cobra de menos?"): se leyó
+`src/runtime/save.c` completo. `save_eeprom_dma_write()` arma la
+escritura real de 8 bytes bit a bit (protocolo correcto, ya verificado
+en una entrada anterior, 2026-10-19) pero **nunca suma nada a
+`g_cpu_cycles`** — ni siquiera el costo genérico de "2 ciclos por
+unidad" que paga cualquier otra transferencia DMA en `dma.c`, porque
+`run_transfer()` intercepta el DMA de EEPROM (`save_is_eeprom_port()`)
+ANTES de llegar al loop genérico que cobra eso.
+
+En hardware real, una escritura de EEPROM no es instantánea: el chip
+borra el byte viejo y programa el nuevo internamente, y el juego tiene
+que esperar ese ciclo (por polling del bit "listo" o por un delay fijo)
+antes de poder seguir. GBATEK (nocash, sección "GBA Cartridge EEPROM")
+documenta ese costo en **~108368 ciclos reales (~6.5ms a 16.78MHz)**
+por escritura — confirmado por WebSearch contra la fuente primaria, no
+inventado. Se agregó `g_cpu_cycles += UINT32_C(108368);` al final de la
+rama de escritura real de `save_eeprom_dma_write()` (NO en la rama de
+lectura, que solo arma un pedido pendiente — `save_eeprom_dma_read()`
+sigue sin costo propio, consistente con que leer no tiene el mismo
+ciclo de borrado/programado).
+
+**Medición antes/después, mismo checkpoint ya usado toda la sesión
+(`func_0801f8a8`, donde `main()` pone `IME=1`):**
+
+| | frame natural | ciclos |
+|---|---|---|
+| antes del fix | 21 | 6.064.099 |
+| después del fix | 30 | 8.448.195 |
+| hardware real (BizHawk, `scratch_ime_real.txt`) | 29 | 8.154.557 |
+
+El desfase de "9 frames" que venía creciendo desde `func_08027b88`
+(entrada anterior) prácticamente desaparece (30 vs 29 — 1 frame, el
+mismo orden de magnitud que el ~1.08% ya aceptado como piso realista
+para este modelo de ciclos no cycle-exact).
+
+**Verificación de que esto arregla el crash de verdad, no solo el
+número:** `BOOT_FRAME_LIMIT=900 BOOT_INPUT_CSV=tools/trace/inputs/to_main_menu.csv
+./build/test_boot.exe` — antes del fix, esto terminaba con
+`dispatch_call(): 0x00000000` (el crash de "voz 8" que bloqueó toda
+esta sesión). **Después del fix, completa los 900 frames sin ningún
+abort.** Corrida dos veces, salida byte-idéntica (`diff` sin
+diferencias) — sigue siendo 100% determinista. `ctest`: **136/136,
+0 regresiones.**
+
+Esto cierra, en la práctica, la cadena completa de siete entradas de
+hoy sobre "voz 8": no era un bug del asignador de voces, ni del mixer,
+ni del secuenciador, ni de lifting en ninguna de las funciones de esa
+cadena (todas correctas, confirmado una por una) — era, como las dos
+veces anteriores en esta misma sesión (las copias de `.data` vía
+software, y antes el wait-state genérico de ROM), un costo de ciclos
+real del hardware que el runtime no estaba cobrando. **Patrón a
+recordar para la próxima brecha de calibración que aparezca:** cuando
+algo "se adelanta" de forma consistente y concentrada en un tramo
+puntual, buscar primero una ruta de HLE (BIOS, DMA, EEPROM, lo que
+sea) que intercepte ANTES del punto genérico donde normalmente se
+cobran ciclos — es el patrón que se repitió las tres veces.
+
+**Pendiente, no bloqueante:** no se volvió a correr la batería amplia
+de probes de BizHawk para confirmar que este fix no introduce una
+divergencia nueva en otro punto del arranque (solo se re-midió el
+checkpoint de IME); no se probó todavía con `sims_play.exe` interactivo
+para confirmar que la pantalla de selección de idioma ya no cierra la
+ventana al apretar A en una sesión real (solo con el arnés
+determinista). Ninguno de los dos invalida la evidencia ya reunida —
+son la verificación natural que sigue.

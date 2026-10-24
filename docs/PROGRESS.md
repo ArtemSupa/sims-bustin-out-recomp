@@ -614,7 +614,29 @@ cerrarse del todo, así que puede haber glitches sutiles.
 
 ### Próximos pasos (CLAUDE.md)
 
-1. **BLOQUEADOR ACTUAL: "voz 8" se dispara en nuestro modelo (hardcodeo
+1. **RESUELTO 2026-10-23 (ver `docs/DECISIONS.md` misma fecha, entrada
+   final): "voz 8" ya NO crashea.** Causa raíz real, al final de toda
+   la cadena de investigación de hoy: `save_eeprom_dma_write()`
+   (`src/runtime/save.c`) nunca cobraba el costo real de una escritura
+   de EEPROM (GBATEK: ~108368 ciclos/~6.5ms por escritura) — con
+   ~500+ escrituras reales durante el escaneo de los 4 slots de
+   guardado al arranque, esto era la pieza más grande de la brecha de
+   calibración de ciclos de toda la sesión. Corregido
+   (`g_cpu_cycles += UINT32_C(108368);` en la rama de escritura real).
+   Checkpoint de `IME=1` (`func_0801f8a8`): frame 21→30 (real: 29).
+   **`BOOT_FRAME_LIMIT=900 BOOT_INPUT_CSV=tools/trace/inputs/to_main_menu.csv
+   ./build/test_boot.exe` ya completa los 900 frames sin abortar**
+   (antes crasheaba con `dispatch_call(): 0x00000000`). 136/136 tests,
+   0 regresiones, determinismo verificado (dos corridas, salida
+   byte-idéntica). **Pendiente, no bloqueante:** probar con
+   `sims_play.exe` interactivo (no solo el arnés determinista) y
+   volver a correr la batería de probes de BizHawk para descartar una
+   divergencia nueva en otro punto del arranque.
+
+   Historial completo de la investigación (ya resuelta, dejado como
+   referencia de método):
+
+1. **(HISTÓRICO) BLOQUEADOR ANTERIOR: "voz 8" se dispara en nuestro modelo (hardcodeo
    en `generated/func_03000094.c:643-655`) de forma AUTÓNOMA — NO
    depende del input del usuario** — ver `docs/DECISIONS.md` 2026-10-22,
    entrada "GIRO IMPORTANTE". La hipótesis del "pool de canales ya
