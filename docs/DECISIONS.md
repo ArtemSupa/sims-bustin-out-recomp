@@ -5650,3 +5650,47 @@ y hay que aislar una invocación específica).
 
 136/136 tests, 0 regresiones -- instrumentación de diagnóstico
 revertida, solo quedan las herramientas de `tools/trace/` nuevas.
+
+## 2026-10-24 (continuación "sigue nomás") -- Descartada la hipótesis de divergencia de datos/iteraciones dentro de `func_080278e4`; el sobre-costo es calibración genérica de instrucción, no un bug de lógica
+
+Bajando un nivel más dentro de `func_080278e4` (uno de los dos
+culpables del swing de ~165000 ciclos, entrada anterior): el cuerpo
+real de la función tiene un loop genuino (`L_0802790e`, recorre una
+tabla de hasta N entradas de 16 bytes, llamando a `func_08027b68` por
+cada una -- probablemente una búsqueda de "slot libre/entrada que
+coincide", mismo estilo que el asignador de voces ya conocido).
+
+**Hipótesis probada: ¿la invocación específica de este checkpoint
+itera MÁS veces en nuestro modelo que en hardware real (divergencia de
+datos, no solo de timing)?** Medido con gdb, contando hits reales del
+label `L_0802790e` (`generated/func_080278e4.c:180`) acotados
+exactamente a ESTA invocación (reseteando el contador en la entrada de
+`func_0802ead8`, su único llamador en todo el arranque): **1 sola
+iteración.** Se descarta la hipótesis más seria (que habría indicado un
+bug real de lógica/estado divergente, no solo de calibración) --
+el loop apenas entra y sale casi de inmediato en este punto
+específico.
+
+**Conclusión de esta ronda de bisección:** el sobre-costo de
+`func_080278e4`/`func_08024d18` (~49000/~53000 ciclos) no viene de un
+missing wait-state de hardware (descartado ayer, VRAM/paleta/OAM/IO)
+ni de una divergencia de datos/iteraciones (descartado hoy) -- lo que
+queda en pie es imprecisión genérica del modelo de costo por
+instrucción (`estimate_cycles()` en `tools/lifter/codegen.py`) para el
+tipo de instrucciones que dominan este código (muchas comparaciones
+con cálculo de flags de acarreo/overflow vía `pcode_carry32`/
+`pcode_scarry32`/`pcode_sborrow32`, visible en el cuerpo de
+`func_080278e4.c`). Auditar esto a fondo (comparar el costo estimado
+de cada tipo de instrucción contra GBATEK instrucción por instrucción,
+no solo "¿qué región de memoria toca?") es un tipo de trabajo distinto
+y más largo que el resto de esta sesión -- queda como el próximo paso
+real, bien delimitado, para una sesión de calibración dedicada.
+
+**No bloqueante para nada actual:** `test_boot` completa el arranque
+limpio, `sims_play.exe` sostiene sesiones interactivas reales, y
+ningún checkpoint de la batería de 15 (2026-10-23) mostró una
+divergencia explosiva. Esto es afinamiento fino de calibración, no
+una corrección de un bug que rompa el juego.
+
+136/136 tests, 0 regresiones -- solo investigación/medición esta
+entrada, sin cambios de código productivo.
