@@ -5844,3 +5844,50 @@ sesión -- no se fuerza a continuar a esta hora.
 
 136/136 tests, 0 regresiones -- el repo queda exactamente como antes
 de retomar el experimento hoy.
+
+## 2026-10-24 (nuevo hallazgo, SIN resolver) -- cuelgue real (loop infinito confirmado) en el camino de Español, distinto del gap de calibración, dentro de la cadena del mixer de audio
+
+El usuario reportó un comportamiento nuevo: con el fix de ARM/THUMB
+de hoy aplicado, el camino de Español ya NO llega hasta Maxis (como
+antes del fix, donde terminaba en el crash de "voz 8") -- ahora se
+queda pegado ANTES, en las letras verdes de "Electronic Arts" (el
+primer tramo de la secuencia real: idioma → letras verdes → símbolo
+EA → Maxis).
+
+**Confirmado con rigor que es un cuelgue real, no solo lentitud del
+build Debug:** se probó primero la hipótesis "es lento sin optimizar"
+-- se armó un build Release (`cmake -S . -B build_release -G Ninja
+-DCMAKE_BUILD_TYPE=Release`) y se corrió el mismo escenario
+(`to_espanol.csv`). **Resultado: Release llega EXACTAMENTE al mismo
+punto (`VBlankIntrWait #103`) que Debug, tanto a los 10s como a los
+60s de corrida real** -- descarta por completo la hipótesis de
+velocidad (Release debería ser ordenes de magnitud más rápido si
+fuera solo falta de optimización). Confirmado además de forma directa:
+el archivo de log de otra corrida independiente no creció NI UNA
+LÍNEA en 20 segundos reales mientras el proceso seguía consumiendo
+CPU activamente (verificado con gdb, el PC se mueve entre llamadas
+reales, no está literalmente parado en una instrucción).
+
+**Backtrace real (gdb, dos capturas separadas en el tiempo,
+confirmando que el PC avanza DENTRO del mismo ciclo sin completar
+nunca el VBlank):** `func_03001080` (secuenciador) → `func_03000c48`
+(mixer) → `func_03000afc` (el retrigger de DMA1/DMA2 ya verificado
+como correcto en Fase 1/3) → dentro de `scheduler_wait_vblank()` →
+`func_03001ba0` (`_user_irq_handler`) → `func_0801f680` (handler de
+VBlank) → ... → `main()`. El VBlank nunca llega a completarse (la
+línea 160 nunca se alcanza) -- el mixer/secuenciador se re-invoca una
+y otra vez dentro del mismo avance de scanline sin que el contador de
+frames naturales avance.
+
+**NO investigado más a fondo esta sesión** (ya es de madrugada,
+sesión muy larga) -- es un bug REAL y nuevo, distinto del gap de
+calibración de instrucciones ya documentado arriba (ese afecta
+TIMING/velocidad relativa; este es un cuelgue absoluto, cero
+progreso). Candidato de investigación para la próxima sesión: mismo
+método de siempre (gdb + breakpoints en la cadena
+`03001080`/`03000c48`/`03000afc`, contar iteraciones, encontrar la
+condición de salida que nunca se cumple) -- mismo patrón ya resuelto
+antes para `FUN_0801f970` (Fase 5, 2026-10-21) y para la causa raíz
+original de "voz 8".
+
+No se tocó código esta entrada -- solo investigación/diagnóstico.
