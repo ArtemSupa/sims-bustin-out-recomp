@@ -5891,3 +5891,41 @@ antes para `FUN_0801f970` (Fase 5, 2026-10-21) y para la causa raíz
 original de "voz 8".
 
 No se tocó código esta entrada -- solo investigación/diagnóstico.
+
+## 2026-10-24 (CORRECCIÓN de la entrada anterior) -- NO es un cuelgue infinito, es un acantilado de rendimiento real: avanza en ráfagas separadas por pausas largas, consistente con otro loop grande (como el de EEPROM) interpretado muy lento
+
+La entrada anterior ("cuelgue real... loop infinito confirmado") se
+basó en una ventana de observación de solo 20 segundos reales (sin
+crecimiento del log). Repitiendo la medición con una ventana más
+larga (90 segundos, sin gdb) se encontró el patrón real: **a los 30s
+Y a los 60s estaba parado exactamente en el mismo punto
+(`VBlankIntrWait #80`), pero entre los 60s y los 90s saltó de golpe
+hasta `#103`** -- SÍ progresa, en ráfagas, separadas por pausas muy
+largas (30-60+ segundos cada una). No es un loop infinito real.
+
+**Esto es consistente con el MISMO tipo de hallazgo que la entrada
+de calibración de hoy** (`func_0804c9bc`, el escaneo de 1024 unidades
+de EEPROM): probablemente hay OTRO loop legítimo y grande en el
+camino de renderizado de las letras verdes de EA (quizás
+caracter-por-caracter a un tilemap, el mismo patrón ya documentado
+para otras pantallas de texto en sesiones anteriores), cuyo costo en
+ciclos SIMULADOS es razonable pero que nuestro intérprete -- sin
+optimizar, con overhead real por cada instrucción GBA interpretada --
+tarda decenas de segundos REALES en procesar. Esto NO es un bug de
+lógica (ninguna condición de salida rota) -- es un problema de
+RENDIMIENTO del intérprete para loops con una cantidad de iteraciones
+grande, que ya se perfila como un patrón recurrente en esta ROM (EA
+intro, EEPROM scan, posiblemente más pantallas de carga).
+
+**Corregido explícitamente en vez de dejar la conclusión anterior
+sin corregir** (CLAUDE.md: corregir conclusiones propias cuando se
+encuentran erróneas, mismo criterio ya aplicado antes esta sesión
+para el caso de "los 9 frames"). No se investigó más a fondo qué
+loop específico es el responsable (de madrugada, sesión ya
+extremadamente larga) -- próximo paso real: el mismo método de hoy
+(bisección con gdb + conteo de iteraciones) aplicado al tramo
+específico entre `VBlankIntrWait #80` y `#103`, para identificar el
+loop responsable y, si corresponde, sumar su costo real a la lista de
+"loops grandes conocidos" junto al de EEPROM.
+
+No se tocó código esta entrada -- solo corrección de diagnóstico.
