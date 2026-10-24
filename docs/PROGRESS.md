@@ -628,10 +628,13 @@ cerrarse del todo, así que puede haber glitches sutiles.
    ./build/test_boot.exe` ya completa los 900 frames sin abortar**
    (antes crasheaba con `dispatch_call(): 0x00000000`). 136/136 tests,
    0 regresiones, determinismo verificado (dos corridas, salida
-   byte-idéntica). **Pendiente, no bloqueante:** probar con
-   `sims_play.exe` interactivo (no solo el arnés determinista) y
-   volver a correr la batería de probes de BizHawk para descartar una
-   divergencia nueva en otro punto del arranque.
+   byte-idéntica). **Verificado también interactivamente con
+   `sims_play.exe` real** (no solo el arnés determinista): más de 90
+   segundos de input real de teclado (A/Start/flechas, incluyendo
+   confirmar idioma, la secuencia exacta que antes crasheaba) sin que
+   el proceso se cerrara ni abortara una sola vez. **Pendiente, no
+   bloqueante:** volver a correr la batería de probes de BizHawk para
+   descartar una divergencia nueva en otro punto del arranque.
 
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):

@@ -5407,8 +5407,21 @@ cobran ciclos — es el patrón que se repitió las tres veces.
 **Pendiente, no bloqueante:** no se volvió a correr la batería amplia
 de probes de BizHawk para confirmar que este fix no introduce una
 divergencia nueva en otro punto del arranque (solo se re-midió el
-checkpoint de IME); no se probó todavía con `sims_play.exe` interactivo
-para confirmar que la pantalla de selección de idioma ya no cierra la
-ventana al apretar A en una sesión real (solo con el arnés
-determinista). Ninguno de los dos invalida la evidencia ya reunida —
-son la verificación natural que sigue.
+checkpoint de IME). Ninguno de los dos invalida la evidencia ya
+reunida — son la verificación natural que sigue.
+
+**ACTUALIZACIÓN misma fecha — verificado también con `sims_play.exe`
+interactivo, no solo con el arnés determinista.** Se lanzó el binario
+real, se le dio foco real de ventana (`SetForegroundWindow` + click en
+el área cliente — `AppActivate` de PowerShell resultó NO confiable
+para esta ventana SDL: reportaba éxito sin que el teclado real llegara
+al proceso) y se enviaron pulsaciones reales de teclado (tecla `Z` =
+botón A, `Enter` = Start, flechas) durante más de 90 segundos
+corridos, incluyendo exactamente la secuencia que antes crasheaba
+(confirmar idioma con A en la pantalla de selección). **El proceso
+nunca se cerró ni abortó** — se confirmó input real llegando al juego
+(el cursor de selección de idioma se movió visiblemente entre capturas
+de pantalla, terminando en "Español" tras varias pulsaciones). Esto
+cierra el último punto pendiente de esta entrada: el fix no es solo
+correcto en el arnés determinista, sostiene una sesión interactiva
+real.
