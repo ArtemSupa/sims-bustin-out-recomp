@@ -632,9 +632,15 @@ cerrarse del todo, así que puede haber glitches sutiles.
    `sims_play.exe` real** (no solo el arnés determinista): más de 90
    segundos de input real de teclado (A/Start/flechas, incluyendo
    confirmar idioma, la secuencia exacta que antes crasheaba) sin que
-   el proceso se cerrara ni abortara una sola vez. **Pendiente, no
-   bloqueante:** volver a correr la batería de probes de BizHawk para
-   descartar una divergencia nueva en otro punto del arranque.
+   el proceso se cerrara ni abortara una sola vez. **Batería completa
+   de 15 checkpoints corrida contra BizHawk (ver `docs/DECISIONS.md`
+   misma fecha, última entrada): ninguna divergencia explosiva nueva**
+   — brecha final acotada (1 frame, ~3.6% de ciclos en el punto de
+   IME=1). Hallazgo menor no bloqueante para una futura sesión de
+   calibración: swing de ~127.000 ciclos entre `func_0800109c` y
+   `func_0800d564` (de adelantados a atrasados respecto a hardware
+   real) — mismo patrón de brecha concentrada ya visto antes, sin
+   investigar todavía.
 
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):

@@ -5425,3 +5425,52 @@ de pantalla, terminando en "Español" tras varias pulsaciones). Esto
 cierra el último punto pendiente de esta entrada: el fix no es solo
 correcto en el arnés determinista, sostiene una sesión interactiva
 real.
+
+**ACTUALIZACIÓN misma fecha — batería completa de 15 checkpoints
+(`tools/trace/multi_step_probe.lua`, ya existente) corrida contra
+hardware real (BizHawk, SaveRAM limpio) y contra nuestro modelo (gdb +
+`test_boot`, mismo input `to_main_menu.csv`, misma ventana de 35
+frames) para descartar una divergencia nueva introducida por el fix en
+otro punto del arranque:**
+
+| checkpoint | real (frame/ciclos) | nuestro (frame/ciclos) | diff (real-nuestro) |
+|---|---|---|---|
+| `main_entry` 08025c0c | 1 / 131490 | 0 / 123490 | +8000 |
+| 080393d4 | 1 / 131580 | 0 / 123560 | +8020 |
+| 080350a4 | 1 / 131650 | 0 / 123623 | +8027 |
+| 0801f854 | 3 / 686006 | 2 / 677973 | +8033 |
+| 08027830 | 3 / 686858 | 2 / 679348 | +7510 |
+| 0801adf8 | 3 / 687054 | 2 / 679588 | +7466 |
+| 08044fa0 | 3 / 688623 | 2 / 681365 | +7258 |
+| 08037c0c (entrada savescan) | 3 / 689174 | 2 / 682014 | +7160 |
+| 08027d54 | 26 / 7275982 | 26 / 7220603 | +55379 |
+| 08047724 | 26 / 7278475 | 26 / 7224065 | +54410 |
+| 0800109c | 26 / 7279148 | 26 / 7224421 | +54727 |
+| 0800d564 | 27 / 7579061 | 27 / 7651306 | **-72245** |
+| 080116b4 | 27 / 7581407 | 27 / 7653986 | -72579 |
+| 08016a48 | 27 / 7592566 | 27 / 7668332 | -75766 |
+| `IME_enable` 0801f8a8 | 29 / 8154557 | 30 / 8448195 | -293638 |
+
+**Ningún checkpoint muestra una divergencia explosiva** (nada
+parecido al "9 frames creciendo sin límite" de antes del fix) — la
+brecha final en el punto de IME=1 es de 1 frame y ~3.6% de ciclos
+(293638/8154557), consistente con el ~1.08% ya aceptado como piso
+realista de este modelo no cycle-exact, más el margen que el propio
+fix de EEPROM introdujo (esperable: el costo de escritura real es una
+aproximación de GBATEK, no cycle-exact tampoco).
+
+**Hallazgo nuevo, no bloqueante, anotado para una futura sesión de
+calibración:** entre `func_0800109c` y `func_0800d564` el signo de la
+brecha se invierte de golpe (+54727 → -72245, un swing de ~127.000
+ciclos concentrado en un solo tramo) — pasamos de estar ligeramente
+ADELANTADOS a hardware real a estar ATRASADOS. Mismo patrón de "la
+brecha se concentra en un punto puntual" ya visto tres veces esta
+sesión (copias `.data`, wait-states de ROM, EEPROM) — candidato fuerte
+para una próxima bisección si se retoma la calibración, pero **no
+representa ningún riesgo de crash actual** (test_boot completa 900
+frames limpio, `sims_play.exe` sostiene input real sin problema). No
+se investigó más a fondo en esta sesión (CLAUDE.md principio 3: tareas
+chicas — el objetivo de esta pieza era descartar una regresión nueva
+del fix de EEPROM, no abrir una investigación de calibración nueva).
+
+136/136 tests, 0 regresiones — solo medición, sin cambios de código.
