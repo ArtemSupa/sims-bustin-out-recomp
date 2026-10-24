@@ -1,0 +1,133 @@
+diff --git a/src/runtime/cycle_hook.c b/src/runtime/cycle_hook.c
+index 78e4f42..cf00cab 100644
+--- a/src/runtime/cycle_hook.c
++++ b/src/runtime/cycle_hook.c
+@@ -4,6 +4,9 @@
+ 
+ uint64_t g_cpu_cycles = 0;
+ CycleTickHook g_cycle_tick_hook = NULL;
++uint32_t g_rom_bus_expected_next = 0;
++uint64_t g_dbg_seq_hits = 0;
++uint64_t g_dbg_nonseq_hits = 0;
+ 
+ void cycle_set_tick_hook(CycleTickHook hook) {
+     g_cycle_tick_hook = hook;
+@@ -11,4 +14,5 @@ void cycle_set_tick_hook(CycleTickHook hook) {
+ 
+ void cycle_reset(void) {
+     g_cpu_cycles = 0;
++    g_rom_bus_expected_next = 0;
+ }
+diff --git a/src/runtime/cycle_hook.h b/src/runtime/cycle_hook.h
+index 9abf7a4..b7eb81a 100644
+--- a/src/runtime/cycle_hook.h
++++ b/src/runtime/cycle_hook.h
+@@ -71,6 +71,62 @@ static inline uint32_t cycle_rom_wait_extra(void) {
+     return N_CYCLE_TABLE[ws0_first] - 1u; /* CYCLE_BASE ya cuenta el 1er ciclo */
+ }
+ 
++/* Estado de secuencialidad REAL del bus de ROM -- rastrea la direccion
++ * que el PROXIMO acceso a ROM tendria que tener para contar como
++ * "Second/Sequential Access" (GBATEK WAITCNT), mas barato que "First/
++ * Non-sequential Access" (cycle_rom_wait_extra() de arriba, que
++ * siempre asumia el caso N -- ver docs/DECISIONS.md 2026-10-24).
++ * Fetch de instruccion y acceso a dato comparten este rastreador
++ * porque comparten el mismo bus fisico de GamePak en hardware real.
++ *
++ * Global, NO en CpuState -- mismo argumento que g_cpu_cycles: un
++ * salto real (IRQ, llamada, branch) ya rompe la secuencialidad por si
++ * solo (la direccion de destino simplemente no calza con
++ * "ultima+tamanio"), sin necesitar logica especial de guardado/
++ * restauracion alrededor de un cambio de contexto. */
++extern uint32_t g_rom_bus_expected_next;
++
++/* GBATEK WAITCNT, Wait State 0 Second/Sequential Access (bit4): solo 2
++ * opciones (a diferencia de First/Non-sequential, bits2-3, con 4) --
++ * 0->2 ciclos, 1->1 ciclo. Mismo alcance que cycle_rom_wait_extra() de
++ * arriba (solo WS0): esta ROM entera (16 MB) cabe en el espejo de WS0
++ * (0x08000000-0x08FFFFFF), nunca usa WS1/WS2. */
++static inline uint32_t cycle_rom_wait_s_extra(void) {
++    static const uint32_t S_CYCLE_TABLE[2] = {2u, 1u};
++    uint16_t waitcnt = mem_read16(UINT32_C(0x04000204));
++    uint32_t ws0_second = (uint32_t)((waitcnt >> 4) & 0x1u);
++    return S_CYCLE_TABLE[ws0_second] - 1u; /* CYCLE_BASE ya cuenta el 1er ciclo */
++}
++
++/* Un acceso real de 16 bits al bus de ROM en `half_addr`: decide N vs S
++ * comparando contra el rastreador de secuencialidad y lo actualiza para
++ * el PROXIMO acceso. Bloque elemental que tanto el fetch de instruccion
++ * como el acceso a datos de 32 bits (dos mitades de 16 bits reales en
++ * el bus real) reusan. */
++static inline uint32_t cycle_rom_bus_half_extra(uint32_t half_addr) {
++    int sequential = (half_addr == g_rom_bus_expected_next);
++    g_rom_bus_expected_next = half_addr + 2u;
++    extern uint64_t g_dbg_seq_hits, g_dbg_nonseq_hits;
++    if (sequential) g_dbg_seq_hits++; else g_dbg_nonseq_hits++;
++    return sequential ? cycle_rom_wait_s_extra() : cycle_rom_wait_extra();
++}
++
++/* Acceso real a ROM de `size_bytes` (2 o 4) en `addr` -- un acceso de
++ * 32 bits es, en el bus real de 16 bits de la ROM, DOS accesos
++ * consecutivos de 16 bits: el primero paga N o S segun lo que haya
++ * pasado antes (`cycle_rom_bus_half_extra` ya lo decide), el segundo
++ * es SIEMPRE secuencial al primero (continua automaticamente, sin
++ * necesidad de forzarlo a mano) y por lo tanto siempre barato (S).
++ * Reemplaza la aproximacion vieja `2*N+1` (dos mitades al costo N fijo
++ * -- ver docs/DECISIONS.md 2026-10-22) con el costo real N+S. */
++static inline uint32_t cycle_rom_bus_extra(uint32_t addr, uint32_t size_bytes) {
++    uint32_t cost = cycle_rom_bus_half_extra(addr);
++    if (size_bytes == 4u) {
++        cost += cycle_rom_bus_half_extra(addr + 2u);
++    }
++    return cost;
++}
++
+ /* Sobrecargo REAL de wait-states por el DATO accedido (LOAD/STORE de una
+  * instruccion lifteada), no por donde vive la instruccion misma (eso ya
+  * lo cubre cycle_rom_wait_extra() arriba). Investigacion de la
+@@ -126,8 +182,7 @@ static inline uint32_t cycle_mem_access_extra(uint32_t addr, uint32_t size_bytes
+         return (size_bytes == 4u) ? 5u : 2u;
+     }
+     if (addr >= UINT32_C(0x08000000) && addr < UINT32_C(0x0A000000)) {
+-        uint32_t n = cycle_rom_wait_extra();
+-        return (size_bytes == 4u) ? (2u * n + 1u) : n;
++        return cycle_rom_bus_extra(addr, size_bytes);
+     }
+     return 0u;
+ }
+diff --git a/tools/lifter/codegen.py b/tools/lifter/codegen.py
+index 9e52145..2e5176a 100644
+--- a/tools/lifter/codegen.py
++++ b/tools/lifter/codegen.py
+@@ -57,11 +57,19 @@ CYCLE_SWI = 9           # entrada/salida de modo SVC (el COSTO DEL CUERPO
+ # sobreestimaba la velocidad de ESE tramo por ~2.36x (medido contra
+ # BizHawk real, el punto exacto de la copia de `_user_irq_handler` a
+ # IWRAM -- docs/DECISIONS.md 2026-10-22). Reemplazado por una llamada
+-# real a `cycle_rom_wait_extra()` (src/runtime/cycle_hook.h), que lee
++# real a `cycle_rom_bus_extra()` (src/runtime/cycle_hook.h), que lee
+ # el WAITCNT ACTUAL en cada instruccion -- SOLO se emite cuando la
+ # instruccion misma vive en ROM (0x08000000-0x09FFFFFF), nunca para el
+ # codigo ya copiado a IWRAM en runtime (el handler de IRQ, el mixer de
+ # audio, etc. -- ver "Codigo copiado a IWRAM" en docs/HARDWARE.md).
++# ACTUALIZADO 2026-10-24: `cycle_rom_bus_extra()` ya no asume siempre el
++# peor caso (N/"First Access") -- distingue el caso real N vs S
++# ("Second/Sequential Access", GBATEK WAITCNT) rastreando si cada
++# acceso real al bus de ROM continua al anterior, igual que hace el
++# hardware real (y el prefetch buffer del cartucho en la practica) --
++# ver docs/DECISIONS.md 2026-10-24, hallazgo inspirado en como
++# gbarecomp (proyecto hermano, ver CLAUDE.md "Referencias") modela el
++# mismo bus.
+ ROM_BASE = 0x08000000
+ ROM_END = 0x0A000000  # exclusivo
+ 
+@@ -607,7 +615,9 @@ class FunctionLifter:
+             # loops, por eso va afuera del chequeo de branch_targets.
+             self.lines.append(f"    g_cpu_cycles += {estimate_cycles(insn)};")
+             if ROM_BASE <= insn.address < ROM_END:
+-                self.lines.append("    g_cpu_cycles += cycle_rom_wait_extra();")
++                self.lines.append(
++                    f"    g_cpu_cycles += cycle_rom_bus_extra(UINT32_C(0x{insn.address:08x}), {insn.length});"
++                )
+             for op in insn.ops:
+                 self._translate_op(insn.address, op)
+             # Punto de sincronizacion PERIODICO, independiente de labels

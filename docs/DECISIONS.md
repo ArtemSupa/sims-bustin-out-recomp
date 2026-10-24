@@ -5694,3 +5694,72 @@ una corrección de un bug que rompa el juego.
 
 136/136 tests, 0 regresiones -- solo investigación/medición esta
 entrada, sin cambios de código productivo.
+
+## 2026-10-24 (investigado prior art, PROBADO y REVERTIDO) -- Modelo real de ciclos N/S + implicaciones de gbarecomp: arquitectónicamente correcto, pero invalida la calibración empírica ya hecha; no se mergea hoy
+
+A pedido explícito del usuario ("investigaste bien otros repos de
+recomp de GBA donde podamos acortar camino"), se investigó el
+ecosistema real de recomps de GBA vía WebSearch/WebFetch: `gbarecomp`
+(github.com/mstan/gbarecomp), el motor detrás de `MinishCapRecomp`
+(ya citado en las Referencias de este mismo `CLAUDE.md`) y
+`lttp-recompiled`. Hallazgo clave: `gbarecomp` modela el bus de ROM
+con **ciclos N (primer acceso) vs S (acceso secuencial, vía el
+prefetch buffer del GamePak)** -- exactamente la distinción que
+nuestro propio código ya documentaba como simplificación deliberada
+("se asume siempre N-cycle... no vale la pena distinguir N real vs S
+real", `src/runtime/cycle_hook.h`).
+
+**Implementado un prototipo completo:** rastreador global de
+secuencialidad del bus de ROM (`g_rom_bus_expected_next`, compartido
+entre fetch de instrucción y acceso a dato, igual que el hardware
+real comparte un solo bus), tabla real de ciclos S de WAITCNT (bit4,
+GBATEK), y un acceso de 32 bits modelado como dos mitades de 16 bits
+reales (la segunda siempre secuencial a la primera). `codegen.py`
+actualizado para pasar `(dirección, tamaño)` reales a cada fetch.
+Relifteadas las 459 funciones, rebuild limpio, **136/136 tests
+pasando** (los tests de función individual no dependen del conteo de
+ciclos).
+
+**Resultado al re-medir el checkpoint de IME=1 (`func_0801f8a8`,
+el ancla de calibración de toda esta sesión): frame 21, 6024866
+ciclos -- literalmente el número roto de ANTES del fix de EEPROM de
+ayer.** Hasta el checkpoint más temprano y mejor calibrado
+(`func_08027b88`, que venía con solo ~1.08% de brecha) empeoró a
+~5.3%. El modelo se volvió sustancialmente MÁS RÁPIDO de lo que
+debería.
+
+**Diagnóstico (contadores temporales de secuencial/no-secuencial,
+revertidos después): ~50.7% de los accesos resultan secuenciales en
+el tramo temprano del arranque -- NO es un bug de la lógica de
+rastreo.** Es el loop de copia de `.data` del crt0 (`func_08000288`)
+interleaving fetch de instrucción y lectura de datos del MISMO bus de
+ROM, rompiendo la secuencialidad genuinamente -- comportamiento
+realista, nunca antes modelado (antes, cada acceso se cobraba de
+forma completamente aislada, sin relación con el anterior).
+
+**La causa real de la regresión no es un bug del modelo nuevo -- es
+que TODA la calibración empírica de esta sesión (el costo de escritura
+de EEPROM de 108368 ciclos, el fix de wait-states de ROM-como-dato del
+`.data`, etc.) se ajustó, instrucción por instrucción, contra el
+modelo VIEJO sesgado (siempre N, el caso más lento).** Esos números
+siguen siendo reales (vienen de GBATEK), pero el PESO RELATIVO de todo
+lo demás en el presupuesto de ciclos total cambia al corregir el sesgo
+de raíz -- lo que antes compensaba el sesgo (sin saberlo) ahora
+sobre-compensa. Arreglar esto bien requeriría re-calibrar TODO desde
+cero contra el modelo correcto, no es un ajuste puntual.
+
+**Revertido explícitamente (no se deja a medio camino):**
+`src/runtime/cycle_hook.h`/`.c` y `tools/lifter/codegen.py` vueltos a
+su estado commiteado, 459 funciones relifteadas de vuelta,
+rebuild limpio, **verificado que el checkpoint de IME vuelve
+exactamente a frame=30/cycles=8448195 (el estado conocido-bueno de
+ayer).** La implementación completa (incluyendo los contadores de
+diagnóstico) queda guardada en
+`docs/experiments/ns_s_cycle_model_2026-10-24.diff` como punto de
+partida para una sesión FUTURA dedicada exclusivamente a
+re-calibración completa -- no es trabajo perdido, es la base real para
+la próxima vez que se aborde esto en serio, con el tiempo que
+corresponde (no al final de una sesión ya larga).
+
+136/136 tests, 0 regresiones -- el repo queda exactamente como estaba
+antes de este experimento.
