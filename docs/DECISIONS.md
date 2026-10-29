@@ -6177,6 +6177,131 @@ vez enfocada en el tramo específico donde el mixer decide la voz 8
 `func_03001080` → `dispatch_call`), comparando contra BizHawk en ESE
 punto preciso para los distintos frames del barrido.
 
+## 2026-10-29 (continuación) — Bisección retomada con el decompilador de Ghidra (no leyendo p-code a mano): mecanismo de "voz 8" re-confirmado con el código ACTUAL (no son conclusiones viejas obsoletas), y localizado un eslabón nuevo, concreto, nunca documentado antes -- de dónde viene exactamente el `r12` que termina leyendo NULL
+
+Dado el volumen de investigación histórica ya acumulada sobre "voz 8"
+(más de 15 entradas previas en este archivo), antes de seguir
+agregando teoría se decidió re-verificar el mecanismo completo contra
+el código ACTUAL (post todos los fixes de esta sesión), usando
+`tools/analysis/ghidra_scripts/DecompileOne.java` (ya establecido
+2026-10-23 como mucho más rápido que leer C lifteado línea por línea)
+en vez de confiar en conclusiones de sesiones anteriores que podrían
+estar obsoletas.
+
+**Backtrace fresco, confirmado con gdb sobre el build actual
+(`a_at_60.csv`, uno de los 8 frames que crashea):** idéntico al
+documentado en sesiones anteriores, carácter por carácter --
+`dispatch_call(0)` ← `func_03001c1c` ← `dispatch_call` ←
+`func_030004da` ← `func_030009b0` ← `dispatch_call` ←
+`func_03000c48` (mixer) ← `func_03001080` (secuenciador) ←
+`dispatch_call` ← `func_0804c874`. **Esto confirma que el mecanismo
+ya documentado sigue vigente tal cual, sin cambios de ninguno de los
+fixes de DMA de esta sesión** -- la bisección puede construirse sobre
+lo ya sabido con confianza.
+
+**Hallazgo 1 (nuevo, concreto): se encontró QUIÉN escribe el byte de
+modo global que fuerza "voz 8", y CUÁNDO.** La entrada original
+(2026-10-21) ya había decodificado que `func_03000094` (el alocador
+de canales) fuerza `bVar2=8` cuando `*pbVar8==2`, donde `pbVar8` es
+un PUNTERO guardado en IWRAM `0x030002e0` (inicializado por el copy
+real de `.data` de crt0 a `0x03000092`, confirmado leyendo los bytes
+reales de la ROM: `FUN_080000ec` llama a `FUN_08000288` dos veces con
+src/dst/dst_end tomados de la literal pool en `0x8000114-0x800012c`
+-- copia real ROM→IWRAM de 5552 bytes y ROM→EWRAM de 10232 bytes,
+igual a lo ya documentado). **El byte en `0x03000092` arranca en 0 en
+la ROM** (confirmado leyendo el byte crudo) -- nunca es 2 al bootear.
+Puesto un watchpoint de hardware real sobre `g_iwram[0x92]`
+(`tools/trace`, ninguna herramienta nueva, solo gdb directo): **se
+escribe exactamente UNA vez por toda la corrida, a 2, desde
+`func_080498e0` (llamada con el literal `2`) ← `func_08041258` ←
+`func_08041244` ← `func_08025c0c` (main)** -- un árbol de llamadas
+DIRECTAS (no por `dispatch_call`), sin ninguna condición intermedia
+(decompilado con Ghidra: `func_08041244` escribe un byte fijo y llama
+incondicionalmente a `func_08041258`, que a su vez llama
+incondicionalmente a `FUN_080498e0(2)` entre otras 5 llamadas). Esto
+es consistente con ser el disparador real de "reproducir un efecto de
+sonido" (el modo "2" = reproductor de SFX, as opuesto a BGM) -- cada
+vez que el juego reproduce CUALQUIER sonido de interfaz, pasa por
+acá.
+
+**Dato crítico del barrido:** para `a_at_40.csv` (el único que
+sobrevive), **esta escritura NUNCA ocurre en 900 frames simulados**
+-- `func_0802401c` sí se ejecuta 426 veces (consistente con las
+~427 veces ya documentadas en sesiones anteriores, probablemente el
+procesador de eventos de la música de fondo), pero ninguna de esas
+426 veces llega a disparar un SFX nuevo. Para `a_at_60.csv` (crashea),
+la escritura ocurre en la séptima llamada a `func_0802401c`
+(`g_cpu_cycles=8423332`), y el crash final llega poco después
+(`g_cpu_cycles=17329278`). Esto reencuadra la pregunta: no es "por
+qué el asignador de canales no encuentra un canal libre" (la
+hipótesis de hace varias sesiones) -- es "voz 8 es el canal FIJO Y
+CORRECTO para cualquier SFX, por diseño real del motor" (confirmado:
+`bVar2=8` quedó como un valor literal hardcodeado desde la Fase 1 de
+esta investigación), y el verdadero misterio es por qué ESE camino,
+que el juego real debe ejecutar constantemente sin problema (cada
+clic de menú reproduce un SFX), termina en NULL en nuestro modelo.
+
+**Hallazgo 2 (nuevo, el más concreto de esta entrada): el índice real
+de la tabla de 16 "tipos de onda" del mixer NO es solo `voz=8` --
+es `canal[0x20] + canal[0x21]` (decompilado con Ghidra,
+`func_03000c48` línea ~94: `pcVar10 = *(code**)(iVar9 +
+(bVar2+bVar3)*4)`, donde `bVar3=canal[0x20]` es el campo que
+`func_03000094` fuerza a 8, y `bVar2=canal[0x21]` es un campo
+DISTINTO, relacionado con prioridad/pan, calculado en la misma
+función de varias formas según otro flag global (`*pcRam030002e4`).
+Esta suma cayendo exactamente en el slot 8 (confirmado: el handler
+real ejecutado es `func_030009b0`, ya documentado como "el handler de
+la voz 8") implica `canal[0x21]=0` en este caso puntual -- consistente,
+no contradictorio con lo anterior.**
+
+**Hallazgo 3 (el más importante, nunca documentado antes con esta
+precisión): el `r12` que termina usándose como índice NULL en
+`_user_irq_handler` NO viene de `canal[+0x14]` como una entrada MUY
+vieja de esta investigación (2026-10-21) había concluido -- viene de
+un cálculo completamente DISTINTO y aparentemente NO RELACIONADO,
+hecho más arriba en la MISMA llamada al mixer.** Rastreado en el C
+lifteado real (no en pseudo-C, para tener la correspondencia exacta
+de registros): `cpu->r12 = cpu->r2 & ~3` (`func_03000c48.c:854`),
+donde `r2 = mem_read32(r11 - 0x2c)` (`.c:804`, `r11` es el puntero
+real al struct del canal que se está procesando, confirmado como
+`r12_inicial - 4` al principio de la función). Ningún otro código
+entre esa línea y el salto final (`mov lr,pc; bx r6` real, confirmado
+en `.c:955-958`, `cpu->lr=0x3000ddc+4; dispatch_call(cpu, cpu->r6 &
+~1)`) vuelve a escribir `r12` -- por lo tanto el valor con el que
+`_user_irq_handler` indexa su tabla de 13 sub-handlers es,
+literalmente, "lo que quedó en `r12` de un cálculo de posición/stack
+anterior en el procesamiento de ESTE canal", no un campo con
+semántica de "índice de tabla". **Esto es consistente con la
+conclusión original de hace varias sesiones ("es un truco real y
+deliberado del motor: reusar la cola de `_user_irq_handler` para un
+cálculo no relacionado con IRQs") pero la reemplaza en el detalle
+exacto: el campo "correcto" que el juego real espera encontrar ahí
+(seguramente un valor acotado, bajo, que cae dentro de las 13
+entradas de la tabla) depende de la aritmética de reproducción de
+ESTE canal particular en ESTE instante -- no de un campo fijo del
+struct.**
+
+**Conclusión de esta entrada: no se encontró (todavía) el bug exacto
+-- se encontró con precisión DÓNDE mirar.** El valor real de `r2` en
+`r11-0x2c` en el momento del crash depende de la posición de
+reproducción acumulada del canal de SFX en este tick específico del
+mixer -- exactamente el tipo de estado que SÍ es sensible a timing
+(cuántas veces se llamó al mixer para este canal desde que se
+disparó el SFX). Seguir desde aquí requiere decodificar el resto de
+`func_03000c48` (1048 bytes, ya identificada como grande) con
+suficiente precisión para calcular a mano qué valor DEBERÍA tener
+`r2` en este punto, o cross-referenciar el motor Sappy/M4A real
+(pokeemerald, ya listado en CLAUDE.md como referencia) para entender
+qué representa fisicamente ese campo -- ninguno de los dos se hizo
+todavía esta entrada, dejado como siguiente paso explícito.
+
+**136/136 tests, 0 regresiones -- ningún cambio de código esta
+entrada, solo investigación con una herramienta ya existente
+(`DecompileOne.java`).** Archivos de decompilación temporales
+(`decomp_*.c`) y scripts de gdb de un solo uso, todos borrados al
+terminar (nunca se commitea código derivado de la ROM, CLAUDE.md
+principio 5).
+
 136/136 tests, 0 regresiones. No se tocó `estimate_cycles()` ni
 ninguna otra calibración de instrucción -- el ámbito de esta entrada
 fue exclusivamente corregir el alcance del fix de DMA y documentar

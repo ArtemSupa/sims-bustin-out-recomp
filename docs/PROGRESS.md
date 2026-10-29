@@ -751,6 +751,28 @@ cerrarse del todo, así que puede haber glitches sutiles.
    NO es la causa del crash de "voz 8" bajo input real — esa causa
    sigue sin encontrarse. 136/136 tests, 0 regresiones.
 
+   **Bisección retomada (misma fecha, continuación): re-confirmado el
+   mecanismo completo contra el código ACTUAL (usando el decompilador
+   de Ghidra, no p-code a mano) y localizado un eslabón nuevo nunca
+   documentado con esta precisión.** El byte global que fuerza
+   "voz=8" en `func_03000094` se escribe UNA sola vez por toda la
+   corrida, desde `func_080498e0(2)` ← `func_08041258` ←
+   `func_08041244` ← `main()` — el disparador real de "reproducir un
+   SFX" (modo 2 = SFX player). Para `a_at_40.csv` (sobrevive) esta
+   escritura NUNCA ocurre en 900 frames; para `a_at_60.csv` (crashea)
+   ocurre en la 7ª de 426+ llamadas al procesador de eventos de
+   audio. Más importante: el `r12` que termina indexando NULL en
+   `_user_irq_handler` NO viene de `canal[+0x14]` (conclusión vieja de
+   2026-10-21, ahora superada) — viene de `r2 & ~3` donde
+   `r2 = mem_read32(canal_ptr - 0x2c)`, un cálculo de posición de
+   reproducción hecho más arriba en la MISMA llamada al mixer
+   (`func_03000c48.c:804/854`), sin relación directa con ningún campo
+   fijo del struct de canal. El bug exacto sigue sin encontrarse —
+   requiere decodificar el resto del mixer (1048 bytes) o
+   cross-referenciar el motor Sappy/M4A real (pokeemerald). Ver
+   `docs/DECISIONS.md` misma fecha para el detalle completo. 136/136
+   tests, 0 regresiones — solo investigación, ningún cambio de código.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 
