@@ -88,4 +88,13 @@ void dma_trigger_channel_if_matching(int channel_index, uint32_t timing);
  * 4 registros CNT_H, o nada pendiente). */
 void dma_settle_pending_reads(uint32_t addr);
 
+/* Llamada por `advance_one_line()` (src/runtime/scheduler.c) en CADA
+ * linea real de PPU -- red de seguridad que asienta CUALQUIER
+ * transferencia diferida que ya cumplio su objetivo de
+ * `g_cpu_cycles`, sin depender de que el juego vuelva a leer el
+ * registro (ver dma.c: una transferencia grande sin busy-wait
+ * posterior -- ej. limpieza de VRAM -- dejaba el costo diferido
+ * colgado para siempre sin este chequeo). */
+void dma_settle_all_pending(void);
+
 #endif /* RECOMP_DMA_H */

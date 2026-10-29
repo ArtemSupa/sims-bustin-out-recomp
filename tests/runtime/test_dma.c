@@ -21,6 +21,7 @@
 #include "bus.h"
 #include "dma.h"
 #include "irq.h"
+#include "save.h"
 #include "cycle_hook.h"
 
 #ifndef ROM_PATH
@@ -74,27 +75,55 @@ int main(void) {
     CHECK("DMA0: word 2 copiado", mem_read32(dst + 0x8), 0x33333333u);
     CHECK("DMA0: word 3 copiado", mem_read32(dst + 0xC), 0x44444444u);
 
-    /* Finalizacion DIFERIDA (ver docs/DECISIONS.md 2026-10-24): el DMA
-     * real es asincrono -- el bit de enable debe seguir en 1, y el IRQ
-     * no debe dispararse todavia, hasta que pase suficiente
-     * g_cpu_cycles real como para que la transferencia real hubiera
-     * terminado (GBATEK "DMA Transfers"). Un busy-wait real del juego
-     * (confirmado en FUN_0804c93c, el protocolo de EEPROM) depende de
-     * poder observar el bit todavia en 1 mientras espera de verdad. */
-    CHECK("DMA0: enable SIGUE en 1 justo despues del disparo (async real)",
+    /* Finalizacion SINCRONICA (ver docs/DECISIONS.md 2026-10-24, "SOLO
+     * el puerto de EEPROM usa finalizacion diferida"): una
+     * transferencia generica EWRAM->EWRAM usa el bus INTERNO
+     * compartido -- en hardware real eso detiene la CPU mientras dura
+     * (GBATEK: "the CPU is paused during DMA"), asi que el auto-clear
+     * del bit de enable y el IRQ se ven de inmediato, en la misma
+     * llamada que dispara la transferencia. Confirmado como fix de una
+     * regresion real: diferir TAMBIEN esto (intento inicial del
+     * 2026-10-24) rompio la calibracion de FUN_080350b4 (limpieza de
+     * VRAM, disparada y nunca vuelta a sondear). */
+    CHECK("DMA0: enable se auto-limpio de inmediato (sincronico, bus interno)",
+          mem_read16(REG_DMA0CNT_H) & DMA_CNTH_ENABLE, 0u);
+    CHECK("DMA0: IRQ levantada de inmediato", mem_read16(REG_IF), IRQ_DMA0);
+    mem_write16(REG_IF, 0xFFFFu); /* limpia el IF anterior (ack real) */
+
+    /* --- Parte 1b: puerto de EEPROM, UNICO caso real con finalizacion
+     * DIFERIDA (ver docs/DECISIONS.md 2026-10-24): a diferencia del bus
+     * interno, el chip de EEPROM esta en el bus propio del cartucho,
+     * clockeado en serie a SU PROPIO ritmo -- el DMA controller interno
+     * no bloquea la CPU esperandolo, asi que el bit de enable debe
+     * seguir en 1 (y el IRQ no debe dispararse) hasta que pase
+     * suficiente g_cpu_cycles real, igual que un busy-wait real del
+     * juego (confirmado en FUN_0804c93c) lo observaria. Arma un pedido
+     * real de LECTURA (header "11", chip de 6 bits de direccion,
+     * count=9 halfwords: 2 de header + 6 de direccion + 1 de relleno,
+     * ver save.c/save_eeprom_dma_write) hacia el puerto fijo. */
+    const uint32_t eeprom_req_src = 0x02004000u;
+    for (uint32_t i = 0; i < 9u; i++) {
+        mem_write16(eeprom_req_src + i * 2u, (i < 2u) ? 1u : 0u); /* "11" + direccion 0 */
+    }
+    mem_write32(REG_DMA0SAD, eeprom_req_src);
+    mem_write32(REG_DMA0DAD, EEPROM_PORT_BASE);
+    mem_write32(REG_DMA0CNT_L, 9u);
+    mem_write16(REG_DMA0CNT_H, (uint16_t)(DMA_CNTH_ENABLE | DMA_CNTH_IRQ_ENABLE));
+
+    CHECK("EEPROM: enable SIGUE en 1 justo despues del disparo (async real)",
           mem_read16(REG_DMA0CNT_H) & DMA_CNTH_ENABLE, DMA_CNTH_ENABLE);
-    CHECK("DMA0: IRQ todavia NO levantada (transferencia en curso)", mem_read16(REG_IF), 0u);
+    CHECK("EEPROM: IRQ todavia NO levantada (transferencia en curso)", mem_read16(REG_IF), 0u);
 
     /* Simula que paso suficiente tiempo real (mismo mecanismo que un
      * busy-wait real del juego, cuyas propias instrucciones de poll
      * avanzan g_cpu_cycles en cada vuelta hasta alcanzar este punto) --
-     * generic_cost para esta transferencia (4 words EWRAM->EWRAM) es
-     * chico (decenas de ciclos); 10000 es un margen deliberadamente
-     * grande para no depender de la formula exacta de costo. */
+     * generic_cost para esta transferencia (9 halfwords) es chico
+     * (decenas de ciclos); 10000 es un margen deliberadamente grande
+     * para no depender de la formula exacta de costo. */
     g_cpu_cycles += 10000u;
-    CHECK("DMA0: enable se auto-limpio (sin repeat), ya con tiempo real transcurrido",
+    CHECK("EEPROM: enable se auto-limpio (sin repeat), ya con tiempo real transcurrido",
           mem_read16(REG_DMA0CNT_H) & DMA_CNTH_ENABLE, 0u);
-    CHECK("DMA0: IRQ levantada en IF, ya con tiempo real transcurrido", mem_read16(REG_IF), IRQ_DMA0);
+    CHECK("EEPROM: IRQ levantada en IF, ya con tiempo real transcurrido", mem_read16(REG_IF), IRQ_DMA0);
 
     /* --- Parte 2: fuente fija (sin avanzar), 16 bits, 3 halfwords. --- */
     mem_write16(REG_IF, 0xFFFFu); /* limpia el IF anterior (ack real) */

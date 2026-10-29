@@ -95,6 +95,30 @@ void dma_settle_pending_reads(uint32_t addr) {
     }
 }
 
+/* Llamada por `advance_one_line()` (src/runtime/scheduler.c) en CADA
+ * linea real de PPU -- asienta CUALQUIER transferencia diferida que ya
+ * cumplio su objetivo de `g_cpu_cycles`, SIN depender de que el juego
+ * vuelva a leer el registro. Hallazgo real 2026-10-24 (segunda ronda,
+ * misma sesion que introdujo el diferido): una transferencia grande
+ * (ej. `FUN_080350b4`, limpieza de VRAM por DMA) que el juego dispara
+ * y NUNCA vuelve a sondear (no hace busy-wait sobre ella) dejaba el
+ * costo diferido COLGADO para siempre -- nunca se cobraba, o se
+ * cobraba de golpe muchisimo despues si algo tocaba ese registro por
+ * casualidad, rompiendo el timing en vez de arreglarlo. El
+ * mecanismo de LECTURA (`dma_settle_pending_reads()` arriba) sigue
+ * siendo necesario para el caso REAL de busy-wait (donde el valor que
+ * esa lectura puntual devuelve tiene que reflejar el bit ya limpio
+ * sin esperar a la proxima linea) -- este chequeo periodico es la
+ * red de seguridad para el caso SIN busy-wait, mismo criterio que ya
+ * usa `scheduler_tick()` para `g_cpu_cycles`/`g_hw_cycles`. */
+void dma_settle_all_pending(void) {
+    for (int i = 0; i < 4; i++) {
+        if (g_dma_busy_until[i] != 0) {
+            settle_channel(i);
+        }
+    }
+}
+
 /* Direccion de control (campo de 2 bits de CNT_H): 0/3=incrementar
  * (3="incrementar y recargar" solo tiene sentido en modo repeat, que
  * todavia no se dispara de verdad -- se trata igual que incrementar,
@@ -178,14 +202,32 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
      * transferencia de una", no byte a byte -- de ahí que se maneje
      * aparte del bucle genérico de abajo. */
     int chan_index = (int)(ch - CHANNELS);
+    /* SOLO el puerto de EEPROM usa finalizacion diferida (ver comentario
+     * grande arriba de g_dma_busy_until[]) -- es la UNICA transferencia
+     * de este motor que de verdad corre en paralelo con la CPU en
+     * hardware real: el chip de EEPROM esta en el propio bus del
+     * cartucho, clockeado en serie bit a bit a SU PROPIO ritmo, y el
+     * controlador de DMA interno del GBA no bloquea la CPU esperandolo
+     * (de ahi que el juego necesite un busy-wait real sobre el bit de
+     * enable, ver FUN_0804c93c). Toda otra transferencia (VRAM, FIFO,
+     * EWRAM/IWRAM genericas) usa el bus INTERNO compartido -- en
+     * hardware real eso SI detiene la CPU de forma sincronica mientras
+     * dura (GBATEK: "the CPU is paused during DMA"), asi que su costo y
+     * su auto-clear/IRQ deben verse de inmediato, como antes del
+     * 2026-10-24. Confirmado como causa real de una regresion nueva esa
+     * misma noche: diferir TAMBIEN la limpieza de VRAM de
+     * FUN_080350b4 (que el juego dispara y nunca vuelve a sondear) dejo
+     * su costo sin cobrar hasta mucho despues, abriendo una brecha de
+     * ~562000 ciclos que no existia antes del fix original. */
+    int deferred = 0;
 
     if (save_is_eeprom_port(dst)) {
-        if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + generic_cost; }
+        if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + generic_cost; deferred = 1; }
         save_eeprom_dma_write(src, count);
         goto after_transfer;
     }
     if (save_is_eeprom_port(src)) {
-        if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + generic_cost; }
+        if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + generic_cost; deferred = 1; }
         save_eeprom_dma_read(dst, count);
         goto after_transfer;
     }
@@ -212,7 +254,7 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
              * overflow), nunca CPU directo -- charge_cpu_cycles sera
              * falso en la practica, pero se deja el chequeo por si
              * algun dia algo real lo dispara distinto. */
-            if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + fifo_special_cost; }
+            if (charge_cpu_cycles) { g_cpu_cycles += fifo_special_cost; }
             audio_fifo_dma_append(channel, src, AUDIO_FIFO_REFILL_WORDS);
             int32_t src_ctrl2bit = (int32_t)((cnt_h >> DMA_CNTH_SRC_CTRL_SHIFT) & 0x3u);
             int32_t src_step = addr_step(src_ctrl2bit, 4);
@@ -223,13 +265,13 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
              * comporta como una transferencia comun hacia el FIFO, de a
              * `count` words reales -- la persistencia de SAD de arriba
              * no aplica (es un pedido de una sola vez, no streaming). */
-            if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + generic_cost; }
+            if (charge_cpu_cycles) { g_cpu_cycles += generic_cost; }
             audio_fifo_dma_append(channel, src, count);
         }
         goto after_transfer;
     }
 
-    if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + generic_cost; }
+    if (charge_cpu_cycles) { g_cpu_cycles += generic_cost; }
 
     int32_t size = (cnt_h & DMA_CNTH_32BIT) ? 4 : 2;
     int32_t src_step = addr_step((cnt_h >> DMA_CNTH_SRC_CTRL_SHIFT) & 0x3u, size);
@@ -246,13 +288,15 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
     }
 
 after_transfer:
-    if (charge_cpu_cycles && g_dma_busy_until[chan_index] != 0) {
-        /* Disparo inmediato de CPU: el auto-clear del bit de enable y
-         * el IRQ (si corresponde) quedan DIFERIDOS hasta que una
-         * lectura real del registro ocurra con suficiente
-         * `g_cpu_cycles` ya transcurrido (ver settle_channel() /
-         * dma_settle_pending_reads() arriba) -- el bit se deja TAL
-         * CUAL esta en memoria (todavia en 1) a proposito. */
+    if (deferred) {
+        /* Disparo inmediato de CPU sobre el puerto de EEPROM: el
+         * auto-clear del bit de enable y el IRQ (si corresponde) quedan
+         * DIFERIDOS hasta que una lectura real del registro ocurra con
+         * suficiente `g_cpu_cycles` ya transcurrido (ver
+         * settle_channel() / dma_settle_pending_reads() arriba) -- el
+         * bit se deja TAL CUAL esta en memoria (todavia en 1) a
+         * proposito. Cualquier otro canal (VRAM/FIFO/generico) ya cobro
+         * su costo y limpio su bit de forma sincronica arriba. */
         g_dma_pending_cnt_h[chan_index] = cnt_h;
         return;
     }

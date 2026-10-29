@@ -3,6 +3,7 @@
 #include "ppu.h"
 #include "timer.h"
 #include "irq.h"
+#include "dma.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +63,13 @@ static void advance_one_line(CpuState *cpu) {
         irq_service(cpu);
     }
     g_hw_cycles += PPU_CYCLES_PER_LINE;
+
+    /* Red de seguridad para transferencias DMA "disparar y olvidar"
+     * (ver dma.h/dma.c, dma_settle_all_pending(): sin esto, una
+     * transferencia grande sin busy-wait posterior -- ej. limpieza de
+     * VRAM -- dejaba su costo diferido colgado para siempre porque
+     * nadie volvia a leer su CNT_H). */
+    dma_settle_all_pending();
 
     if (g_frame_hook) {
         uint32_t line = ppu_current_line();

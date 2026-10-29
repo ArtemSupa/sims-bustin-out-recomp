@@ -6067,3 +6067,117 @@ BizHawk, directo, sin resta derivada -- patrón a reusar para
 verificar futuros fixes de calibración).
 
 136/136 tests, 0 regresiones.
+
+## 2026-10-29 -- CORRECCIÓN del fix de DMA de arriba: el diferido se aplicó a transferencias que en hardware real SÍ son sincrónicas, y el crash real de "voz 8" sobrevive de todas formas a casi cualquier timing de input real
+
+Esta sesión retomó el trabajo exactamente donde quedó: el usuario
+probó `sims_play.exe` con teclado físico real y confirmó, dos veces,
+que el crash de "voz 8" (`dispatch_call: direccion no resuelta:
+0x00000000`) sigue ocurriendo en inglés justo al confirmar el idioma
+-- a pesar del fix de DMA de la entrada anterior (commit `74a985c`),
+que había reportado "8/8 corridas vivas". Esa contradicción fue el
+punto de partida.
+
+**Hallazgo 1 -- bug real en el propio fix de ayer.** Re-medir la
+batería de 15 checkpoints (misma metodología de siempre: gdb +
+`test_boot` + `to_main_menu.csv`, comparado contra los valores reales
+ya establecidos contra BizHawk) encontró una brecha NUEVA, grande
+(+561953 ciclos), concentrada exactamente entre `func_080350a4` y
+`func_0801f854` -- tramo que NO tocaba la EEPROM para nada. Causa
+real: el fix anterior difería la finalización (auto-clear del bit de
+enable + IRQ + carga del costo) de **cualquier** transferencia
+disparada por CPU en modo inmediato, no solo las del puerto de
+EEPROM. `func_080350a4` llama a `func_080350b4` (`ClearGpuMemory`,
+limpieza de VRAM por DMA3 con fuente fija) y nunca vuelve a sondear
+ese canal -- es un disparo "y olvidar", sin busy-wait. Con el
+diferido aplicado también ahí, el costo de esa transferencia (y su
+auto-clear/IRQ) quedaba colgado hasta que *algo* releyera por
+casualidad ese `CNT_H`, rompiendo el timing en vez de arreglarlo.
+
+**Causa raíz, con respaldo de GBATEK:** el DMA del GBA usa el bus
+INTERNO compartido para absolutamente todo excepto un caso: el chip
+de guardado EEPROM vive en el bus propio del cartucho (GamePak),
+clockeado en serie, bit a bit, a su propio ritmo -- es la única
+transferencia donde la CPU de verdad sigue corriendo en paralelo
+mientras el DMA trabaja (de ahí que el juego necesite un busy-wait
+real sobre el bit, confirmado en `func_0804c93c`). Toda otra
+transferencia (VRAM, paleta, OAM, EWRAM/IWRAM genéricas, FIFO de
+audio) usa el bus interno, y GBATEK es explícito: "the CPU is paused
+during DMA" -- es decir, es sincrónica de verdad, el modelo ORIGINAL
+(antes de la entrada de ayer) ya la tenía bien.
+
+**Fix:** acotar el mecanismo de finalización diferida
+(`g_dma_busy_until[4]`, `settle_channel()`, `dma_settle_pending_reads()`,
+`dma_settle_all_pending()`) exclusivamente a las dos ramas de
+`save_is_eeprom_port()` en `run_transfer()` (`src/runtime/dma.c`).
+Las ramas de FIFO (A/B) y la genérica vuelven a cargar su costo
+(`g_cpu_cycles += cost`) y limpiar el bit de enable/IRQ de inmediato,
+en la misma llamada que dispara la transferencia -- exactamente el
+comportamiento pre-2026-10-24. Se agregó un flag local `deferred`
+(en vez de inferir el caso por `g_dma_busy_until[chan_index] != 0`,
+que podía dar falso positivo si un canal reusado todavía tenía un
+EEPROM pendiente de otra transferencia) para que el `after_transfer:`
+solo tome el camino diferido cuando de verdad se trata del puerto de
+EEPROM.
+
+**Verificado:**
+- `tests/runtime/test_dma.c` separado en dos escenarios reales: Parte
+  1 (EWRAM→EWRAM genérico) ahora espera auto-clear/IRQ INMEDIATO;
+  Parte 1b (nueva) arma un pedido real de lectura de EEPROM (header
+  "11", chip de 6 bits, `count`=9, vía DMA al puerto fijo
+  `EEPROM_PORT_BASE`) y confirma que ESE caso sí queda diferido hasta
+  que avance `g_cpu_cycles`. 136/136 tests.
+- Batería de 15 checkpoints repetida: los primeros 8 (`08025c0c`
+  hasta `08037c0c`, todos antes de cualquier acceso a EEPROM) vuelven
+  a calzar EXACTO con los valores ya establecidos antes de CUALQUIER
+  fix de DMA (ej. `0801f854`: 677973 ciclos/frame 2, idéntico al
+  valor pre-regresión) -- la brecha de +561953 cerró por completo.
+  Los checkpoints posteriores al savescan de EEPROM retienen el
+  comportamiento ya verificado del fix original (código de esas
+  ramas sin cambios).
+- `dma_settle_all_pending()` (la red de seguridad por scanline
+  agregada hoy mismo, llamada desde `advance_one_line()` en
+  `src/runtime/scheduler.c`) se deja en el código: ya no es
+  estrictamente necesaria para el caso genérico (que ahora es
+  sincrónico de nuevo), pero sigue siendo una red de seguridad legítima
+  para el caso EEPROM si algún día un pedido real quedara sin
+  sondear -- no hace daño, barata (chequeo de 4 enteros por línea).
+
+**Hallazgo 2 -- el fix de DMA (ninguna de las dos rondas) resuelve el
+crash real.** Se generó un barrido de CSVs de input
+(`tools/trace/inputs/sweep/a_at_{40,60,80,100,130,160,200,250,300}.csv`,
+cada uno presiona A en un frame distinto) y se corrió contra
+`test_boot` (`BOOT_FRAME_LIMIT=900`) con el fix ya corregido. **Solo
+`a_at_40.csv` llega a los 900 frames sin abortar -- los otros 8
+(60/80/100/130/160/200/250/300) crashean con el mismo
+`dispatch_call: direccion no resuelta: 0x00000000` de siempre,** el
+mismo resultado exacto que ANTES de cualquier fix de DMA esta sesión.
+Esto confirma lo que el usuario ya había reportado con teclado físico
+real: el crash de "voz 8" es extremadamente sensible al frame exacto
+en que se confirma el idioma, y el único valor que lo evita es el que
+ya estaba grabado por casualidad en `to_main_menu.csv` (40) -- no hay
+margen real alrededor de ese valor.
+
+**Conclusión:** el fix de DMA es real, queda, y corrige una
+calibración genuina (el costo real de un busy-wait de EEPROM,
+verificado <1% contra BizHawk) -- pero la entrada anterior (ayer)
+sobre-afirmó su alcance al reportar "8/8 corridas vivas" como
+evidencia de resolución: esa medición usó automatización de teclado
+(`SendInput`) contra la ventana de `sims_play.exe`, que ya se había
+demostrado antes esta sesión como no confiable para confirmar que el
+juego realmente avanzó (ver hallazgo anterior de la "falsa
+positiva"). La causa real del crash de "voz 8" bajo timing real de
+juego sigue sin encontrarse -- es un problema de calibración de
+ciclos más amplio (probablemente en la lógica del mixer/secuenciador
+de audio, o en algún otro subsistema cuyo estado en el frame exacto
+de la decisión de voz difiere de hardware real), no específico de
+DMA. Próximo paso real: retomar la bisección por checkpoints, esta
+vez enfocada en el tramo específico donde el mixer decide la voz 8
+(ya identificado en sesiones anteriores: `func_03000c48` →
+`func_03001080` → `dispatch_call`), comparando contra BizHawk en ESE
+punto preciso para los distintos frames del barrido.
+
+136/136 tests, 0 regresiones. No se tocó `estimate_cycles()` ni
+ninguna otra calibración de instrucción -- el ámbito de esta entrada
+fue exclusivamente corregir el alcance del fix de DMA y documentar
+con precisión qué queda realmente resuelto.

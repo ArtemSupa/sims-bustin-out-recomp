@@ -724,6 +724,33 @@ cerrarse del todo, así que puede haber glitches sutiles.
    vez del +3.6% anterior) — no cerrado, candidato para una futura
    sesión, pero no bloqueante.
 
+   **CORRECCIÓN 2026-10-29 — la entrada anterior sobre-afirmó cuánto
+   resolvía el fix; el crash real de "voz 8" SIGUE OCURRIENDO para
+   prácticamente cualquier timing real de input.** Dos hallazgos
+   nuevos, ambos verificados (ver `docs/DECISIONS.md` misma fecha):
+   (1) **el fix de arriba tenía un bug propio:** diferir la
+   finalización se aplicó a TODA transferencia disparada por CPU, no
+   solo al puerto de EEPROM — una transferencia "disparar y olvidar"
+   sin busy-wait posterior (`func_080350a4`→`func_080350b4`, limpieza
+   de VRAM) dejaba su costo colgado indefinidamente, abriendo una
+   brecha nueva de ~562000 ciclos que no existía antes del fix.
+   Corregido acotando el diferido SOLO al puerto de EEPROM (único caso
+   real de DMA asíncrono de verdad — el chip vive en el bus propio del
+   cartucho, clockeado en serie a su propio ritmo; toda otra
+   transferencia usa el bus interno compartido, que GBATEK confirma
+   que SÍ detiene la CPU de forma sincrónica) — verificado con la
+   batería de 15 checkpoints: los primeros 8 (antes de cualquier
+   acceso a EEPROM) vuelven a calzar EXACTO con los valores
+   pre-fix/pre-regresión. (2) **Más importante — barrido de frames
+   (`tools/trace/inputs/sweep/a_at_{40,60,80,100,130,160,200,250,300}.csv`,
+   cada uno presiona A en un frame distinto) muestra que SOLO frame=40
+   (el valor específico ya grabado en `to_main_menu.csv`) evita el
+   crash — los otros 8 frames probados crashean IDÉNTICO, con o sin
+   el fix de DMA.** El fix de DMA es real y queda (corrige una
+   calibración genuina de EEPROM, verificada <1% contra BizHawk), pero
+   NO es la causa del crash de "voz 8" bajo input real — esa causa
+   sigue sin encontrarse. 136/136 tests, 0 regresiones.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 
