@@ -5929,3 +5929,57 @@ loop responsable y, si corresponde, sumar su costo real a la lista de
 "loops grandes conocidos" junto al de EEPROM.
 
 No se tocó código esta entrada -- solo corrección de diagnóstico.
+
+## 2026-10-24 (SEGUNDA corrección) -- el "acantilado de rendimiento" probablemente era ruido de medición de reloj de pared (sistema con carga), no una propiedad real de la simulación
+
+Continuando la investigación del "cuelgue"/"acantilado" (entradas
+anteriores): se repitió la reproducción (`test_boot` + `to_espanol.csv`)
+varias veces más, contando con gdb las llamadas reales a
+`func_03000c48`/`func_03001080`/`func_03000afc` durante el tramo
+donde antes se vio la pausa larga. **Resultado: solo ~160 llamadas
+totales en TODO el tramo hasta `VBlankIntrWait #103`** -- un número
+chico, incompatible con "un loop enorme en el mixer/secuenciador"
+(la hipótesis de la entrada anterior).
+
+**Más importante: una repetición de la MISMA reproducción, bajo gdb
+(que debería ser más lento, nunca más rápido), llegó a
+`VBlankIntrWait #103` en solo 35 segundos** -- contra los ~90
+segundos (con una pausa de 30-60s) medidos en el intento anterior sin
+gdb. Esta variación de 2-3x entre corridas de la MISMA reproducción
+determinista es incompatible con una propiedad fija del código
+simulado.
+
+**Verificación definitiva: el costo SIMULADO (no de reloj de pared)
+por frame, ya impreso en cada línea `VBlankIntrWait` desde el
+principio de esta investigación, es NORMAL en todo el tramo #78-103
+(~280896 ciclos, el mismo de cualquier frame) -- sin ningún salto.**
+Esto descarta con evidencia directa que haya un loop grande
+específico de esta pantalla consumiendo ciclos simulados de más. La
+variabilidad real observada (30-90s según la corrida, para la MISMA
+cantidad exacta de trabajo simulado) apunta a **ruido de medición de
+reloj de pared en una máquina con carga variable** (la sesión tuvo
+muchas otras aplicaciones corriendo simultáneamente durante toda la
+noche -- navegador con video, WhatsApp, launchers de juegos, etc.),
+no a una propiedad real y reproducible de la simulación.
+
+**Corrección sobre la corrección:** ni "cuelgue infinito" ni
+"acantilado de rendimiento localizado" se sostienen con evidencia
+sólida. Lo único confirmado con rigor: el intérprete sin optimizar es
+lento en términos absolutos para simular una ROM completa
+(confirmado independientemente, múltiples veces, con mediciones
+consistentes de "cientos de frames tardan minutos reales") -- pero
+NO hay evidencia de un punto específico anómalo en el camino de
+Español más allá de eso. Las mediciones de reloj de pared en esta
+sesión no son confiables para diagnóstico fino; medir en ciclos
+SIMULADOS (ya impresos en cada línea de log) es el método correcto,
+y ESE método no muestra ninguna anomalía.
+
+**Lección metodológica para la próxima sesión:** no concluir
+"cuelgue" ni "acantilado" a partir de SOLO tiempo de reloj de pared
+en una máquina con otras aplicaciones corriendo -- comparar primero
+el costo en ciclos SIMULADOS (determinista, ya disponible en los
+logs) antes de sacar conclusiones sobre dónde se concentra un
+problema real.
+
+No se tocó código esta entrada -- solo corrección de metodología de
+diagnóstico. 136/136 tests (sin cambios desde la última corrida).
