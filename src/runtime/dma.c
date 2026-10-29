@@ -19,6 +19,82 @@ static const DmaChannel CHANNELS[4] = {
     {REG_DMA3SAD, REG_DMA3DAD, REG_DMA3CNT_L, REG_DMA3CNT_H, 0xFFFFu, 0x10000u, IRQ_DMA3},
 };
 
+/* Finalizacion DIFERIDA de una transferencia disparada por CPU
+ * (`charge_cpu_cycles`=1 en run_transfer() -- timing inmediato, via
+ * dma_notify_cnt_write()). Hallazgo real 2026-10-24 (ver
+ * docs/DECISIONS.md): el modelo viejo completaba la transferencia
+ * SINCRONICAMENTE dentro de la misma llamada que la dispara --
+ * limpiaba el bit de enable de CNT_H de inmediato, antes de que el
+ * juego tuviera chance de ejecutar una sola instruccion mas. Un
+ * busy-wait real del juego sobre ese bit (confirmado en
+ * FUN_0804c93c, el protocolo de EEPROM: lee CNT_H, prueba el bit,
+ * repite mientras siga en 1) por lo tanto SIEMPRE salia en la primera
+ * vuelta en nuestro modelo -- en hardware real, el DMA es asincrono:
+ * el bit sigue en 1 por el tiempo REAL que tarda la transferencia
+ * (ya calculado como `generic_cost`/`fifo_special_cost` mas abajo,
+ * GBATEK "DMA Transfers"), y el busy-wait real itera varias veces,
+ * cada vuelta pagando el costo normal de SUS PROPIAS instrucciones.
+ * Confirmado contra hardware real (BizHawk, costo medido en
+ * FUN_0804c9bc, el escaneo de EEPROM): nuestro modelo costaba la
+ * MITAD de lo real por iteracion -- coincide exactamente con "el
+ * busy-wait sale de inmediato en vez de esperar de verdad".
+ *
+ * En vez de agregar un numero inventado, se difiere la CARGA del
+ * costo (ya calculado con GBATEK) y el auto-clear/IRQ hasta que una
+ * LECTURA real del registro ocurra con `g_cpu_cycles` ya mas alla del
+ * objetivo -- el propio busy-wait del juego, con su costo normal de
+ * instruccion (ya modelado por estimate_cycles()/cycle_rom_bus_extra
+ * en cada vuelta), es quien "paga" naturalmente la espera, exactamente
+ * como en hardware real. 0 = no hay transferencia pendiente en ese
+ * canal. */
+static uint64_t g_dma_busy_until[4] = {0, 0, 0, 0};
+static uint16_t g_dma_pending_cnt_h[4] = {0, 0, 0, 0};
+
+static void settle_channel(int i) {
+    if (g_dma_busy_until[i] == 0) {
+        return;
+    }
+    if (g_cpu_cycles < g_dma_busy_until[i]) {
+        return;
+    }
+    g_dma_busy_until[i] = 0;
+    const DmaChannel *ch = &CHANNELS[i];
+    uint16_t cnt_h = g_dma_pending_cnt_h[i];
+    if (!(cnt_h & DMA_CNTH_REPEAT)) {
+        /* Mismo mecanismo ya documentado en run_transfer(): mem_write8
+         * (no 16/32) para no volver a disparar dma_notify_cnt_write(). */
+        uint8_t hi = (uint8_t)(cnt_h >> 8);
+        hi &= (uint8_t)~0x80u;
+        mem_write8(ch->cnt_h + 1, hi);
+    }
+    if (cnt_h & DMA_CNTH_IRQ_ENABLE) {
+        irq_raise(ch->irq_bit);
+    }
+}
+
+/* Llamada por el bus (src/runtime/bus.c) antes de devolver el valor de
+ * CUALQUIER lectura real -- chequeo barato (un rango + a lo sumo 4
+ * comparaciones) para el camino comun (nada pendiente, o la direccion
+ * ni siquiera es un CNT_H de DMA). Si hay una transferencia diferida
+ * en el canal correspondiente Y ya paso suficiente `g_cpu_cycles`
+ * real, la asienta recien ahi (lazy) -- el valor que esta lectura
+ * especifica devuelve YA refleja el bit limpio si corresponde, sin
+ * necesitar una segunda lectura. */
+void dma_settle_pending_reads(uint32_t addr) {
+    if (addr < REG_DMA0CNT_H || addr > REG_DMA3CNT_H + 1u) {
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        if (g_dma_busy_until[i] == 0) {
+            continue;
+        }
+        const DmaChannel *ch = &CHANNELS[i];
+        if (addr == ch->cnt_h || addr == ch->cnt_h + 1u) {
+            settle_channel(i);
+        }
+    }
+}
+
 /* Direccion de control (campo de 2 bits de CNT_H): 0/3=incrementar
  * (3="incrementar y recargar" solo tiene sentido en modo repeat, que
  * todavia no se dispara de verdad -- se trata igual que incrementar,
@@ -101,13 +177,15 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
      * respuesta completa) solo tiene sentido a nivel de "toda la
      * transferencia de una", no byte a byte -- de ahí que se maneje
      * aparte del bucle genérico de abajo. */
+    int chan_index = (int)(ch - CHANNELS);
+
     if (save_is_eeprom_port(dst)) {
-        if (charge_cpu_cycles) { g_cpu_cycles += generic_cost; }
+        if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + generic_cost; }
         save_eeprom_dma_write(src, count);
         goto after_transfer;
     }
     if (save_is_eeprom_port(src)) {
-        if (charge_cpu_cycles) { g_cpu_cycles += generic_cost; }
+        if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + generic_cost; }
         save_eeprom_dma_read(dst, count);
         goto after_transfer;
     }
@@ -134,7 +212,7 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
              * overflow), nunca CPU directo -- charge_cpu_cycles sera
              * falso en la practica, pero se deja el chequeo por si
              * algun dia algo real lo dispara distinto. */
-            if (charge_cpu_cycles) { g_cpu_cycles += fifo_special_cost; }
+            if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + fifo_special_cost; }
             audio_fifo_dma_append(channel, src, AUDIO_FIFO_REFILL_WORDS);
             int32_t src_ctrl2bit = (int32_t)((cnt_h >> DMA_CNTH_SRC_CTRL_SHIFT) & 0x3u);
             int32_t src_step = addr_step(src_ctrl2bit, 4);
@@ -145,13 +223,13 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
              * comporta como una transferencia comun hacia el FIFO, de a
              * `count` words reales -- la persistencia de SAD de arriba
              * no aplica (es un pedido de una sola vez, no streaming). */
-            if (charge_cpu_cycles) { g_cpu_cycles += generic_cost; }
+            if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + generic_cost; }
             audio_fifo_dma_append(channel, src, count);
         }
         goto after_transfer;
     }
 
-    if (charge_cpu_cycles) { g_cpu_cycles += generic_cost; }
+    if (charge_cpu_cycles) { g_dma_busy_until[chan_index] = g_cpu_cycles + generic_cost; }
 
     int32_t size = (cnt_h & DMA_CNTH_32BIT) ? 4 : 2;
     int32_t src_step = addr_step((cnt_h >> DMA_CNTH_SRC_CTRL_SHIFT) & 0x3u, size);
@@ -168,6 +246,17 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
     }
 
 after_transfer:
+    if (charge_cpu_cycles && g_dma_busy_until[chan_index] != 0) {
+        /* Disparo inmediato de CPU: el auto-clear del bit de enable y
+         * el IRQ (si corresponde) quedan DIFERIDOS hasta que una
+         * lectura real del registro ocurra con suficiente
+         * `g_cpu_cycles` ya transcurrido (ver settle_channel() /
+         * dma_settle_pending_reads() arriba) -- el bit se deja TAL
+         * CUAL esta en memoria (todavia en 1) a proposito. */
+        g_dma_pending_cnt_h[chan_index] = cnt_h;
+        return;
+    }
+
     if (!(cnt_h & DMA_CNTH_REPEAT)) {
         /* Auto-clear real del bit de enable al terminar una transferencia
          * sin repeat (GBATEK). Se escribe directo el byte alto de CNT_H

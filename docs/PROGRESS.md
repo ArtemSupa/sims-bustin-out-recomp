@@ -693,6 +693,37 @@ cerrarse del todo, así que puede haber glitches sutiles.
    `docs/experiments/ns_s_cycle_model_2026-10-24.diff`. 136/136 tests,
    0 regresiones, repo igual que antes de retomar el experimento.
 
+   **RESUELTO 2026-10-24 (continuación, misma fecha, entrada final de
+   `docs/DECISIONS.md`) — la hipótesis de "auditar `estimate_cycles()`
+   instrucción por instrucción" resultó innecesaria: la causa real del
+   ~2x de sub-costo era ARQUITECTÓNICA, no de calibración de
+   instrucciones.** El motor de DMA (`src/runtime/dma.c`) completaba
+   transferencias disparadas por CPU de forma SINCRÓNICA (el bit de
+   "enable" se limpiaba al instante) — un busy-wait real del juego
+   sobre ese bit (confirmado en `func_0804c93c`, parte del protocolo
+   de EEPROM) por lo tanto SIEMPRE salía en la primera vuelta en
+   nuestro modelo, mientras que en hardware real el DMA es asíncrono
+   y el busy-wait itera de verdad mientras la transferencia está en
+   curso. **Fix real, sin inventar ningún número:** se difiere el
+   auto-clear del bit + el IRQ hasta que una lectura real del
+   registro ocurra con `g_cpu_cycles` ya más allá del costo YA
+   calculado con GBATEK (`g_dma_busy_until[4]` por canal,
+   `dma_settle_pending_reads()` en `src/runtime/bus.c`) — el propio
+   busy-wait del juego, con el costo normal de sus instrucciones, es
+   quien "paga" la espera, igual que en hardware real. **Verificado
+   con precisión:** medido DIRECTO contra BizHawk (nuevo
+   `tools/trace/verify_c9bc_probe.lua`), `func_0804c9bc` cuesta
+   ~3785 ciclos/llamada real; nuestro modelo pasó de ~1929 (antes) a
+   **~3746 (después, <1% de diferencia)**. `tests/runtime/test_dma.c`
+   actualizado para reflejar el comportamiento asíncrono correcto
+   (cambio de comportamiento real, no un parche). **La prueba que
+   importa: 8 corridas reales de `sims_play.exe` (inglés, A) — 8/8
+   vivas, cero crashes** (antes del fix, misma metodología: 2/5
+   crasheaban). 136/136 tests, 0 regresiones. Queda un gap residual
+   menor en sentido contrario (IME=1: frame 28 en vez de 29, -3.5% en
+   vez del +3.6% anterior) — no cerrado, candidato para una futura
+   sesión, pero no bloqueante.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 

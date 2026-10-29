@@ -21,6 +21,7 @@
 #include "bus.h"
 #include "dma.h"
 #include "irq.h"
+#include "cycle_hook.h"
 
 #ifndef ROM_PATH
 #define ROM_PATH "rom/baserom.gba"
@@ -72,9 +73,28 @@ int main(void) {
     CHECK("DMA0: word 1 copiado", mem_read32(dst + 0x4), 0x22222222u);
     CHECK("DMA0: word 2 copiado", mem_read32(dst + 0x8), 0x33333333u);
     CHECK("DMA0: word 3 copiado", mem_read32(dst + 0xC), 0x44444444u);
-    CHECK("DMA0: enable se auto-limpio (sin repeat)",
+
+    /* Finalizacion DIFERIDA (ver docs/DECISIONS.md 2026-10-24): el DMA
+     * real es asincrono -- el bit de enable debe seguir en 1, y el IRQ
+     * no debe dispararse todavia, hasta que pase suficiente
+     * g_cpu_cycles real como para que la transferencia real hubiera
+     * terminado (GBATEK "DMA Transfers"). Un busy-wait real del juego
+     * (confirmado en FUN_0804c93c, el protocolo de EEPROM) depende de
+     * poder observar el bit todavia en 1 mientras espera de verdad. */
+    CHECK("DMA0: enable SIGUE en 1 justo despues del disparo (async real)",
+          mem_read16(REG_DMA0CNT_H) & DMA_CNTH_ENABLE, DMA_CNTH_ENABLE);
+    CHECK("DMA0: IRQ todavia NO levantada (transferencia en curso)", mem_read16(REG_IF), 0u);
+
+    /* Simula que paso suficiente tiempo real (mismo mecanismo que un
+     * busy-wait real del juego, cuyas propias instrucciones de poll
+     * avanzan g_cpu_cycles en cada vuelta hasta alcanzar este punto) --
+     * generic_cost para esta transferencia (4 words EWRAM->EWRAM) es
+     * chico (decenas de ciclos); 10000 es un margen deliberadamente
+     * grande para no depender de la formula exacta de costo. */
+    g_cpu_cycles += 10000u;
+    CHECK("DMA0: enable se auto-limpio (sin repeat), ya con tiempo real transcurrido",
           mem_read16(REG_DMA0CNT_H) & DMA_CNTH_ENABLE, 0u);
-    CHECK("DMA0: IRQ levantada en IF", mem_read16(REG_IF), IRQ_DMA0);
+    CHECK("DMA0: IRQ levantada en IF, ya con tiempo real transcurrido", mem_read16(REG_IF), IRQ_DMA0);
 
     /* --- Parte 2: fuente fija (sin avanzar), 16 bits, 3 halfwords. --- */
     mem_write16(REG_IF, 0xFFFFu); /* limpia el IF anterior (ack real) */

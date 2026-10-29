@@ -77,4 +77,15 @@ void dma_trigger_timing(uint32_t timing);
  */
 void dma_trigger_channel_if_matching(int channel_index, uint32_t timing);
 
+/* Llamada por el bus (src/runtime/bus.c) antes de devolver el valor de
+ * CUALQUIER lectura de memoria -- asienta (lazy) el auto-clear del bit
+ * de enable y el IRQ de una transferencia disparada por CPU
+ * (timing inmediato) si ya paso suficiente `g_cpu_cycles` real desde
+ * que se disparo (ver dma.c, hallazgo 2026-10-24: el DMA real es
+ * asincrono, un busy-wait real del juego sobre este bit debe poder
+ * observarlo todavia en 1 mientras la transferencia esta en curso).
+ * Chequeo barato para el camino comun (`addr` fuera del rango de los
+ * 4 registros CNT_H, o nada pendiente). */
+void dma_settle_pending_reads(uint32_t addr);
+
 #endif /* RECOMP_DMA_H */

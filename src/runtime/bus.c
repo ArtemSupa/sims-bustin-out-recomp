@@ -240,6 +240,15 @@ static uint8_t *resolve(uint32_t addr, int *read_only) {
  * de g_vram -- resolver el bloque entero de una sola vez arriesgaba leer/
  * escribir fuera del buffer real en ese borde. */
 static uint8_t read_byte(uint32_t addr) {
+    /* Asienta una transferencia de DMA diferida si el canal
+     * correspondiente ya acumulo suficiente g_cpu_cycles real (ver
+     * dma.c, dma_settle_pending_reads() -- hallazgo 2026-10-24: el
+     * DMA real es asincrono, el bit de enable de CNT_H debe seguir en
+     * 1 durante el tiempo real de la transferencia, no limpiarse
+     * sincronicamente). Chequeo barato para el camino comun (nada
+     * pendiente, o la direccion no es un CNT_H de DMA) -- ver la
+     * funcion misma. */
+    dma_settle_pending_reads(addr);
     int read_only;
     uint8_t *p = resolve(addr, &read_only);
     return p ? *p : 0;

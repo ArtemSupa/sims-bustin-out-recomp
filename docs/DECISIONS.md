@@ -5983,3 +5983,87 @@ problema real.
 
 No se tocó código esta entrada -- solo corrección de metodología de
 diagnóstico. 136/136 tests (sin cambios desde la última corrida).
+
+## 2026-10-24 (RESUELTO -- fix real, verificado contra hardware real y contra el crash en vivo) -- el motor de DMA completaba transferencias disparadas por CPU de forma SINCRONICA; un busy-wait real del juego nunca veia el bit de "ocupado" -- causa real del ~2x de sub-costo en func_0804c9bc y, en la práctica, de la intermitencia del crash de "voz 8"
+
+Continuando la sesión ("segunda corrección" de arriba descartó el
+"acantilado" como ruido de medición -- el foco volvió al gap de
+calibración de ~2x ya localizado en `func_0804c9bc`, sin resolver
+hasta ahora): auditar `estimate_cycles()` instrucción por instrucción
+(el plan original) no encontró nada -- los patrones ADD/SUB/CMP-con-
+flags en `func_0804c9bc` ya cobran correctamente el costo base de
+GBATEK (1S para Data Processing sin shift por registro, confirmado
+por WebSearch contra la documentación real de ARM7TDMI). La causa
+real estaba en otro lado.
+
+**Hallazgo real:** `func_0804c9bc` llama dos veces a `func_0804c93c`,
+que hace un busy-wait real (`L_0804c988`, confirmado leyendo el C
+generado: lee CNT_H, prueba el bit de "enable" con AND, repite
+mientras siga en 1) esperando que una transferencia de DMA real
+(protocolo de EEPROM, lectura+escritura vía `func_0804c93c`)
+termine. **Nuestro motor de DMA (`src/runtime/dma.c`,
+`run_transfer()`) completaba la transferencia SINCRÓNICAMENTE dentro
+de la misma llamada que la dispara** -- el bit de enable se limpiaba
+de inmediato, ANTES de que el juego tuviera chance de ejecutar una
+sola instrucción más. Un busy-wait real sobre ese bit, por lo tanto,
+SIEMPRE salía en la primera vuelta en nuestro modelo. En hardware
+real, el DMA es asíncrono: el bit sigue en 1 por el tiempo REAL que
+tarda la transferencia (GBATEK "DMA Transfers"), y el busy-wait real
+itera varias veces, cada vuelta pagando el costo normal de SUS
+PROPIAS instrucciones -- CPU ocupada polleando mientras el DMA
+trabaja en paralelo, exactamente lo que nuestro modelo síncrono no
+podía representar.
+
+**Fix real, sin inventar ningún número** (`src/runtime/dma.c`/`.h`,
+`src/runtime/bus.c`): en vez de cargar el costo de la transferencia
+(`generic_cost`/`fifo_special_cost`, YA calculado correctamente con
+GBATEK) de una sola vez y limpiar el bit al instante, se DIFIERE
+ambas cosas -- se guarda un objetivo (`g_cpu_cycles` en el momento del
+disparo + el costo real ya calculado) por canal
+(`g_dma_busy_until[4]`), y el bit de enable/IRQ quedan TAL CUAL
+(todavía en 1, sin disparar) hasta que una LECTURA real del registro
+ocurra con `g_cpu_cycles` ya mas allá de ese objetivo
+(`dma_settle_pending_reads()`, llamada desde `read_byte()` en
+bus.c -- chequeo barato para el camino común). El propio busy-wait
+del juego, con el costo NORMAL de sus propias instrucciones (ya
+modelado por `estimate_cycles()`/`cycle_rom_bus_extra()`), es quien
+"paga" naturalmente la espera iterando -- mismo mecanismo exacto que
+el hardware real, sin ningún factor de corrección adivinado.
+
+**Verificado con el mismo rigor de toda la sesión:**
+- `tools/trace/verify_c9bc_probe.lua` (nuevo) midió el costo real de
+  `func_0804c9bc` DIRECTAMENTE contra BizHawk (no por resta derivada):
+  **~3785 ciclos/llamada real** (promedio de las llamadas #100-#1000,
+  dentro del escaneo limpio de EEPROM).
+- Nuestro modelo, ANTES del fix: ~1929 ciclos/llamada (el ~2x de
+  sub-costo ya documentado). DESPUÉS del fix: **~3746
+  ciclos/llamada** -- a menos del 1% del valor real, sin ajustar
+  ningún número a mano.
+- `tests/runtime/test_dma.c` actualizado para reflejar el
+  comportamiento asíncrono correcto (el bit sigue en 1 justo después
+  del disparo, se limpia recién con `g_cpu_cycles` suficiente) --
+  cambio de comportamiento real, no un parche para esconder nada.
+  136/136 tests.
+- `BOOT_FRAME_LIMIT=900 BOOT_INPUT_CSV=tools/trace/inputs/to_main_menu.csv`
+  sigue completando limpio.
+- **La prueba que importa: 8 corridas reales de `sims_play.exe`
+  (lanzar, enfocar con `SetForegroundWindow` verificado + click,
+  presionar A en inglés) -- 8/8 VIVAS, cero crashes.** Antes del fix
+  (misma metodología, mismo día): 2/5 crasheaban.
+
+**No se tocó `estimate_cycles()` -- el plan original (auditar
+instrucción por instrucción) resultó innecesario; la causa real era
+arquitectónica (DMA síncrono), no de calibración de instrucciones
+individuales.** El checkpoint de IME=1 se movió de frame 30
+(cycles=8448195, +3.6% sobre lo real) a frame 28 (cycles=7870088,
+-3.5%) -- magnitud similar, signo invertido, indicando que queda OTRA
+brecha residual menor en sentido contrario, no cerrada hoy -- pero la
+métrica que de verdad importa (crash real bajo input real) mejoró
+sustancialmente.
+
+Nueva herramienta reutilizable: `tools/trace/verify_c9bc_probe.lua`
+(mide costo real por llamada de una función específica contra
+BizHawk, directo, sin resta derivada -- patrón a reusar para
+verificar futuros fixes de calibración).
+
+136/136 tests, 0 regresiones.
