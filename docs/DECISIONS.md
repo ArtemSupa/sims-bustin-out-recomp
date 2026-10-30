@@ -6417,6 +6417,114 @@ gdb); nuevo uso puntual de `WebFetch`/`WebSearch` (sin resultado
 concluyente, documentado igual por transparencia). Archivos
 temporales borrados al terminar.
 
+## 2026-10-29 (continuación, misma sesión) — Hallazgo más profundo de toda la investigación de "voz 8": el camino reusado de `_user_irq_handler` ESCRIBE un valor basura al registro `IE` real, derivado de aritmética del mixer -- confirmado con 19 muestras reales de BizHawk (registro `r2` SIEMPRE 0x0 en hardware real, 0xc8 en nuestro modelo, en el mismo instante exacto)
+
+Continuando la bisección (a pedido explícito del usuario, "hace todo
+nomás"): se decodificó por completo el camino que toma la ejecución
+DESPUÉS de `func_030009b0`/`func_030004da` dentro de
+`_user_irq_handler` (direcciones `0x03001c1c`→`0x03001c64`→...→
+`0x03001cb0`, el punto real de `dispatch_call`) -- nunca decodificado
+con este nivel de detalle en ninguna entrada anterior.
+
+**Mecanismo real, confirmado línea por línea en el C lifteado (no en
+pseudo-C):**
+1. `r1` (heredado SIN CAMBIOS desde el mixer -- el `entry_addr` de
+   esta función salta DIRECTO a la etiqueta `L_03001c1c`, saltándose
+   por completo el preámbulo real que lee IE/IF frescos desde
+   hardware) vale, en esta ejecución, la dirección `0x0300115c` --
+   cuyo propio patrón de bits tiene el bit8 (`0x100`) prendido por
+   COINCIDENCIA de qué dirección es, no porque sea una bandera real.
+   Esto hace que el chequeo `r1 & 0x100` SIEMPRE sea verdadero,
+   saltando directo a `L_03001c64` -- confirma, con mucho más detalle
+   que la entrada original (2026-10-21), por qué el chequeo de
+   "prioridad" se cumple sin ser una interrupción real.
+2. En `L_03001c64`: `mem_write16(IO_BASE+2, r0)` -- escribe a
+   `REG_IF` (ack real, con el valor `0x100` heredado, NO un bit real
+   de interrupción). Luego `r1 = mem_read32(0x3001ce0)` (la máscara
+   real `0x20F4`, ya documentada), `r2 = r2 & ~r0` (limpia bit8 de
+   `r2`, heredado del mixer, sin efecto real porque ese bit no estaba
+   prendido), **`r1 = r1 & r2`**, y **`mem_write16(IO_BASE+0, r1)` --
+   escribe directo a `REG_IE`, EL REGISTRO REAL DE HABILITACIÓN DE
+   INTERRUPCIONES, con un valor derivado de `r2`, que es pura
+   aritmética de posición de reproducción del canal que el mixer
+   estaba procesando.**
+3. Confirmado con `gdb` que `r2`, en el instante exacto de la
+   llamada `mov lr,pc; bx r6` (el sitio real del salto, ROM
+   `0x03000ddc`), es la MISMA variable que ya se venía rastreando
+   como "posición de reproducción" (`r2=0xc8` en la corrida que
+   crashea, línea 886 del `.c` generado: `r2 = r0`, heredado de un
+   bloque que ajusta la posición cuando el canal cruza el límite de
+   su largo).
+
+**Verificado DIRECTO contra hardware real, sin inventar nada**
+(nuevo `tools/trace/mixer_retire_probe.lua`, mismo patrón ya
+establecido que `event_selector_probe.lua`: `event.onmemoryexecute`
+en la dirección real `0x03000ddc`, con el input real ya validado
+`to_main_menu.csv`, SaveRAM limpio): **en las 19 ejecuciones reales
+de este camino en 1000 frames reales, `r2` vale EXACTAMENTE `0x0`
+las 19 veces** (`R2 = 0x0` en el volcado completo de registros de
+BizHawk, sin excepción). En nuestro modelo, para la corrida que
+crashea, `r2=0xc8` en el mismo punto exacto. **Esta es la primera vez
+en toda la investigación (15+ entradas) que se compara ESTE registro
+específico, en ESTE punto específico, directo contra hardware real
+con una muestra de este tamaño.**
+
+**Consecuencia directa:** con `r2=0` (hardware real), la escritura a
+`REG_IE` en el paso 2 pone `IE=0` (deshabilita interrupciones
+momentáneamente, comportamiento normal/esperado dentro de este
+camino) y, siguiendo el resto de la función (no rastreado hasta el
+final todavía), el índice que se usa para `dispatch_call` queda
+chico, dentro de la tabla real de 13 sub-handlers. Con `r2=0xc8`
+(nuestro modelo), `REG_IE` queda con un valor corrupto derivado de
+esa aritmética, y el r12 heredado (el índice real) termina en
+`0xc4`, fuera de la tabla.
+
+**Lo que esto DESCARTA definitivamente** (dos hipótesis de hace
+varias sesiones, ya mencionadas como posibles en entradas previas):
+no es "el slot de tabla está vacío" (descartado la entrada anterior,
+hoy mismo) ni es que el camino sea exclusivo de un canal de SFX
+corto -- **el mismo camino (mismo `r6=0x30009b0`) lo atraviesan
+MÚLTIPLES canales distintos en hardware real** (confirmado:
+direcciones de canal distintas en los 19 hits:
+`0x020008b4`/`0x020008e0`/`0x02000938`), consistente con que "voz 8"
+(o la suma `canal[0x20]+canal[0x21]`) es un tipo de onda/instrumento
+de uso GENERAL, no específico de un SFX de confirmación de idioma --
+reencuadra una asunción de varias sesiones atrás (que esto era
+"el SFX de confirmar idioma" específicamente) como probablemente
+incompleta: el canal que de verdad causa el crash en nuestra corrida
+todavía no se aisló con certeza entre los múltiples candidatos que
+pasan por el mismo código en la misma ventana de tiempo.
+
+**Lo que queda SIN resolver, documentado con precisión para la
+próxima sesión:** la aritmética exacta de las líneas ~700-886 de
+`func_03000c48.c` (el bloque de "posición cruzó el límite del largo
+del canal, ajustar y seguir" -- variable `r4` como bandera
+booleana de desborde vía un patrón `MOVCS`/`MOVCC` sobre el mismo
+flag `CY`, ya identificado con precisión) determina el valor final
+de `r2`. Por qué ese valor es consistentemente 0 en hardware real y
+no en nuestro modelo requiere, o bien decodificar esa aritmética
+por completo a mano, o bien instrumentar directamente `canal[+8]`
+(posición) y `canal[+0x28]`/`canal[+0xc]` (largo/fin) en BOTH lados
+para el MISMO canal identificado con certeza -- no se hizo todavía
+(un intento con `gdb` encontró un canal de tipo "resampling/BGM"
+de`+3`, no el de SFX esperado, revelando que la correlación exacta
+"qué canal → qué corrida de `bx r6`" necesita más cuidado antes de
+seguir).
+
+**Herramienta nueva, reutilizable:** `tools/trace/mixer_retire_probe.lua`
+(mismo patrón que `event_selector_probe.lua`: vigila una dirección
+real con input real, vuelca TODOS los registros con
+`emu.getregisters()` en vez de adivinar nombres -- lección aprendida
+en el camino: `emu.getregister("R14")` no es un nombre válido para
+este core, falla SILENCIOSAMENTE y aborta el script sin avisar,
+dejando el log sin la línea final `Fin:` como única señal de que algo
+salió mal).
+
+**136/136 tests, 0 regresiones -- ningún cambio de código esta
+entrada tampoco, solo investigación.** SaveRAM de BizHawk movido a
+`_backup_contaminated/` después de las corridas, siguiendo el
+protocolo ya establecido.
+
 136/136 tests, 0 regresiones. No se tocó `estimate_cycles()` ni
 ninguna otra calibración de instrucción -- el ámbito de esta entrada
 fue exclusivamente corregir el alcance del fix de DMA y documentar

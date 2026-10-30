@@ -799,6 +799,36 @@ cerrarse del todo, así que puede haber glitches sutiles.
    dos caminos toma hardware real. Ver `docs/DECISIONS.md` misma
    fecha. 136/136 tests, 0 regresiones.
 
+   **Continuación (misma fecha): hallazgo más profundo de toda la
+   investigación — el camino reusado de `_user_irq_handler` ESCRIBE
+   un valor basura al registro `IE` real, derivado de aritmética de
+   posición del mixer.** Decodificado el código entre
+   `0x03001c1c`→`0x03001c64`→`0x03001cb0` (nunca antes con este
+   detalle): como el salto entra DIRECTO a `L_03001c1c` (saltándose
+   el preámbulo que lee IE/IF reales), `r1` queda con una dirección
+   heredada (`0x0300115c`) cuyo propio patrón de bits simula el
+   chequeo de prioridad real por coincidencia, y el código termina
+   escribiendo `REG_IE` (hardware real) con un valor derivado de
+   `r2` — pura aritmética de posición de reproducción del mixer, no
+   un bit real de interrupción. Verificado DIRECTO contra hardware
+   real con un probe nuevo (`tools/trace/mixer_retire_probe.lua`,
+   `event.onmemoryexecute` en `0x03000ddc`, input real ya validado,
+   SaveRAM limpio): **en 19 ejecuciones reales de este camino,
+   `r2` vale EXACTAMENTE 0x0 las 19 veces — en nuestro modelo, la
+   corrida que crashea tiene `r2=0xc8` en el mismo punto exacto.**
+   Esto descarta definitivamente la idea de que el camino sea
+   exclusivo de un SFX corto — lo atraviesan MÚLTIPLES canales
+   distintos en hardware real (BGM incluido), reencuadrando una
+   asunción de sesiones anteriores. Queda sin resolver la aritmética
+   exacta (líneas ~700-886 de `func_03000c48.c`, el ajuste de
+   posición cuando el canal cruza el límite de su largo) que
+   determina por qué `r2` es consistentemente 0 en hardware real —
+   un intento de aislar el canal exacto encontró uno de tipo
+   "resampling/BGM", no el de SFX esperado, mostrando que la
+   correlación "qué canal → qué corrida" necesita más cuidado. Ver
+   `docs/DECISIONS.md` misma fecha para el detalle completo. 136/136
+   tests, 0 regresiones — solo investigación.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 
