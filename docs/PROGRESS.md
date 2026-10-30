@@ -1017,6 +1017,32 @@ cerrarse del todo, así que puede haber glitches sutiles.
    gate binario. Ver `docs/DECISIONS.md` misma fecha para la tabla
    completa.
 
+   **QUINTO intento (misma fecha, a pedido explicito del usuario de
+   buscar referencias externas): se encontro y porto el algoritmo REAL
+   de mGBA (`GBAMemoryStall`, via `gbarecomp`, cross-validado 495/495
+   contra mGBA real) -- implementado, verificado empiricamente,
+   TAMBIEN revertido.** Insight real: el descuento depende de si el
+   ACCESO A DATO toca el bus del GamePak (>=0x08000000), no de si el
+   fetch es secuencial -- explica mecanicamente por que crt0 (lee de
+   ROM) y memset (escribe a IWRAM) se comportan distinto. `crt0` dio
+   exacto (30) de inmediato; `memset` dio 6-8 en vez de 14 -- se
+   encontro y corrigio un bug de orden real (el credito se emitia
+   antes de marcar el flag, asi que el marcado lo pisaba), y se
+   encontro un caso degenerado (`ws0seq=1`, el valor real que esta ROM
+   configura, hace que la formula de credito casi no dependa de cuanto
+   dura el acceso) sin resolver la causa raiz final. Se encontro el
+   arnes de pruebas real de gbarecomp con anclas GBATEK-verificadas
+   (`tests/timing/timing_fixture.S`) que podria resolver esto de forma
+   definitiva, pero decodificarlo a mano habria sido una CUARTA
+   reconciliacion manual dentro de la misma respuesta -- se decidio
+   parar y documentar en vez de arriesgar otro error silencioso.
+   Revertido en su totalidad, 136/136, 0 regresiones, sin cambio neto
+   en la calibracion. Proximo paso concreto (no repetir desde cero):
+   compilar y correr el `timing_test` DE GBARECOMP directamente para
+   obtener valores de referencia exactos de un kernel IWRAM-store
+   equivalente, en vez de re-derivar su formula a mano. Ver
+   `docs/DECISIONS.md` misma fecha.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 

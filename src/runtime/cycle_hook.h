@@ -221,6 +221,78 @@ static inline uint32_t cycle_mem_access_extra(uint32_t addr, uint32_t size_bytes
     return 0u;
 }
 
+/* QUINTO intento de modelar N/S real en el fetch de ROM (2026-10-30,
+ * misma sesion que los 4 anteriores revertidos arriba), REVERTIDO
+ * TAMBIEN -- esta vez portando el algoritmo REAL de mGBA
+ * (`GBAMemoryStall`, src/gba/memory.c, commit pineado 1d201b22), via
+ * `gbarecomp` (github.com/mstan/gbarecomp, MIT, cross-validado
+ * 495/495 contra ese mGBA pineado -- ver docs/DECISIONS.md 2026-10-30
+ * "algoritmo real de mGBA" para el analisis completo, las fuentes
+ * exactas, y el estado preciso donde se abandono).
+ *
+ * EL INSIGHT, que SIGUE SIENDO VALIDO para una futura sesion aunque la
+ * implementacion se revirtio: el descuento de fetch secuencial NO
+ * depende de si el fetch en si es "secuencial" (direccion contigua) ni
+ * solo del bit de WAITCNT -- depende de SI EL ACCESO A DATO de la
+ * instruccion toca el bus del GamePak (direccion >= 0x08000000) o no:
+ *   - `FUN_08000288` (crt0): el LDM LEE de ROM (el puntero `.data`
+ *     fuente) -- compite por el bus del GamePak, el descuento NUNCA
+ *     se activa -- coincide con el modelo "siempre N" ya verificado.
+ *   - `FUN_08027a48` (memset del asignador real): el STM ESCRIBE a
+ *     IWRAM -- no toca el bus del GamePak -- el buffer SI tiene
+ *     tiempo libre real para adelantarse, el descuento deberia
+ *     aplicar.
+ *
+ * Se implemento el modelo completo (S por defecto + N tras un acceso
+ * a dato + credito de prefetch tipo `rwt_prefetch_stall`/
+ * `GBAMemoryStall`, con profundidad de 8 halfwords y deteccion de
+ * solapamiento + refill aditivo N+S en ramas tomadas hacia ROM) y, tras
+ * corregir un bug real de orden (el credito se emitia ANTES del
+ * marcado, asi que el marcado pisaba lo que el credito recien habia
+ * limpiado), el microbenchmark de `FUN_08000288` (crt0) dio EXACTO
+ * (30 ciclos/iteracion, destino IWRAM) -- pero `FUN_08027a48` (memset)
+ * dio **6**, lejos de los **14** ya verificados contra hardware real
+ * (incluso PEOR que el 8 que daba con el bug de orden sin corregir).
+ * Se encontro un caso degenerado real: con el WAITCNT que esta ROM
+ * deja configurado (`ws0seq=1` -> S_extra=0), la variable `stall` del
+ * puerto de `rwt_prefetch_stall` NUNCA crece (`stall += s` con s=0),
+ * asi que el credito queda practicamente constante (~-3) sin importar
+ * cuanto dura el acceso real -- sospechoso de estar sobre-acreditando,
+ * pero NO se confirmo la causa raiz exacta: podria ser este caso
+ * degenerado, o una diferencia sutil en la convencion de "wait" que
+ * `gbarecomp` espera (base-cost por acceso: 2 para el primer load de
+ * una instruccion, 1 para los demas/store) contra la nuestra.
+ *
+ * Se encontro el arnes de pruebas REAL de `gbarecomp`
+ * (`tests/timing/timing_fixture.S` + `timing_test.cpp`) con casos
+ * ancla resueltos a mano contra GBATEK, independientes de mGBA --
+ * en particular `a_ldr_iwram` bajo el pass "4317h" (ROM 3/1,
+ * prefetch) tiene un valor esperado documentado (20, "5 x (4-2+2)")
+ * que SI ejercita el camino de credito de prefetch para un acceso a
+ * IWRAM -- pero decodificar ese valor con precision (que instruccion
+ * exacta corresponde a cada termino, en ARM, con su propia
+ * convencion de timer/ldrh que difiere de la nuestra en THUMB)
+ * requeria mas tiempo del que quedaba disponible para seguir
+ * reconciliando a mano sin arriesgar otro error silencioso -- se
+ * decidio NO seguir adivinando (CLAUDE.md principio 2) y revertir.
+ *
+ * PROXIMO PASO CONCRETO para una futura sesion (no repetir desde
+ * cero): clonar `gbarecomp`, COMPILAR su propio `timing_test` con su
+ * propio `GbaBus`/runtime (no portar su logica a mano de nuevo) y
+ * comparar, instruccion por instruccion via gdb, los valores
+ * intermedios REALES de SU implementacion de
+ * `rwt_prefetch_stall`/`access_cycles` para un kernel equivalente a
+ * `t_str_iwram` (4 `str` consecutivos a la MISMA direccion IWRAM, sin
+ * loop) bajo un WAITCNT equivalente al de esta ROM (`ws0=1,ws0seq=1`,
+ * no esta en su `pass_table` pero se puede agregar una pasada nueva) --
+ * eso da los valores de referencia EXACTOS de la implementacion
+ * fuente (no una re-derivacion), lo unico que faltaba para cerrar
+ * esta brecha de verificacion con confianza. Revertido en su
+ * totalidad: `cycle_hook.c`/`codegen.py` byte-identicos al commit
+ * previo; este comentario es la UNICA huella que queda. 136/136
+ * tests, 0 regresiones -- sin cambio neto en la brecha de
+ * calibracion de ciclos. */
+
 /* Pone g_cpu_cycles en 0 -- solo para un test que corra mas de un
  * "boot" en el mismo proceso (hoy nadie lo necesita, cada test es su
  * propio proceso y los estaticos arrancan en 0 solos). Existe como UNA

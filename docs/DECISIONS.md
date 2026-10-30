@@ -7198,3 +7198,246 @@ entrada anterior (tramo `IME_enable`→`voice8_chan0`, o el tramo
 `crt0`/pre-`main()`), pero cualquier futuro trabajo en N/S real en el
 fetch debe empezar modelando profundidad de buffer, no repetir ninguna
 de las 2 variantes de gate binario ya probadas y revertidas hoy.
+
+## 2026-10-30 (continuación): investigación externa -- encontrado el
+## algoritmo REAL de mGBA (`GBAMemoryStall`), portado y validado
+## 495/495 contra mGBA por un proyecto hermano -- NO implementado
+## todavia (verificacion a mano se estanco, requiere build+gdb)
+
+A pedido explicito del usuario ("veo varias sesiones donde no
+avanzamos mucho, ¿puedes ver otro metodo y referencia en internet?"),
+se investigo como otros recomps/emuladores de GBA modelan el buffer de
+prefetch del GamePak. Hallazgo principal: el blog oficial de mGBA
+(https://mgba.io/2015/06/27/cycle-counting-prefetch/) confirma que
+"ningun emulador se ha acercado nunca a emular el prefetch con
+precision" -- pero `gbarecomp` (el mismo repo ya citado en
+[[reference_gbarecomp_prior_art]]) SI tiene una implementacion real,
+PORTADA LITERALMENTE de mGBA (`src/gba/memory.c GBAMemoryStall`,
+commit pineado `1d201b22`), y cross-validada **495/495 casos** contra
+ese mismo mGBA pineado (`docs/CPU_TIMING.md` del repo:
+`timing_mgba_differential`, mas `codegen_tests` con 655 corridas bajo
+5 configuraciones de WAITCNT/EWRAM). Tambien se encontro un repo
+hermano mas nuevo, `github.com/mstan/arm-recomp-core` (el core ARM
+generico del que `gbarecomp` es una instancia GBA-especifica), cuyo PR
+#3 ("Account for GBA fetch wait states and prefetch timing") valida lo
+mismo contra Kirby Amazing Mirror.
+
+**EL INSIGHT REAL, que explica mecanicamente los 4 intentos fallidos
+de hoy:** el descuento de fetch secuencial NO depende de si el fetch
+en si es "secuencial" (direccion contigua) ni solo de si el bit de
+WAITCNT (prefetch) esta prendido -- depende de **si el ACCESO A DATO
+de la instruccion toca el bus del GamePak** (direccion >= 0x08000000)
+o no:
+
+```c
+// arm-recomp-core profiles/armv4t_gba/interpreter.cpp:522-531
+// "Only CPU data accesses below the cartridge space let the prefetch
+//  buffer keep fetching opcodes; a ROM/SRAM data access owns the
+//  GamePak bus (mGBA memory.c: `address < GBA_BASE_ROM0`)."
+auto stall = [&](uint32_t wait, uint32_t addr) {
+    if (addr < 0x08000000u) {
+        stall_delta += bus.prefetch_stall((int32_t)wait, i.pc, i.thumb)
+                     - (int32_t)wait;
+    }
+};
+```
+
+Esto explica EXACTAMENTE por que nuestros dos microbenchmarks de
+referencia se comportan distinto:
+- **`FUN_08000288` (crt0, el loop de copia `.data`):** el `ldmia`
+  LEE DE ROM (el puntero fuente `.data` vive en `0x08xxxxxx`) -- su
+  acceso a dato COMPITE directo por el bus del GamePak, asi que
+  `addr<0x08000000` es FALSO y el descuento NUNCA se activa para esta
+  instruccion. Coincide EXACTO con nuestro modelo ya verificado
+  ("siempre N", 30/35) -- no por casualidad, sino porque en este loop
+  especifico el mecanismo real NUNCA tiene oportunidad de activarse.
+- **`FUN_08027a48` (memset del asignador real):** el `stmia` ESCRIBE
+  A EWRAM -- NO toca el bus del GamePak -- el buffer de prefetch SI
+  tiene tiempo libre real para adelantarse durante ese store, y el
+  descuento aplica de verdad.
+
+El algoritmo real (`runtime_wait_model.h`, puerto literal de
+`GBAMemoryStall`) trackea una posicion de buffer real
+(`last_prefetched_pc`) con profundidad maxima de **8 halfwords** y
+logica de solapamiento (si dos accesos a dato caen cerca, el segundo
+no vuelve a acreditar halfwords ya acreditados por el primero) -- la
+pieza que los 2 intentos de "gate binario" de hoy NUNCA modelaron, y
+que explica por que el 4to intento (gate por bit de WAITCNT solo)
+sobregeneralizo el descuento a casi todo el codigo lineal con
+prefetch activo, sin limite de profundidad real:
+
+```c
+// gbarecomp src/armv4t/runtime_wait_model.h:32-67 (puerto exacto)
+static inline int32_t rwt_prefetch_stall(RuntimeWaitTable* t, int32_t wait,
+                                         uint32_t insn_pc, uint32_t thumb) {
+    const uint32_t region = insn_pc >> 24;
+    if (region < 0x8u || region > 0xDu || !t->prefetch) return wait;
+    const uint32_t pc = insn_pc + (thumb ? 4u : 8u);  // mGBA: PC corre 2 adelante
+    int32_t previous_loads = 0, max_loads = 8;
+    const uint32_t dist = t->last_prefetched_pc - pc;
+    if (dist < 16u) { previous_loads = (int32_t)(dist >> 1); max_loads -= previous_loads; }
+    const int32_t s = t->s16[region];
+    int32_t stall = s + 1, loads = 1;
+    while (stall < wait && loads < max_loads) { stall += s; ++loads; }
+    t->last_prefetched_pc = pc + 2u*(uint32_t)(loads + previous_loads - 1);
+    if (stall > wait) wait = stall;
+    wait -= (int32_t)t->n16[region] - s;   // el siguiente fetch, de N pasa a S
+    wait -= stall;                          // los `loads` fetches S ya estan pagados
+    return wait;
+}
+```
+
+Y el modelo de fetch "por defecto" de gbarecomp TAMBIEN es distinto al
+nuestro: en vez de "todo fetch de ROM paga N siempre" (nuestro modelo
+actual, deliberadamente conservador), ellos cargan **S por defecto
+SIEMPRE, y recien lo suben a N para la UNA instruccion que sigue
+inmediata a un acceso a dato o un multiply** (`next_fetch_nonsequential`,
+chequeo estatico de que opcode fue el anterior) -- mas el refuerzo real
+de "N+S del target" como surcharge ADITIVO (no reemplazo) en cualquier
+escritura de PC, en la region real del destino.
+
+**Intento de verificar a mano ANTES de tocar codigo (metodologia de
+este proyecto: nunca adivinar) -- se estanco con una discrepancia real
+de ~2 ciclos/iteracion, sin resolver.** Recalculando `FUN_08000288`
+(destino IWRAM, bajo WAITCNT default ws0=0/ws0seq=0, como corre crt0 de
+verdad) instruccion por instruccion con el modelo S-por-defecto +
+credito de prefetch + refill aditivo: el total nuevo da **28
+ciclos/iteracion**, no los **30 ya verificados contra hardware real**.
+Se revisaron y corrigieron DOS errores de interpretacion propios en el
+camino (confundir "refill reemplaza el cargo normal del target" con
+"refill es aditivo" -- es ADITIVO, la correccion subio el total de 26 a
+28; y una duda sobre la convencion exacta de "extra" vs "total" en la
+formula de credito que resulto no importar numericamente en este caso
+puntual) -- pero los 2 ciclos finales de diferencia no se lograron
+explicar con mas aritmetica a mano, y seguir insistiendo por ese
+camino es exactamente el patron que ya fallo 3 veces hoy (y 2 veces en
+sesiones anteriores). **Decision: NO implementar a ciegas en base a
+una derivacion manual que ya demostro no cerrar -- la proxima sesion
+debe implementar el puerto y medirlo DIRECTO contra el microbenchmark
+real (gdb, mismo arnes ya establecido: `FUN_08000288` 30/35,
+`FUN_08027a48` 14) en vez de seguir ajustando la aritmetica a mano.**
+
+**Plan concreto para la proxima sesion (no iniciado, dejado preciso a
+proposito para no perder el analisis ya hecho):**
+1. Agregar a `cycle_hook.h`/`.c`: `g_rom_next_fetch_is_n` (flag dinamico,
+   actualizado por CADA instruccion ROM segun si ELLA MISMA hizo un
+   acceso a dato/multiply -- reemplaza la nocion de "secuencial por
+   direccion" de los intentos previos), `g_rom_prefetch_last_pc`
+   (posicion real del buffer, mismo campo que `last_prefetched_pc`),
+   `cycle_rom_wait_s_extra()` (ya escrito y verificado en el intento
+   4, su MAGNITUD era correcta -- el error era CUANDO se aplicaba, no
+   cuanto), y `cycle_rom_prefetch_credit(wait, pc, insn_size)` (puerto
+   de `rwt_prefetch_stall` arriba, usando la convencion "-1" YA
+   verificada de este proyecto para `s`/`n16`, no la convencion cruda
+   de gbarecomp -- verificado a mano que da el mismo resultado
+   numerico en el caso de prueba, pero confirmar con mas casos).
+2. En `codegen.py`: por instruccion ROM, el cargo de fetch pasa a ser
+   dinamico (consulta `g_rom_next_fetch_is_n`, no una decision estatica
+   de codegen) -- excepto en los branch_targets (incluido `entry_addr`),
+   donde el flag se resetea a false (el fetch del target ya esta
+   cubierto por el refill del salto que lo precede). Toda instruccion
+   LOAD/STORE/INT_MULT en ROM setea el flag a true DESPUES de cobrar su
+   propio costo (para la instruccion que sigue). Toda instruccion
+   LOAD/STORE en ROM con direccion de dato < 0x08000000 (chequeo en
+   RUNTIME, no en codegen) llama a `cycle_rom_prefetch_credit()`
+   ADEMAS, y ese credito debe tambien poder CANCELAR el flag si
+   corresponde (no solo restar ciclos). Toda rama/salto tomado hacia
+   ROM agrega el refill (`cycle_rom_wait_extra()+cycle_rom_wait_s_extra()`)
+   de forma ADITIVA sobre su costo normal (NO en reemplazo del `+2`
+   generico de `CYCLE_BRANCH` ya existente -- ese error se cometio y
+   corrigio durante la verificacion a mano de hoy).
+3. Validar PRIMERO con un nuevo `probe_both.gdb` (mismo patron que el
+   intento 4) contra AMBOS microbenchmarks exactos (30/35 y 14) -- si
+   no calzan ambos exactos, no avanzar a la bateria completa. Si
+   calzan, SOLO ENTONCES correr la bateria completa de 6 checkpoints
+   (mismo `a_at_60.csv`) antes de declarar exito, exactamente la
+   leccion ya aprendida hoy (microbenchmark aislado no prueba
+   generalizacion).
+4. Fuentes para esta sesion futura (no re-investigar desde cero):
+   `github.com/mstan/arm-recomp-core` (clonado hoy en el scratchpad de
+   esta sesion, no persiste entre sesiones -- re-clonar),
+   especificamente `profiles/armv4t_gba/{bus.h,interpreter.cpp}` y
+   `common/`; `github.com/mstan/gbarecomp`
+   `src/armv4t/runtime_wait_model.h` + `runtime_wait_inline.h` +
+   `src/gba/gba_waitstates.cpp` (la implementacion CONCRETA completa,
+   con las tablas reales `kBaseN16/N32/S16/S32`, `kRomN`, `kRomS`);
+   `docs/CPU_TIMING.md` del mismo repo (el resumen formal del modelo
+   completo, incluyendo los terminos que NO tienen que ver con
+   prefetch: el surcharge generico de "+2" por escritura de PC no-rama,
+   y el `next_fetch_nonsequential` que decide que opcodes fuerzan N en
+   el fetch siguiente). `https://mgba.io/2015/06/27/cycle-counting-prefetch/`
+   para el contexto conceptual (sin formulas explicitas, solo
+   explicacion del mecanismo).
+
+**Actualizacion (misma sesion, continuacion inmediata): el plan de
+arriba SI se implemento y se verifico EMPIRICAMENTE (no solo a mano) --
+y tambien se revirtio, por una razon nueva y mas precisa que las 4
+veces anteriores.**
+
+Se implemento el modelo completo en `cycle_hook.h`/`.c` +
+`tools/lifter/codegen.py` (S por defecto / N tras un acceso a dato via
+`g_rom_next_fetch_is_n`, credito de prefetch via
+`cycle_rom_prefetch_credit()` puerto literal de `rwt_prefetch_stall`,
+refill aditivo N+S en ramas tomadas hacia ROM). Primer resultado
+contra un `probe_both.gdb` nuevo (mismo arnes de siempre, `test_boot`
++ gdb, breakpoints en los labels reales de los dos microbenchmarks):
+**crt0 exacto (30), memset = 8 (no 14)**. Se encontro y corrigio un
+bug real de ORDEN (el credito se emitia ANTES de marcar el flag, asi
+que el marcado inmediato pisaba lo que el credito recien habia
+limpiado) -- tras corregirlo y volver a medir: **crt0 sigue exacto
+(30, sin cambio -- el credito nunca llega a ejecutar su logica para
+este loop, se filtra antes por la direccion ROM del LDM y por el
+prefetch apagado durante crt0), pero memset bajo a 6 (PEOR, no
+mejor)**.
+
+Se investigo la causa con mas profundidad (verificado que la
+direccion de destino real es IWRAM, `0x03007dd8`, no EWRAM como se
+asumio al principio) y se encontro un caso degenerado real: el WAITCNT
+que esta ROM deja configurado da `ws0seq=1` (S_extra=0 en nuestra
+convencion) -- la variable `stall` del puerto de `rwt_prefetch_stall`
+nunca crece (`stall += s` con `s=0`), haciendo que el credito resulte
+practicamente constante (~-3) sin importar la duracion real del
+acceso. Esto podria ser el bug real, o podria ser una diferencia sutil
+de convencion con gbarecomp (el valor exacto de "wait" que alimenta su
+formula, construido a partir de su propio `access_cycles()` con una
+base por-acceso que no es necesariamente igual a la nuestra). **No se
+pudo determinar cual de las dos con la informacion disponible.**
+
+Se encontro el arnes de pruebas REAL de `gbarecomp`
+(`tests/timing/timing_fixture.S` + `timing_test.cpp`, clonado hoy) con
+anclas resueltas a mano contra GBATEK, independientes de mGBA: en
+particular `a_ldr_iwram` bajo la pasada WAITCNT=4317h (ROM 3/1,
+prefetch ON) tiene valor esperado documentado (`idx(1,0,2)=20`, "5 x
+(4-2+2)") que SI ejercita el camino de credito de prefetch contra IWRAM
+-- exactamente el caso que estamos tratando de modelar. Decodificar
+ese valor con precision (mapear cada termino de la formula a una
+instruccion ARM real, con su propia convencion de timer/`ldrh` que
+difiere de nuestro THUMB) habria sido un CUARTO intento de
+reconciliacion manual dentro de la misma respuesta -- se decidio
+DETENERSE ahi (CLAUDE.md principio 2: nunca adivinar sin verificar) en
+vez de arriesgar un error silencioso mas.
+
+**Revertido en su totalidad** (`cycle_hook.c`/`codegen.py`
+byte-identicos al commit anterior; `cycle_hook.h` conserva solo el
+comentario documentando este QUINTO intento, con el insight real, el
+bug de orden encontrado+corregido, el caso degenerado `s=0`
+descubierto, y el proximo paso concreto: compilar el `timing_test` DE
+GBARECOMP directamente -- no re-portar su logica a mano otra vez -- y
+diffear sus valores intermedios reales para un kernel equivalente a
+`t_str_iwram` bajo un WAITCNT equivalente al de esta ROM). Re-lifteado
+(459/459), rebuild limpio, `ctest` -> **136/136, 0 regresiones,
+idéntico al estado pre-intento**. Sin cambio neto en la brecha de
+calibracion de ciclos.
+
+**Balance de la sesion sobre N/S real en el fetch: 5 intentos, 5
+reversiones, cada una con una causa DISTINTA y mejor entendida que la
+anterior** (comparten tracker fetch/dato -> gate por bit WAITCNT sin
+profundidad de buffer -> modelo real de buffer pero con bug de orden
+propio -> modelo real de buffer con bug de orden corregido pero un
+caso degenerado `s=0` sin resolver). El insight central (gatear por
+"el acceso a dato toca el bus del GamePak", no por secuencialidad de
+direccion) es SOLIDO y esta confirmado por la fuente autoritativa
+(mGBA real) -- lo que falta es la verificacion empirica precisa de la
+formula de credito, para lo cual ya se identifico el metodo correcto
+(diff contra la implementacion COMPILADA de gbarecomp, no otra
+re-derivacion a mano) para la proxima sesion.
