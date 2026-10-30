@@ -856,6 +856,25 @@ cerrarse del todo, así que puede haber glitches sutiles.
    fecha. 136/136 tests, 0 regresiones — solo investigación y una
    herramienta de BizHawk extendida.
 
+   **Cierre de esta sesión de bisección (misma fecha): re-medida la
+   brecha general (sigue ~1.07%, sin cambios por los fixes de hoy) y
+   localizado el verdadero mecanismo — no es el RITMO de reproducción
+   de un canal, es a QUÉ SLOT (de 32) se asigna un SFX nuevo al
+   apretar A.** Confirmado con gdb (sin input, 70 frames): el canal
+   que crashea (`0x020008b4`) está INACTIVO siempre hasta que se
+   aprieta A — y para `a_at_40.csv` (sobrevive) tampoco se activa en
+   900 frames, se asigna a otro slot. Cuál slot queda libre en el
+   momento exacto del input depende del estado de los otros 31
+   canales (música de fondo en curso), que SÍ es sensible a la brecha
+   de calibración general — mismo origen ya identificado en sesiones
+   2026-10-21 a 23, nunca cerrado del todo. **Punto de corte real
+   para esta sesión:** el próximo paso concreto es reintentar el
+   modelo N/S de wait-states de ROM (revertido dos veces antes por
+   regresiones que resultaron ser por el bug de DMA ya corregido hoy)
+   midiendo contra `func_08027b88` y el escenario `a_at_60.csv` en
+   cada paso. Ver `docs/DECISIONS.md` misma fecha. 136/136 tests, 0
+   regresiones.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 

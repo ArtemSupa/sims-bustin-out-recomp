@@ -6609,6 +6609,73 @@ las corridas. `tools/trace/mixer_retire_probe.lua` extendido
 (commiteado) con el volcado de campos del canal -- reutilizable para
 futuras sesiones que retomen el cierre de la brecha de calibración.
 
+## 2026-10-29 (continuación final, misma sesión) — Re-medida la brecha de calibración (sigue en ~1.07%, sin cambios por los fixes de hoy) y localizado el verdadero mecanismo: la brecha no afecta el RITMO de reproducción de un canal -- afecta a QUÉ SLOT DE CANAL (de 32) se le asigna un SFX nuevo, y eso es lo que hace la diferencia entre crashear y no
+
+A pedido explícito del usuario ("dale, sigue con eso" -- cerrar la
+brecha de calibración general): se re-midió el checkpoint ya
+establecido (`func_08027b88`, ejecución real) contra BizHawk real,
+limpio: **real=688402 (frame 3, idéntico a la medición de
+2026-10-23), nuestro modelo=681048 -- brecha=7354 ciclos, ~1.07%,
+SIN CAMBIOS por ninguno de los fixes de DMA de hoy** (checkpoint
+anterior a cualquier actividad de EEPROM/DMA, consistente con lo ya
+confirmado en la batería de 15 checkpoints de esta misma sesión).
+
+**Antes de atacar la brecha general (candidato ya identificado:
+modelo N/S real de wait-states de ROM), se verificó una hipótesis
+más barata: ¿el RITMO de reproducción del canal 0 (muestras
+consumidas por frame) es el que diverge?** Midiendo con `gdb`,
+SIN ningún input, el estado de `canal 0x020008b4` en los primeros
+70 frames naturales: **el canal está INACTIVO (`+2`=0) en TODOS los
+70 frames** -- nunca se activa sin que el jugador apriete nada.
+Confirmado además que para `a_at_40.csv` (sobrevive), el canal
+TAMPOCO se activa en 900 frames completos -- solo se activa para
+`a_at_60.csv` (la corrida que crashea), y lo hace de inmediato,
+llegando a "casi terminado" en el MISMO tick en que se activa.
+
+**Esto descarta la hipótesis de "el canal lleva mucho tiempo
+reproduciéndose y acumula desvío" -- es un efecto secto de
+reproducción, SFX corto que se asigna y termina casi de inmediato.**
+El mecanismo real: al apretar A, el asignador de canales
+(`func_03000094`) busca un SLOT LIBRE entre los 32 posibles (ver la
+entrada de Fase 1/2026-10-21 original, el escaneo `uVar5`) -- CUÁL
+slot queda libre en ESE momento exacto depende del estado de TODOS
+los otros 31 canales (voces de música de fondo en curso), que SÍ
+dependen de cuántos ticks de mixer ya transcurrieron -- y ESO sí es
+sensible a la brecha de calibración de ciclos general (determina en
+qué frame exacto, relativo al input, el pool de canales llega a tal
+o tal estado). **Para `a_at_40`, el SFX se asigna a un slot
+DISTINTO de 0 (sin investigar cuál); para `a_at_60`, coincide en el
+slot 0 -- que en ESE momento tenía datos de ROM que, combinados con
+la aritmética ya documentada (posición/fin/pitch), producen el
+remanente grande (200) que corrompe `IE`.**
+
+**Conclusión honesta de esta sesión completa de bisección de "voz
+8":** la cadena causal completa (DMA → mode flag → tabla de 16 →
+`_user_irq_handler` reusado → corrupción de `IE` → `r12` fuera de
+rango) está documentada de punta a punta, con verificación directa
+contra hardware real en cada eslabón. **Pero el origen último --
+por qué el asignador de canales elige un slot distinto según el
+frame exacto de input -- es, una vez más, la brecha de calibración
+de ciclos general (~1.07%, estable, re-medida hoy) ya identificada
+y perseguida sin éxito en sesiones anteriores (2026-10-21 a 23).**
+No hay un bug puntual que corregir en este archivo o esa línea --
+cerrarlo de raíz requiere el trabajo YA ESCOPEADO desde hace
+sesiones: completar el modelo N/S real de wait-states de ROM
+(`docs/experiments/ns_s_cycle_model_2026-10-24.diff`, revertido dos
+veces esta sesión por regresiones, PERO esas regresiones eran
+contra el bug de DMA que hoy mismo se corrigió -- vale la pena
+reintentarlo ahora que esa interacción está resuelta) y/o una
+auditoría más estricta de `estimate_cycles()` instrucción por
+instrucción contra GBATEK. **Este es, explícitamente, un punto de
+corte real para esta sesión** (CLAUDE.md principio 3): el próximo
+paso concreto, de alcance ya grande y conocido, es reintentar el
+modelo N/S con el fix de DMA de hoy ya aplicado, midiendo el mismo
+checkpoint (`func_08027b88`) y el mismo escenario de crash
+(`a_at_60.csv`) en cada paso.
+
+136/136 tests, 0 regresiones. Ningún archivo de `src/`/`generated/`
+tocado esta entrada -- solo medición + documentación.
+
 136/136 tests, 0 regresiones. No se tocó `estimate_cycles()` ni
 ninguna otra calibración de instrucción -- el ámbito de esta entrada
 fue exclusivamente corregir el alcance del fix de DMA y documentar
