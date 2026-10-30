@@ -950,6 +950,32 @@ cerrarse del todo, así que puede haber glitches sutiles.
    comportamiento en el crash conocido. Ver `docs/DECISIONS.md`
    misma fecha. 136/136 tests, 0 regresiones.
 
+   **Hallazgo decisivo (continuación final, misma fecha): el crash
+   SÍ es una divergencia real -- hardware real, con el MISMO input
+   exacto (`a_at_60.csv`, sintético, nunca antes probado contra
+   hardware), llega al mismo canal SIN crashear, 2 frames más tarde
+   que nuestro modelo.** Verificado directo con BizHawk: real llega
+   al mismo canal (mismo puntero de fin de muestra, confirma que es
+   la misma situación) con remanente chico en el **frame 63**;
+   nuestro modelo llega al evento equivalente (remanente 200, crash)
+   en el **frame 61** -- confirmado con `g_hw_frames_done`, no
+   estimado. El remanente (`r2=0xc8`) NO cambió ni un ciclo con los
+   dos fixes de hoy -- la mezcla de audio avanza en lockstep con el
+   reloj de HARDWARE (una vez por VBlank), no con el conteo de
+   ciclos de CPU, así que la calibración instrucción-por-instrucción
+   no es el lever directo. **El problema real es un desfasaje
+   ACUMULADO de 2 FRAMES completos durante el arranque** (crt0 + 29
+   subsistemas + escaneo EEPROM), no un error puntual en una
+   instrucción -- consistente con por qué cerrar la brecha general a
+   <0.1% no alcanzó, y por qué los 3 intentos de modelar N/S
+   fallaron: ese nivel de precisión es exactamente lo que se
+   necesitaría para cerrar un desfasaje de frames así. Ninguno de
+   los fixes reales de hoy queda invalidado -- ambos acercan el
+   modelo genuinamente, solo que no alcanzan para ESTE síntoma
+   específico. Ver `docs/DECISIONS.md` misma fecha para el detalle y
+   el próximo paso real (medir si el desfasaje se acumula gradual o
+   de golpe). 136/136 tests, 0 regresiones -- solo medición.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 

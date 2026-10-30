@@ -6950,3 +6950,88 @@ wait-state de ROM en DMA corregido (verificado, -282 ciclos); intento
 de N/S en el fetch revertido a propósito tras romper el fix de crt0
 ya verificado (documentado con precisión para no reintentarlo a
 ciegas)".
+
+## 2026-10-30 (continuación final, misma sesión) — Hallazgo decisivo: el crash de "voz 8" SÍ es una divergencia real (no fragilidad inherente de hardware) -- hardware real, con el MISMO input exacto, llega al mismo canal sin crashear 2 frames más tarde que nuestro modelo; cerrar la brecha de calibración de instrucción a instrucción no alcanza porque el problema real es un desfasaje de FRAMES acumulado durante el arranque
+
+A pedido de "continua" tras el punto de corte de la entrada anterior,
+se reconsideró si seguir cazando el ~0.091% de brecha de ciclos de
+CPU era el lever correcto. **Primero, un dato que ya era sospechoso:**
+re-medido el valor exacto de `r2` (el remanente que corrompe `IE`)
+para `a_at_60.csv` DESPUÉS de los dos fixes de hoy (WAITCNT +
+doble-cobro de DMA): **sigue siendo EXACTAMENTE `0xc8`=200, sin
+cambiar ni un solo ciclo**, a pesar de haber cerrado el 91.6% de la
+brecha general. Esto es la primera señal de que el mecanismo de
+"voz 8" no es sensible a la calibración de ciclos de CPU de la forma
+esperada -- la mezcla de audio (el avance de posición del canal)
+ocurre UNA VEZ POR VBLANK, con un paso fijo (`param_3`), ambos
+ligados al RELOJ DE HARDWARE (`g_hw_cycles`, PPU_CYCLES_PER_LINE fijo
+por línea) y NO al conteo de ciclos de CPU de las instrucciones
+lifteadas -- por diseño, esto debería ser EXACTO entre nuestro
+modelo y hardware real, sin margen para que una brecha de ~0.09% de
+calibración de CPU lo afecte.
+
+**Verificación decisiva: se corrió `a_at_60.csv` (un input SINTÉTICO
+nuestro, nunca antes probado contra hardware real) directo en
+BizHawk** (`tools/trace/mixer_retire_probe.lua`, SaveRAM limpio).
+**Resultado: hardware real, con el MISMO input exacto, llega al
+MISMO canal (`0x020008b4`), con el MISMO puntero de fin exacto
+(`0x08b50164`, confirma que es la misma muestra de sonido), pero con
+remanente CHICO (`end-pos=-2`, igual al patrón ya visto en otros
+escenarios) -- NO crashea.** El hit ocurre en el **frame 63** real.
+Nuestro modelo, mismo input, llega al evento equivalente en el
+**frame 61** (confirmado con `g_hw_frames_done`, no estimado) --
+**una diferencia de 2 frames completos en el arranque.**
+
+**Esto prueba, con evidencia directa (no sospecha), que el crash ES
+una divergencia real de nuestra simulación, no una fragilidad que
+hardware real también tendría con cualquier timing.** Pero TAMBIÉN
+revela por qué cerrar la brecha de ciclos de CPU, instrucción por
+instrucción, no es suficiente por sí sola: el desfasaje relevante
+NO es "cuántos ciclos de CPU cuesta cada instrucción" en el punto
+exacto del crash (eso ya está a <0.1%) -- es un desfasaje ACUMULADO
+de FRAMES completos durante TODO el arranque (desde el cold boot
+hasta este punto, ~61-63 frames después), causado por cuántas veces
+el CPU (ejecutando el trabajo de arranque: crt0, 29 subsistemas,
+escaneo de EEPROM, etc.) termina "alcanzando" al reloj de hardware
+(`g_hw_cycles`) de forma ligeramente distinta a tiempo real,
+acumulado sobre MILES de instrucciones y decenas de VBlanks -- un
+error minúsculo por instrucción, multiplicado por suficiente
+volumen, todavía es capaz de mover el conteo de frames en 2 unidades
+completas para este punto específico del arranque.
+
+**Conclusión honesta sobre el alcance real de lo que falta:**
+cerrar este desfasaje de 2 frames no es "encontrar un bug más" --
+requeriría calibración CYCLE-EXACT real (no la aproximación de
+"pacing razonable" que este proyecto adoptó deliberadamente desde
+`docs/DECISIONS.md` 2026-10-21, "modelar ciclos de CPU"), lo cual es
+un cambio de alcance fundamental, no una corrección puntual. Es
+consistente con por qué los 3 intentos de modelar N/S real (esta
+sesión y las de 2026-10-24/29) fallaron: ese nivel de precisión
+(diferenciar S de N en CADA acceso real, con el acoplamiento real
+entre fetch y dato) es EXACTAMENTE lo que hace falta para cerrar un
+desfasaje de frames como este, y es trabajo de varias sesiones con
+alto riesgo de romper fixes ya verificados, no una bisección chica.
+
+**Esto no invalida ninguno de los fixes reales de hoy** (WAITCNT
+raw-vs-reducido, doble cobro de DMA) -- ambos quedan, verificados
+independientemente, y acercan el modelo general a hardware real de
+forma genuina. Lo que se cierra hoy es la pregunta de *por qué*
+cerrar más esa brecha general no alcanza para este crash específico:
+la respuesta real es que el crash depende de un desfasaje de FRAMES
+acumulado, no de ciclos sueltos, y cerrar ESO requiere el mismo nivel
+de precisión (cycle-exact) que las tres sesiones de N/S ya
+demostraron ser frágil de alcanzar a mano.
+
+**Punto de corte real y bien fundamentado para esta línea de
+investigación.** Próximo paso real, si se retoma: en vez de seguir
+cazando candidatos de `estimate_cycles()`/`cycle_hook.h` uno por uno,
+medir el desfasaje de frames DIRECTAMENTE (mismo método ya usado hoy:
+`a_at_N.csv` sintético vs BizHawk real, comparando `frame` real vs
+`g_hw_frames_done` simulado para el MISMO evento) en VARIOS puntos
+del arranque para ver si el desfasaje de 2 frames se acumula
+GRADUALMENTE (un poco en cada subsistema de los 29) o aparece de
+golpe en un tramo puntual (lo que sí sería acotable con un
+microbenchmark nuevo, como los de hoy).
+
+136/136 tests, 0 regresiones. Ningún archivo de código tocado esta
+entrada -- solo medición + documentación.
