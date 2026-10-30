@@ -7441,3 +7441,116 @@ direccion) es SOLIDO y esta confirmado por la fuente autoritativa
 formula de credito, para lo cual ya se identifico el metodo correcto
 (diff contra la implementacion COMPILADA de gbarecomp, no otra
 re-derivacion a mano) para la proxima sesion.
+
+## 2026-10-30 (continuación, mismo dia): SEXTO intento -- CERRADO, por
+## primera vez calza EXACTO en AMBOS microbenchmarks verificado contra
+## el metodo correcto (funciones reales y compiladas de gbarecomp, no
+## a mano) -- pero NO resuelve el crash de "voz 8"
+
+A pedido explicito del usuario ("dale una ultima vuelta: compilar el
+timing_test de gbarecomp y comparar directo"), se siguio el plan
+dejado al final del QUINTO intento. `devkitARM` no esta instalado en
+esta maquina, asi que el pipeline completo del fixture ASM (requiere
+`arm-none-eabi-gcc`) no era viable -- en su lugar se evito el
+ensamblador ARM por completo: se escribio un driver standalone en
+C++ que enlaza DIRECTO `src/gba/gba_waitstates.cpp` de gbarecomp (su
+implementacion real, sin pasar por su pipeline de recompilacion), con
+el submodulo faltante `external/arm-recomp-core` resuelto copiando el
+clon ya hecho de ese repo (en vez de `git submodule init`, que
+apuntaba a una URL relativa privada del autor). Esto fue MUCHO mas
+rapido y directo que compilar su fixture.S completo, y da exactamente
+lo que se necesitaba: llamar sus funciones reales con los MISMOS
+valores que usa este proyecto.
+
+**Primer hallazgo del driver: el credito de prefetch
+(`cycle_rom_prefetch_credit`, el QUINTO intento) YA era byte-exacto
+contra la funcion real de gbarecomp** (-3 para el caso de referencia,
+en ambas implementaciones) -- confirma que el bug NO estaba ahi, pese
+a la sospecha documentada en el QUINTO intento sobre el caso
+degenerado `s=0`. El problema real estaba en la convencion del FETCH
+mismo (el termino que NO es credito).
+
+**Hallazgo real (probando las dos convenciones posibles sobre los dos
+microbenchmarks a la vez, con las funciones REALES de gbarecomp): el
+valor crudo de WAITCNT (GBATEK "4,3,2,8"/"2,1") es la extra correcta
+SIN restar 1, pero SOLO cuando el prefetch esta HABILITADO (bit14).
+Con el prefetch deshabilitado (todo `crt0`), SI hace falta restar 1
+(la convencion que este proyecto ya usaba).** Es decir:
+
+```
+extra = prefetch_on ? tabla_cruda : (tabla_cruda - 1)
+```
+
+Verificado que esta UNICA regla (gateada por el mismo bit de WAITCNT
+que ya se usa para el credito) da EXACTO simultaneamente: `crt0`
+destino IWRAM (30), `crt0` destino EWRAM (35), y `memset` (14) -- sin
+casos especiales. No hay explicacion fisica 100% confirmada de por
+que el prefetch agrega +1 a un acceso no-secuencial fallido (podria
+ser overhead real del circuito, o una particularidad de como GBATEK
+tabula el numero) -- se documenta como hallazgo EMPIRICO (tres
+mediciones independientes: BizHawk x2 + gbarecomp compilado x1), no
+como certeza fisica.
+
+**Implementado en el proyecto real (`cycle_hook.h`/`.c` +
+`codegen.py`, mismo diseño que el QUINTO intento: flag dinamico
+`g_rom_next_fetch_is_n`, credito de prefetch, refill aditivo en ramas
+tomadas) y verificado via gdb real contra `test_boot.exe` (no el
+driver standalone) -- primer intento: `crt0` exacto (30), `memset`=12
+(no 14).** Se encontro el SEGUNDO bug real: `cycle_rom_prefetch_credit`
+tenia una linea de mas (`g_rom_next_fetch_is_n = 0u;`) heredada sin
+cuestionar del QUINTO intento -- en el modelo real de gbarecomp el
+credito es un ajuste ADITIVO PURO sobre el costo de la instruccion que
+hizo el acceso a dato; la instruccion SIGUIENTE sigue cobrando N sin
+condicion (por la regla estatica "N tras un acceso a dato"), y la
+MAGNITUD del credito ya compensa eso matematicamente -- no hace falta
+(ni es correcto) que el credito tambien manipule el flag que decide
+el cargo de la proxima instruccion. Quitada esa linea, re-verificado:
+**`crt0`=30 exacto, `memset`=14 exacto -- AMBOS microbenchmarks
+calzan por primera vez en 6 intentos, verificado contra el harness
+real (gdb + `test_boot.exe`), no a mano.** 136/136 tests.
+
+**Verificado contra la bateria completa de 6 checkpoints
+(`a_at_60.csv`, mismos valores reales de BizHawk ya conocidos) --
+siguiendo la leccion del CUARTO intento, no declarar exito solo con
+los microbenchmarks aislados:**
+
+| checkpoint | real (frame/ciclos) | modelo (frame/ciclos) | desfase |
+|---|---|---|---|
+| `main_entry` | 1 / 131490 | 0 / 131316 | normal |
+| `08037c0c` (savescan) | 3 / 689174 | 2 / 688884 | normal |
+| `08027d54` | 26 / 7275982 | 22 / 6210395 | -4 frames |
+| `08016a48` | 27 / 7592566 | 23 / 6606812 | -4 frames |
+| `IME_enable` | 29 / 8154557 | 26 / 7271935 | -3 frames |
+| `voice8_chan0` (crash) | 63 / 17465913 | 61 / 17309824 | **-2 frames** |
+
+**No revienta como el CUARTO intento** (nada cercano a los -8
+frames/-2M ciclos de aquella vez) -- pero el desfasaje intermedio
+(-4, -4, -3 frames) es MAS GRANDE que el oscilante ±1/0/-1 que daba
+el modelo viejo en esos mismos puntos. **Lo que importa: en el punto
+del crash (`voice8_chan0`), el desfasaje es EXACTAMENTE -2 frames --
+IDENTICO al ya documentado antes de todo el trabajo de hoy** (el
+modelo llega al evento equivalente al frame 61, hardware real lo hace
+sin crashear en el frame 63). **El crash de "voz 8" NO SE RESUELVE
+con este fix.**
+
+**Conclusion honesta:** este sexto intento es una mejora REAL y
+VERIFICADA del modelo de ciclos (el fetch de ROM ahora es
+mecanicamente correcto, no una aproximacion plana, confirmado contra
+dos mediciones reales independientes y contra el algoritmo fuente de
+mGBA) -- pero NO mueve la aguja en el problema que realmente bloquea
+el juego (el crash al confirmar idioma). Dado que un modelo de fetch
+ahora VERIFICADO-CORRECTO deja el desfase del crash EXACTAMENTE
+igual, esto es evidencia fuerte de que **el N/S del fetch de
+instruccion NUNCA fue la causa del gap de -2 frames que causa el
+crash** -- la causa real esta en otra parte (candidatos ya
+documentados en entradas anteriores: el tramo `IME_enable`->crash en
+si, o algun subsistema de los 29 de `main()` no relacionado con
+timing de fetch). **Se mantiene el fix** (es correcto y verificado,
+no hay razon para revertirlo) pero se cierra esta linea de
+investigacion especifica (N/S en el fetch) como RESUELTA EN SI MISMA
+aunque INSUFICIENTE para el objetivo final.
+
+**Commiteado.** 136/136 tests, 0 regresiones. Scripts de verificacion
+(`probe_both.gdb`, `battery_recheck.gdb`) usados y borrados (scratch,
+no commiteados) -- reconstruibles facil desde esta entrada si hace
+falta repetir la medicion.

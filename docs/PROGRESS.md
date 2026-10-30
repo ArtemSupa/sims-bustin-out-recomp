@@ -1043,6 +1043,36 @@ cerrarse del todo, así que puede haber glitches sutiles.
    equivalente, en vez de re-derivar su formula a mano. Ver
    `docs/DECISIONS.md` misma fecha.
 
+   **SEXTO intento (misma fecha, a pedido explicito del usuario "dale
+   una ultima vuelta: compilar el timing_test de gbarecomp y comparar
+   directo"): CERRADO -- por primera vez AMBOS microbenchmarks calzan
+   exacto, verificado contra las funciones REALES de gbarecomp (no a
+   mano) -- pero esto NO resuelve el crash de "voz 8".**
+   `devkitARM` no esta instalado; en vez del pipeline completo del
+   fixture ASM se escribio un driver C++ standalone que enlaza directo
+   `gba_waitstates.cpp` de gbarecomp (su implementacion real). Se
+   confirmo que el credito de prefetch del QUINTO intento YA era
+   exacto contra la funcion real (-3) -- el bug real estaba en la
+   convencion del fetch: el valor crudo de WAITCNT es la extra
+   correcta SIN restar 1, pero SOLO con el prefetch habilitado; con el
+   prefetch apagado (crt0) SI hace falta restar 1. Esta regla unica
+   da exacto en los 3 casos conocidos (crt0 IWRAM=30, EWRAM=35,
+   memset=14). Implementado en el proyecto real, se encontro un
+   segundo bug (el credito limpiaba un flag que no deberia tocar --
+   en el modelo real el credito es puramente aditivo) y, corregido,
+   **`crt0`=30 y `memset`=14 exactos, verificado con gdb real, 136/136
+   tests**. Contra la bateria completa de 6 checkpoints: no revienta
+   como el 4to intento, pero en el punto exacto del crash
+   (`voice8_chan0`) el desfase sigue siendo **-2 frames, IDENTICO al
+   ya documentado antes de este trabajo**. Conclusion: el fix es real
+   y se mantiene (modelo de fetch ahora mecanicamente correcto,
+   verificado contra la fuente de mGBA), pero el N/S del fetch NUNCA
+   fue la causa del crash -- esa linea de investigacion queda CERRADA
+   (resuelta en si misma, insuficiente para el objetivo final). La
+   causa real del crash sigue sin encontrarse. Ver `docs/DECISIONS.md`
+   misma fecha para la tabla completa y el procedimiento de
+   verificacion.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 

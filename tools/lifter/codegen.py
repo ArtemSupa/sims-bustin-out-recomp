@@ -451,6 +451,19 @@ class FunctionLifter:
             # abajo): es siempre una expresion pura (registro/const/
             # suma), nunca tiene efectos de lado, ver _expr().
             self.lines.append(f"    g_cpu_cycles += cycle_mem_access_extra({addr_expr}, {size});")
+            if ROM_BASE <= insn_addr < ROM_END:
+                self._load_count_in_insn += 1
+                load_base = 2 if self._load_count_in_insn == 1 else 1
+                # El orden importa: marcar PRIMERO establece "la proxima
+                # fetch es N" como base; el credito (si aplica) lo
+                # cancela DESPUES. Al reves, el marcado pisaria lo que
+                # el credito recien limpio.
+                self.lines.append("    cycle_rom_mark_next_fetch_n();")
+                self.lines.append(
+                    f"    g_cpu_cycles += cycle_rom_prefetch_credit("
+                    f"(int32_t)(cycle_mem_access_extra({addr_expr}, {size}) + {load_base}u), "
+                    f"{addr_expr}, UINT32_C(0x{insn_addr:08x}), {self._current_insn_thumb});"
+                )
             assign(f"{SIZE_TO_READFN[size]}({addr_expr})")
         elif op.opcode == "STORE":
             addr_expr = self._expr(insn_addr, ins[1])
@@ -459,6 +472,13 @@ class FunctionLifter:
                 raise UnsupportedOpcodeError(f"STORE de tamano no soportado: {size}")
             value_expr = self._expr(insn_addr, ins[2])
             self.lines.append(f"    g_cpu_cycles += cycle_mem_access_extra({addr_expr}, {size});")
+            if ROM_BASE <= insn_addr < ROM_END:
+                self.lines.append("    cycle_rom_mark_next_fetch_n();")
+                self.lines.append(
+                    f"    g_cpu_cycles += cycle_rom_prefetch_credit("
+                    f"(int32_t)(cycle_mem_access_extra({addr_expr}, {size}) + 1u), "
+                    f"{addr_expr}, UINT32_C(0x{insn_addr:08x}), {self._current_insn_thumb});"
+                )
             self.lines.append(f"    {SIZE_TO_WRITEFN[size]}({addr_expr}, {value_expr});")
         elif op.opcode == "CBRANCH":
             target = ins[0]
@@ -478,7 +498,21 @@ class FunctionLifter:
                 )
             self.branch_targets.add(target_addr)
             cond_expr = e(1)
-            self.lines.append(f"    if ({cond_expr}) goto L_{target_addr:08x};")
+            if ROM_BASE <= target_addr < ROM_END:
+                # Refill real de pipeline (N+S del destino) -- ADITIVO
+                # sobre el costo normal de la instruccion destino (que
+                # sigue cobrando su propio fetch S/N via
+                # cycle_rom_fetch_cost(), sin reemplazo -- verificado
+                # contra las funciones reales de gbarecomp, ver
+                # docs/DECISIONS.md 2026-10-30 "sexto intento"). Solo
+                # cuando la rama SE TOMA de verdad.
+                self.lines.append(
+                    f"    if ({cond_expr}) {{ g_cpu_cycles += "
+                    f"cycle_rom_fetch_extra(1) + cycle_rom_fetch_extra(0); "
+                    f"goto L_{target_addr:08x}; }}"
+                )
+            else:
+                self.lines.append(f"    if ({cond_expr}) goto L_{target_addr:08x};")
         elif op.opcode == "BRANCH":
             target = ins[0]
             if target.space != "RAM":
@@ -499,6 +533,10 @@ class FunctionLifter:
                 self.lines.append("    return;")
             else:
                 self.branch_targets.add(target_addr)
+                if ROM_BASE <= target_addr < ROM_END:
+                    self.lines.append(
+                        "    g_cpu_cycles += cycle_rom_fetch_extra(1) + cycle_rom_fetch_extra(0);"
+                    )
                 self.lines.append(f"    goto L_{target_addr:08x};")
         elif op.opcode == "CALL":
             target = ins[0]
@@ -510,9 +548,15 @@ class FunctionLifter:
                 self.lines.append(f"    func_{target_addr:08x}(cpu);")
             else:
                 self.lines.append(f"    dispatch_call(cpu, UINT32_C(0x{target_addr:08x}));")
+            # Una llamada real tambien vacia el pipeline al volver -- el
+            # flag de "proxima fetch es N" no debe sobrevivir el viaje
+            # de ida y vuelta (puede haber corrido codigo IWRAM sin
+            # tocar el flag en absoluto).
+            self.lines.append("    g_rom_next_fetch_is_n = 0u;")
         elif op.opcode == "CALLIND":
             addr_expr = e(0)
             self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
+            self.lines.append("    g_rom_next_fetch_is_n = 0u;")
         elif op.opcode == "BRANCHIND":
             # Heuristica de TRES casos (corregida varias veces, ver
             # docs/DECISIONS.md -- cada correccion anterior resolvio un
@@ -553,6 +597,8 @@ class FunctionLifter:
                 self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
                 if not self._prepares_new_lr(insn_addr):
                     self.lines.append("    return;")
+                else:
+                    self.lines.append("    g_rom_next_fetch_is_n = 0u;")
         elif op.opcode == "CALLOTHER":
             userop = ins[0].key
             if userop == "0xf":
@@ -631,7 +677,9 @@ class FunctionLifter:
             # loops, por eso va afuera del chequeo de branch_targets.
             self.lines.append(f"    g_cpu_cycles += {estimate_cycles(insn)};")
             if ROM_BASE <= insn.address < ROM_END:
-                self.lines.append("    g_cpu_cycles += cycle_rom_wait_extra();")
+                self.lines.append("    g_cpu_cycles += cycle_rom_fetch_cost();")
+            self._current_insn_thumb = 1 if insn.length == 2 else 0
+            self._load_count_in_insn = 0
             for op in insn.ops:
                 self._translate_op(insn.address, op)
             # Punto de sincronizacion PERIODICO, independiente de labels
