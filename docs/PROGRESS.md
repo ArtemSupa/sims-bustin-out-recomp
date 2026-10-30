@@ -2,9 +2,104 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## CIERRE DEL PROYECTO (2026-10-30)
+
+**El usuario decidió cerrar el proyecto el 2026-10-30, tras varias
+sesiones sin lograr destrabar el bloqueador principal.** Esta sección
+es el resumen honesto del estado final — reemplaza cualquier
+afirmación optimista de secciones más abajo (en particular el "HITO
+2026-10-22" original, que estaba mal y se corrige explícitamente aquí
+abajo). No se borra el historial de abajo porque documenta trabajo
+real y verificado; solo esta nota de cierre tiene la última palabra
+sobre el estado del juego en sí.
+
+**Lo que SÍ está hecho y verificado, de forma sólida:**
+- Fases 0–4 cerradas: verificación de ROM, mapa de memoria, análisis
+  completo con Ghidra (460 funciones catalogadas en
+  `symbols/functions.csv`), lifter ARM/Thumb→C (459/459 funciones
+  traducen sin error), y los 9 subsistemas de runtime (bus, IRQ, DMA,
+  timers, BIOS, PPU, input, guardado, audio) con tests propios.
+- `test_boot` (arranque determinista sin ventana) llega hasta el loop
+  principal de `main()` sin colgarse ni abortar por bugs del lifter —
+  todos los bloqueos mecánicos reales (límites de función mal puestos,
+  IRQ mal servido, etc.) encontrados en el camino fueron corregidos.
+- **136/136 tests pasan.**
+- Modelo de ciclos de CPU: tras 6 intentos documentados de modelar
+  N/S real en el fetch de ROM (ver `docs/DECISIONS.md`, entradas del
+  2026-10-30), el sexto cerró correctamente — verificado contra la
+  implementación real y compilada de `gbarecomp` (puerto literal del
+  algoritmo de mGBA), no a mano. El modelo de ciclos es ahora
+  mecánicamente correcto para fetch de ROM con y sin buffer de
+  prefetch.
+
+**Lo que NO se logró — el bloqueador real:**
+- **El juego NUNCA llegó a jugarse de verdad.** Una afirmación anterior
+  en este mismo archivo ("HITO 2026-10-22: el juego SE VE Y SE JUEGA")
+  estaba mal — se basó en evidencia poco confiable (automatización de
+  teclado reportando "sigue vivo", que no es progreso real). Lo más
+  lejos que se llegó, confirmado por el usuario corriendo el binario
+  él mismo, fue a la pantalla de Maxis (una sola vez, con el idioma
+  español) — **antes** del menú principal.
+- **El bloqueador es el crash de "voz 8"**: `dispatch_call: direccion
+  no resuelta: 0x00000000`, un salto a NULL dentro del mezclador de
+  audio. La cadena causal completa está mapeada con precisión
+  (`docs/DECISIONS.md`, múltiples entradas desde 2026-10-21): el
+  asignador de canales de audio fuerza el canal 8 en cierto contexto,
+  y el despacho termina saltando a una dirección inválida heredada de
+  un registro que no corresponde. Ocurre **al confirmar el idioma**
+  (no tras un rato de juego, como se creía antes) — es decir, bloquea
+  el acceso al juego casi por completo, no es un detalle de pulido.
+- **Causa raíz del crash: un desfase acumulado de ~2 frames** entre el
+  arranque simulado y el arranque real (crt0 + 29 subsistemas de
+  `main()` + escaneo de EEPROM) hace que el juego llegue a la decisión
+  de audio que causa el crash 2 frames ANTES de cuando lo haría el
+  hardware real — confirmado con BizHawk real: el mismo input, en
+  hardware real, llega al mismo punto 2 frames más tarde, sin
+  crashear. **El sexto intento de modelar N/S en el fetch (2026-10-30)
+  descartó definitivamente que el timing de fetch de instrucción sea
+  la causa de ese desfase** — el modelo de ciclos quedó verificado
+  correcto y el desfase de -2 frames no cambió ni un ciclo. La causa
+  real de esos 2 frames perdidos sigue sin encontrarse.
+
+**Bugs nuevos, reportados por el usuario el 2026-10-30, sin
+investigar:**
+- Errores de color/paleta en los gráficos de selección de idioma y en
+  el logo de EA — **confirmados contra hardware real** (GBA física del
+  usuario, comparado screenshot a screenshot). En el logo de EA
+  puntualmente: el cuadrante inferior-izquierdo de la esfera metálica
+  tiene un parche negro que corta el degradado real (que en hardware
+  real es un gris metálico continuo con un reflejo curvo). Se ve como
+  un bug LOCALIZADO (paleta, sprite afín, o blending de una zona
+  puntual), no un problema generalizado de la PPU — candidato más
+  prometedor para retomar si alguna vez se reabre el proyecto, ya que
+  es independiente del crash de audio y podría ser más simple de
+  resolver.
+- Posible regresión o fragilidad ya conocida en la pantalla de
+  selección de idioma: el usuario reportó que, tras varias sesiones,
+  ya no pasa de esa pantalla ("se queda pegado en las letras verdes"),
+  cuando antes (una vez) el español sí había llegado hasta Maxis. No
+  se confirmó si es una regresión real de código o la fragilidad ya
+  documentada ("extremadamente sensible al frame exacto en que se
+  confirma el idioma").
+
+**Para quien retome esto en el futuro:** empezar por
+`docs/DECISIONS.md` (registro completo y fechado de cada decisión e
+intento, incluyendo los 6 intentos fallidos/exitosos de N/S en el
+fetch — para no repetir ninguno sin verlos primero) y por la memoria
+persistente de la sesión de Claude Code asociada a este repo si está
+disponible. El código compila limpio, 136/136 tests pasan, y el
+estado de todo lo demás (lifter, runtime) es sólido — el trabajo que
+falta es específicamente: (1) encontrar la fuente real de los 2 frames
+perdidos en el arranque (ya descartado: timing de fetch de ROM), o (2)
+investigar los bugs de color nuevos, que podrían ser un punto de
+entrada más fácil.
+
 ## Fase actual: Fase 5 — Primer frame y jugabilidad (arrancada, 2026-10-20)
 
-**HITO (2026-10-22): el juego SE VE Y SE JUEGA.** `sims_play` (nuevo
+**HITO (2026-10-22) — CORREGIDO 2026-10-30, ver la seccion "CIERRE DEL
+PROYECTO" arriba: esta afirmacion estaba MAL, el juego nunca se jugo
+de verdad.** Texto original, dejado sin borrar por valor historico:
+"el juego SE VE Y SE JUEGA." `sims_play` (nuevo
 target, `src/main_play.c` + `src/platform/sdl_platform.c`, SDL2 vía
 FetchContent) abre una ventana real, corre `func_08000000` de punta a
 punta y muestra la pantalla real de selección de idioma, animando en
