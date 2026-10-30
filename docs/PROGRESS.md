@@ -773,6 +773,32 @@ cerrarse del todo, así que puede haber glitches sutiles.
    `docs/DECISIONS.md` misma fecha para el detalle completo. 136/136
    tests, 0 regresiones — solo investigación, ningún cambio de código.
 
+   **Continuación (misma fecha): descartada la hipótesis de "slot de
+   tabla inválido" — leyendo la tabla real de 16 entradas directo de
+   los bytes de la ROM, el slot 8 ES un entry real y deliberado
+   (`func_030009b0`, compartido con el slot 10) — no es basura.**
+   `func_030009b0` hace un `b` (no `bl`) que, por diseño, SIEMPRE
+   salta a la MISMA dirección fija (`0x03001c1c`, dentro de la cola
+   de `_user_irq_handler`) sin importar el canal — confirma que el
+   juego real pasa por esta cadena constantemente, sin crashear. La
+   pregunta se redujo a: qué valor tiene `r12` en el instante exacto
+   del salto (heredado sin cambios desde el mixer). Rastreado con
+   gdb: viene de una comparación posición-vs-largo de reproducción
+   del canal SFX, y hay DOS sitios de llamada distintos a este mismo
+   mecanismo dentro del mixer con distinta cantidad de argumentos
+   (nunca identificado en 15+ entradas anteriores) — hipótesis fuerte
+   sin confirmar: hardware real podría retirar este canal por el
+   otro camino (3 argumentos en vez de 2), dejando un registro
+   distinto. Cross-referencia con pokeemerald (`m4a_internal.h`) no
+   fue concluyente — su `struct SoundChannel` es de 0x40 bytes, no
+   0x2c como el de esta ROM (motores/compilaciones distintas) — pero
+   su reimplementación independiente en Rust (`pokeemerald-rs`) tiene
+   bugs reales documentados en esta misma área (retiro de voces
+   DirectSound), señal de que la dirección es plausible. Bug exacto
+   SIN encontrar — próximo paso: verificar con BizHawk cuál de los
+   dos caminos toma hardware real. Ver `docs/DECISIONS.md` misma
+   fecha. 136/136 tests, 0 regresiones.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 

@@ -6302,6 +6302,121 @@ entrada, solo investigación con una herramienta ya existente
 terminar (nunca se commitea código derivado de la ROM, CLAUDE.md
 principio 5).
 
+## 2026-10-29 (continuación, misma sesión) — "Voz 8" NO es una tabla con un slot inválido: el slot 8 es un entry REAL y deliberado del ROM, compartido con el slot 10 -- la causa se reduce a una pregunta concreta y acotada sobre el mixer, pero sigue sin resolverse
+
+Siguiendo el hilo del hallazgo anterior (`pcVar10`/`r6` indexado por
+`canal[0x20]+canal[0x21]`), se decidió verificar algo que NINGUNA
+entrada anterior (15+) había hecho: leer la tabla real de 16 entradas
+directo de los bytes de la ROM, en vez de asumir que el slot 8 era
+"inválido" o "basura" por caer en territorio compartido con
+`_user_irq_handler`.
+
+**Tabla real leída de la ROM** (la MISMA tabla ya mapeada en Fase 1,
+`0x08d6f4a4`, confirmada otra vez por el string RCS `$Id: player.c...`
+en la entrada 16): slot 8 = `0x030009b0`, slot 10 = `0x030009b0`
+(el MISMO puntero, reusado a propósito), slots 5/6/13/14 = `0x0`
+(inválidos, pero NO los que nuestro camino alcanza). **Slot 8 es un
+entry real, deliberado, puesto ahí por el compilador/linker
+original -- no es basura ni un hueco sin inicializar.** Esto descarta
+de raíz la lectura superficial de "voz 8 cae en un slot vacío de la
+tabla": el juego real llama a `func_030009b0` cada vez que se retira
+(termina de reproducir) un canal de tipo 8 o 10, y esto DEBE pasar
+todo el tiempo en software real (cualquier SFX corto, cualquier nota
+de canal GB, termina y se retira).
+
+**Re-decompilado `func_030009b0` con Ghidra (el decompilador mismo
+da un resultado erróneo/confuso para esta función -- "WARNING:
+Unable to read bytes" y basura después del salto, porque Ghidra
+interpreta mal un `b` como si fuera `bl` con continuación; YA
+confirmado antes, con gdb real, que la función real son 10 bytes,
+un solo `b 0x030004da` y nada más).** `FUN_030004da` calcula
+`dispatch_call(lr+0xe3c)` -- y como es un `b` (no `bl`), `lr` NUNCA
+se actualiza: sigue siendo el valor que el MIXER dejó ahí en su
+propio sitio de llamada (`mov lr,pc; bx r6`, una dirección FIJA
+dentro del código del propio mixer, la misma en cada ejecución).
+**Esto significa que el destino final (`lr+0xe3c = 0x03001c1c`,
+dentro de la cola de `_user_irq_handler`) es SIEMPRE el mismo, cada
+vez que se retira CUALQUIER canal de tipo 8/10 -- no depende del
+canal, ni del timing, ni de nada dinámico.** Esta parte de la cadena
+corre igual en hardware real cada vez que se retira un canal de tipo
+8/10, sin excepción -- confirma que el juego real SÍ pasa por acá
+constantemente sin crashear.
+
+**La pregunta se reduce, con precisión, a UNA sola cosa: qué valor
+tiene `r12` en el instante exacto de `bx r6`, porque ESE valor
+(heredado sin cambios por `func_030009b0`/`func_030004da`, nunca
+tocado por ninguno de los dos) es el que `_user_irq_handler` usa
+como índice en su propia tabla de 13 sub-handlers.** Rastreado con
+gdb, DIRECTO en el C lifteado (no en pseudo-C, para tener
+correspondencia exacta de registros) en la corrida que crashea: la
+secuencia real de `r12` en los últimos momentos antes del salto es
+`0x40 → 0x8 → 0x10000 → 0x4000 → 0x0 → 0xc4` (el valor final, el
+que causa el crash). El último cambio (`0x0 → 0xc4`) ocurre con
+`r0=0xc6 r1=0x0 r2=0xc6 r3=0xc6` -- un patrón consistente con una
+comparación posición-vs-largo de reproducción (confirmado leyendo el
+decompilado completo del mixer: el canal recién asignado como SFX
+tiene su posición en `canal[+8]` y su largo total en `canal[+0x28]`,
+y cuando la posición alcanza el largo, el mixer llama a `pcVar10`
+-- el MISMO puntero de tabla, mismo mecanismo que `r6` -- para
+"retirar" el canal).
+
+**Hallazgo nuevo, nunca identificado en 15+ entradas anteriores: hay
+DOS sitios de llamada distintos a este mismo puntero de tabla dentro
+del mixer, con DISTINTA cantidad de argumentos** (confirmado en el
+pseudo-C de Ghidra): uno con 3 argumentos (`(*pcVar10)(pcVar11,iVar9,iVar7)`,
+rama `local_34<0` sin desbordar) y otro con 2 argumentos
+(`(*pcVar10)(pcVar11,iVar9)`, rama de "posición alcanzó el largo
+redondeado a 4"). **Nuestra corrida que crashea llega por el camino
+de 2 argumentos** (confirmado: el C lifteado en el sitio de la
+llamada real, justo antes del `bx r6`, no muestra ningún registro
+extra siendo poblado con un valor "limpio" antes del salto -- `r2`
+queda con lo que sea que la aritmética de posición dejó ahí, no con
+un parámetro explícito). **Hipótesis fuerte, NO confirmada todavía:**
+si hardware real retira este MISMO canal por el camino de 3
+argumentos en vez del de 2 (una diferencia de qué condición de
+desborde se cumple primero, consistente con la brecha de calibración
+residual ya conocida de ~1%), el registro que termina en `r12` podría
+quedar con un valor distinto (quizás el propio `iVar7`, un valor
+chico y acotado, en vez de la aritmética de posición cruda) --
+explicando por qué real jamás crashea acá.
+
+**Cross-referencia externa intentada (motor Sappy/M4A real,
+`pokeemerald`, vía WebFetch de `include/gba/m4a_internal.h`):
+RESULTADO NO CONCLUYENTE -- el `struct SoundChannel` real de
+pokeemerald es de 0x40 bytes, NO de 0x2c como el de esta ROM.** Son
+revisiones/compilaciones distintas del mismo motor (ya documentado:
+esta ROM usa Sappy compilado con ARM-ADS, pokeemerald con GCC) --
+los campos no mapean 1:1 por offset, así que no se puede usar para
+inferir offsets exactos de ESTA ROM sin verificación cruzada
+adicional. **Dato colateral útil, no descartable:** el repositorio
+`pokeemerald-rs` (reimplementación independiente en Rust del mismo
+motor) tiene, en su propio issue tracker, bugs reales y reconocidos
+en esta MISMA área ("DirectSound voice retirement: a one-shot ending
+on the frame boundary remains active for another frame",
+"mixer: stop_track leaves retired voices occupying admission slots")
+-- consistente con que el retiro de voces DirectSound es un área
+genuinamente sutil y sensible a timing en este motor, incluso para
+reimplementaciones cuidadosas e independientes. No se tomó como
+evidencia de la causa exacta, solo como señal de que la dirección de
+investigación (timing de retiro de canal) es plausible.
+
+**Conclusión: NO se encontró el bug exacto todavía, pero se descartó
+definitivamente la hipótesis de "slot de tabla vacío/inválido"
+(estaba mal desde el principio) y se identificó una hipótesis nueva,
+concreta y verificable (los dos sitios de llamada con distinta
+cantidad de argumentos) que ninguna sesión anterior había visto.**
+Verificarla requiere trazar con BizHawk real, en una retirada
+EQUIVALENTE y real de un canal SFX corto, cuál de los dos caminos
+toma y qué valor final tiene el registro relevante -- no se hizo
+todavía esta entrada (alcance ya grande para una sola sesión, se deja
+como siguiente paso explícito en vez de seguir adivinando).
+
+**136/136 tests, 0 regresiones -- ningún cambio de código, solo
+investigación.** Mismas herramientas de siempre (`DecompileOne.java`,
+gdb); nuevo uso puntual de `WebFetch`/`WebSearch` (sin resultado
+concluyente, documentado igual por transparencia). Archivos
+temporales borrados al terminar.
+
 136/136 tests, 0 regresiones. No se tocó `estimate_cycles()` ni
 ninguna otra calibración de instrucción -- el ámbito de esta entrada
 fue exclusivamente corregir el alcance del fix de DMA y documentar
