@@ -42,6 +42,26 @@ CYCLE_LOAD_EXTRA = 1    # cada lectura extra en la MISMA instruccion (ldm/pop)
 CYCLE_STORE_EACH = 1    # cada escritura: 2N = 2 total (1 base + 1 aca)
 CYCLE_MULT = 3          # mul/mla: 1S + mI (m=1..4) ~ 4 total
 CYCLE_BRANCH = 2        # salto/llamada (se asume tomado): 2S+1N = 3 total
+CYCLE_CALL_EXTRA = 1    # SOLO `bl`/`CALL` (llamada directa a target conocido):
+                        # GBATEK Thumb "BL disp" = 3S+1N = 4 total, no 2S+1N=3
+                        # como un `b` comun -- verificado 2026-10-30 contra
+                        # GBATEK (WebSearch, no adivinado): "B disp: 2S+1N" vs
+                        # "BL disp: 3S+1N", confirmado ademas que CALLIND/
+                        # BRANCHIND (el idiom `mov lr,pc; bx rX`) y RETURN
+                        # puro (`bx lr`) son casos DISTINTOS (GBATEK BX:
+                        # 1S+1N=2, mas chico que el `CYCLE_BRANCH` generico
+                        # que ya se les cobra -- un sobre-cobro ya existente,
+                        # en la direccion CONTRARIA a la brecha de
+                        # calibracion conocida, documentado pero sin tocar
+                        # esta sesion para no abrir un segundo frente sin
+                        # medir). Candidato elegido tras descartar con
+                        # evidencia real otros dos (ver docs/DECISIONS.md
+                        # 2026-10-30): el modelo N/S de wait-states de ROM
+                        # reduciria el costo total (direccion contraria a lo
+                        # que hace falta), y los shifts por registro (+1I
+                        # real de GBATEK) no aparecen ni una sola vez en todo
+                        # `generated/` (confirmado con grep, este ROM
+                        # compilado con GCC siempre usa shifts inmediatos).
 CYCLE_SWI = 9           # entrada/salida de modo SVC (el COSTO DEL CUERPO
                         # real de cada swi se cobra aparte, en bios.c)
 
@@ -107,7 +127,7 @@ _BRANCH_OPCODES = frozenset(
 
 
 def estimate_cycles(insn: Instruction) -> int:
-    n_load = n_store = n_mult = n_branch = n_swi = 0
+    n_load = n_store = n_mult = n_branch = n_swi = n_call = 0
     for op in insn.ops:
         if op.opcode == "LOAD":
             n_load += 1
@@ -115,6 +135,9 @@ def estimate_cycles(insn: Instruction) -> int:
             n_store += 1
         elif op.opcode == "INT_MULT":
             n_mult += 1
+        elif op.opcode == "CALL":
+            n_branch += 1
+            n_call += 1
         elif op.opcode in _BRANCH_OPCODES:
             n_branch += 1
         elif op.opcode == "CALLOTHER" and op.inputs and op.inputs[0].key == "0xf":
@@ -134,6 +157,7 @@ def estimate_cycles(insn: Instruction) -> int:
     cost += CYCLE_STORE_EACH * n_store
     cost += CYCLE_MULT * n_mult
     cost += CYCLE_BRANCH if n_branch else 0  # un solo castigo por instruccion
+    cost += CYCLE_CALL_EXTRA if n_call else 0  # `bl` real: 4 total, no 3
     cost += CYCLE_SWI * n_swi
     return cost
 

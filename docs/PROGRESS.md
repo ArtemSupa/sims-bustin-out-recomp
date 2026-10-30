@@ -875,6 +875,23 @@ cerrarse del todo, así que puede haber glitches sutiles.
    cada paso. Ver `docs/DECISIONS.md` misma fecha. 136/136 tests, 0
    regresiones.
 
+   **2026-10-30, auditoría instrucción por instrucción (a pedido del
+   usuario): la sugerencia del modelo N/S resultó estar mal
+   orientada (reduciría el costo total, ensanchando la brecha) --
+   descartada por aritmética antes de implementarla.** Un fix real
+   sí se encontró: Thumb `BL` (llamada con link) costaba 3 ciclos en
+   nuestro modelo, GBATEK dice 4 (`B`=2S+1N=3, `BL`=3S+1N=4,
+   verificado con WebSearch). Corregido (`CYCLE_CALL_EXTRA` en
+   `tools/lifter/codegen.py`), re-lifteadas las 459 funciones,
+   136/136 tests. **Impacto real medido: +21 de los 7354 ciclos de
+   brecha** (`bl` a un target estático es poco frecuente en crt0).
+   Dos candidatos más (wait-states de video, ya en 0 correctamente)
+   descartados con evidencia. **Punto de corte honesto:** cerrar el
+   ~1% restante por completo requiere auditar docenas más de
+   patrones de instrucción, con retornos cada vez más chicos — mismo
+   resultado que los intentos de 2026-10-21 a 24. Ver
+   `docs/DECISIONS.md` misma fecha. 136/136 tests, 0 regresiones.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 

@@ -6680,3 +6680,84 @@ tocado esta entrada -- solo medición + documentación.
 ninguna otra calibración de instrucción -- el ámbito de esta entrada
 fue exclusivamente corregir el alcance del fix de DMA y documentar
 con precisión qué queda realmente resuelto.
+
+## 2026-10-30 — Auditoría instrucción por instrucción de `estimate_cycles()` contra GBATEK (a pedido explícito del usuario): un fix real y verificado (`bl` costaba 3 ciclos, GBATEK dice 4), pero su efecto es demasiado chico para cerrar la brecha -- dos candidatos más descartados con evidencia, no por sospecha
+
+Antes de tocar código, se reconsideró la sugerencia de la entrada
+anterior ("reintentar el modelo N/S ahora que el bug de DMA está
+corregido") -- y resultó estar MAL orientada: el modelo N/S real
+hace que los accesos SECUENCIALES a ROM paguen MENOS ciclos (el caso
+barato real), y nuestro modelo ya está POR DEBAJO de hardware real
+(681048 contra 688402). Aplicarlo reduciría aún más nuestro costo
+total, agrandando la brecha en vez de cerrarla -- la dirección
+contraria a lo que hace falta. Se descartó ANTES de implementarlo,
+por aritmética, no por prueba y error.
+
+**Candidato 2, descartado con evidencia real:** los wait-states de
+VRAM/OAM/paleta (hoy en 0 a propósito). Confirmado que GBATEK no les
+asigna ningún wait-state extra más allá del acceso base para el caso
+general (CPU accediendo fuera de la ventana de renderizado activo) --
+el "+1 ciclo" que a veces se cita es solo para el caso raro de
+colisión con la PPU renderizando en el mismo ciclo exacto, un efecto
+chico que el proyecto ya decidió (con razón) no modelar. Mantenerlos
+en 0 sigue siendo correcto.
+
+**Candidato 3, el que sí dio resultado (chico pero real):**
+verificado con `WebSearch` contra GBATEK (no adivinado): Thumb
+`B disp` (branch incondicional) = `2S+1N` = 3 ciclos, pero
+`BL disp` (llamada con link) = `3S+1N` = **4 ciclos** -- nuestro
+modelo (`estimate_cycles()`, `tools/lifter/codegen.py`) cobraba AMBOS
+igual (`CYCLE_BASE+CYCLE_BRANCH=3`), porque el chequeo agrupaba todo
+opcode de control de flujo (`CBRANCH`/`BRANCH`/`CALL`/`CALLIND`/
+`BRANCHIND`/`RETURN`) bajo el mismo costo plano. Confirmado en código
+real ya generado (`generated/func_080000ec.c`, la llamada real a
+`func_08000288` vía `bl`): el costo emitido era 3, debía ser 4.
+
+**Fix:** nueva constante `CYCLE_CALL_EXTRA=1`, sumada SOLO cuando el
+opcode es `CALL` (llamada directa a un target conocido en tiempo de
+traducción -- NO a `CALLIND`/`BRANCHIND`, el idiom real `mov lr,pc;
+bx rX`, cuyo costo GBATEK real es `BX: 1S+1N=2` -- MENOR que el
+`CYCLE_BRANCH` genérico que ya se le cobra, un sobre-cobro YA
+EXISTENTE en la dirección CONTRARIA a esta brecha, documentado pero
+sin tocar esta sesión para no abrir un segundo frente de calibración
+sin medir por separado). Re-lifteado completo: 459/459 funciones
+(100%), tabla de dispatch regenerada. **136/136 tests, 0
+regresiones.** `tools/trace/inputs/sweep/a_at_40.csv` sigue
+sobreviviendo 900 frames, `a_at_60.csv` sigue crasheando igual (sin
+cambio de comportamiento observable, esperable dado lo chico del
+efecto).
+
+**Medido el impacto real en el checkpoint ya establecido
+(`func_08027b88`):** de `681048` a `681069` -- **solo +21 ciclos**
+(confirma que `bl` a un target ESTÁTICAMENTE CONOCIDO es poco
+frecuente en el tramo de arranque medido; 796 ocurrencias en TODO
+`generated/`, la gran mayoría en código de gameplay que corre
+después de este checkpoint, no en crt0/`main()` temprano). **La
+brecha pasó de 7354 a 7333 ciclos (~1.065%) -- prácticamente sin
+cambio.** El fix es real, verificado contra GBATEK, y queda (es
+estrictamente más correcto que antes, cero riesgo) -- pero NO es,
+ni de lejos, la fuente dominante de la brecha de ~1%.
+
+**Conclusión honesta: tres candidatos bien razonados y verificados
+contra GBATEK (N/S de ROM, video wait-states, `bl` vs `b`) agotados
+en esta sesión -- dos descartados con evidencia antes de tocar
+código, uno implementado con efecto real pero mínimo.** Lo que queda
+sin revisar (rama condicional no tomada cobrando el costo de tomada,
+ya identificado como sesgo en sentido CONTRARIO; costo fijo de
+`swi_div`/`CpuSet` que podría estar ligeramente mal calibrado; multi-
+ciclo real de `MUL`/`MLA` con "terminación temprana" dependiente del
+VALOR del operando, hoy aproximado con un promedio fijo de 3) son
+candidatos cada vez más chicos y cada vez más caros de verificar con
+precisión sin arriesgar romper algo ya calibrado. **Este es un punto
+de corte honesto:** seguir el mismo método (candidato → verificar
+contra GBATEK → medir impacto real) puede seguir dando mejoras
+reales como la de hoy, pero cerrar los ~7333 ciclos restantes por
+completo, instrucción por instrucción, es trabajo de varias sesiones
+más sin garantía de éxito -- consistente con lo que esta MISMA
+brecha ya demostró en 2026-10-21/22/23/24 (múltiples intentos,
+cerrada de ~2.12x a ~1.08%, nunca del todo a 0).
+
+136/136 tests, 0 regresiones. Commit: "Fase 5: ciclo real de `bl`
+(Thumb BL) corregido contra GBATEK -- 4 ciclos, no 3; impacto chico
+(+21 de 7354) pero verificado, dos candidatos mas descartados con
+evidencia (modelo N/S de ROM, wait-states de video)".
