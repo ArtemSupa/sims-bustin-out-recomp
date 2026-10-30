@@ -6761,3 +6761,105 @@ cerrada de ~2.12x a ~1.08%, nunca del todo a 0).
 (Thumb BL) corregido contra GBATEK -- 4 ciclos, no 3; impacto chico
 (+21 de 7354) pero verificado, dos candidatos mas descartados con
 evidencia (modelo N/S de ROM, wait-states de video)".
+
+## 2026-10-30 (continuación, misma sesión) — RESUELTO EN GRAN PARTE: cerrado el 87.6% de la brecha de calibración (de ~1.07% a ~0.13%) encontrando un bug real en la interpretación de WAITCNT, verificado con un microbenchmark instrucción-por-instrucción contra hardware real -- metodología nueva inspirada en un proyecto hermano real (gbarecomp), no derivada a ciegas
+
+A pedido explícito del usuario ("porque no revisas en internet, otros
+recomp de gba... sigue las mas indicadas"): se clonó
+`github.com/mstan/gbarecomp` (el framework real detrás de
+`MinishCapRecomp`, ya referenciado en `CLAUDE.md` como prior art, pero
+nunca antes LEÍDO a fondo) a un directorio de scratch (solo lectura,
+investigación -- nunca se integró ni se commiteó nada de ese código).
+
+**Lectura de `docs/CPU_TIMING.md` y el código real
+(`src/gba/gba_waitstates.cpp`, `src/armv4t/runtime_wait_model.h`) de
+ese proyecto, cross-validado contra mGBA con 495 mediciones
+diferenciales exactas:** confirmó que nuestro modelo de EWRAM y la
+estructura general de costos de ROM-como-dato son estructuralmente
+sanos (coinciden en los casos verificados). Descartó, con evidencia
+dura y ANTES de tocar código, dos candidatos que la entrada anterior
+dejó pendientes: (1) el buffer de prefetch del GamePak (mecanismo real
+que no modelamos para nada) HARÍA el acceso a ROM secuencial MÁS
+BARATO, ensanchando nuestra brecha "por debajo" en vez de cerrarla
+-- además, está inactivo durante el crt0 real (WAITCNT arranca en su
+default de reset, bit14=0, hasta que `main()` lo reconfigura), así
+que ni siquiera aplica a la ventana medida; (2) el "DMA cycle-stealing"
+de gbarecomp sigue siendo un GAP ABIERTO en SU PROPIO proyecto (no un
+modelo maduro para copiar) -- descartado como fuente de inspiración
+por esta sesión.
+
+**El hallazgo real vino de cambiar de método, no de seguir leyendo
+documentación:** en vez de perseguir el total acumulado de 681048
+ciclos (imposible de localizar con precisión), se construyó un
+microbenchmark AISLADO sobre un loop real y simple ya conocido
+(`func_08000288`, el loop de copia `.data` de crt0: `ldmia r1!,{r0}` /
+`stmia r2!,{r0}` / `sub r3,#4` / `bne`) -- exactamente la técnica que
+`docs/CPU_TIMING.md` describe como su propio método de validación
+("`timing_rom_tests`: kernels ARM/THUMB chicos... anclas GBATEK
+derivadas a mano"). **Medido DIRECTO contra BizHawk** (reusando
+`exec_cycles_probe.lua`, `event.onmemoryexecute` en la dirección real
+del loop, computando los deltas entre ejecuciones consecutivas =
+costo real por iteración, sin resta derivada): **el loop real cuesta
+EXACTAMENTE 30 ciclos/vuelta con destino IWRAM y 35 con destino
+EWRAM** (miles de muestras, 100% consistentes). Nuestro modelo (antes
+del fix de esta entrada) predecía 28/33 -- **un déficit de exactamente
++2, idéntico para ambos destinos** (confirma que el origen NO depende
+de la región de destino, señal de que está en la parte COMÚN del
+cálculo: la lectura de 32 bits desde ROM, la fuente, igual en ambos
+casos).
+
+**Causa raíz real, verificada con `WebFetch` del texto PRIMARIO de
+GBATEK (no un resumen parafraseado, que había inducido al error la
+primera vez):** la página de `WAITCNT` es explícita en que los
+valores `4,3,2,8` de la tabla de "First Access" **SON los
+wait-states EXTRA, no el total** -- "the actual access time is 1
+clock cycle PLUS the number of waitstates". `cycle_rom_wait_extra()`
+(`src/runtime/cycle_hook.h`) resta 1 a esa tabla, asumiendo
+(correctamente, verificado con el mismo microbenchmark: el costo de
+FETCH de las 4 instrucciones del loop ya calzaba exacto) que
+`CYCLE_BASE` ya cuenta ese primer ciclo -- pero
+`cycle_mem_access_extra()` **reutilizaba esa MISMA función ya restada
+para su propia fórmula de acceso a datos de 32 bits en ROM
+(`2*n+1`)**, restando 1 una SEGUNDA vez de forma indebida. La fórmula
+`2*n+1` en sí (dos mitades de 16 bits secuenciales del bus real,
+aproximado sin distinguir N/S) está bien pensada -- el bug es
+puntual: qué valor de `n` recibe.
+
+**Fix:** nueva `cycle_rom_wait_raw()` (devuelve la tabla sin restar),
+usada DENTRO de `cycle_mem_access_extra()` para el rango de ROM (en
+ambos casos, 8/16 y 32 bits, por consistencia -- el caso de 16 bits no
+tiene un microbenchmark real propio todavía, pero un experimento
+puntual revirtiéndolo solo a él movió el checkpoint apenas 36 de 911
+ciclos, confirmando que no es donde vive la mayor parte de lo que
+queda). `cycle_rom_wait_extra()` (el FETCH) queda SIN TOCAR -- ya
+verificado correcto por el mismo microbenchmark.
+
+**Verificado en el microbenchmark: el modelo ahora da EXACTO 30/35,
+igual que hardware real** (antes: 28/33). **Verificado en el
+checkpoint general ya establecido** (`func_08027b88`, ejecución real):
+de **681048 (brecha de 7333, -1.065%) a 689313 (brecha de SOLO 911,
++0.132%)** -- real=688402. **Se cerró el 87.6% de la brecha total en
+un solo fix, puntual y verificado instrucción por instrucción, no
+adivinado.** 136/136 tests, 0 regresiones. `a_at_40.csv` sigue
+sobreviviendo 900 frames, `a_at_60.csv` sigue crasheando igual (el
+crash de "voz 8" sigue sin resolverse -- la brecha residual de
+~0.13%, aunque chica, aparentemente todavía alcanza para desalinear
+el tick exacto del canal de audio, igual que ya pasó con el fix de
+1.08% de 2026-10-23).
+
+**Lección metodológica reforzada para la próxima sesión:** cuando una
+brecha de calibración se resiste a cerrarse persiguiendo el total
+acumulado de un checkpoint lejano, la técnica real (confirmada hoy,
+tomada de un proyecto hermano maduro) es construir un microbenchmark
+AISLADO sobre un loop real, chico, bien entendido -- compara
+instrucción por instrucción contra hardware real con una muestra de
+miles de repeticiones, no contra un solo checkpoint lejano donde
+cientos de funciones distintas contribuyen al mismo número. Repetir
+este método (elegir OTRO loop simple y real, por ejemplo uno con
+acceso de 16 bits a ROM, o un acceso a OAM/paleta/VRAM, areas todavia
+sin microbenchmark propio) es el camino real para seguir cerrando el
+0.13% restante, si se retoma.
+
+136/136 tests, 0 regresiones. Ningún archivo ajeno a
+`src/runtime/cycle_hook.h` tocado. El clon de `gbarecomp` quedó en el
+directorio de scratch de la sesión, nunca integrado al repo.

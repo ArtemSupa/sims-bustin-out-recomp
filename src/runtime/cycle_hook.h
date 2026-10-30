@@ -71,6 +71,30 @@ static inline uint32_t cycle_rom_wait_extra(void) {
     return N_CYCLE_TABLE[ws0_first] - 1u; /* CYCLE_BASE ya cuenta el 1er ciclo */
 }
 
+/* Valor CRUDO de la tabla de WAITCNT (sin el "-1" de arriba) -- GBATEK es
+ * explicito en que "4,3,2,8" SON los wait-states extra, y "el tiempo de
+ * acceso real es 1 ciclo MAS esa cantidad de wait-states" (verificado
+ * con WebFetch 2026-10-30, no adivinado: "the listed values... represent
+ * ADDITIONAL wait-states, not total cycles"). `cycle_rom_wait_extra()`
+ * de arriba resta 1 asumiendo que CYCLE_BASE ya cuenta ese primer ciclo
+ * -- correcto para el FETCH de la instruccion (verificado empiricamente,
+ * ver docs/DECISIONS.md 2026-10-30: microbenchmark real contra BizHawk
+ * del loop `func_08000288`, el costo de fetch con la resta YA calza
+ * exacto). Pero `cycle_mem_access_extra()` (abajo) necesita el valor
+ * CRUDO para su propia formula de acceso a DATOS -- reusar
+ * `cycle_rom_wait_extra()` ahi (restando 1 una SEGUNDA vez, sin
+ * necesidad) fue el bug real encontrado con el mismo microbenchmark:
+ * subestimaba el acceso de 32 bits a datos en ROM por exactamente 2
+ * ciclos (confirmado: `ldmia r1!,{r0}` real cuesta 30/35 ciclos por
+ * vuelta -- destino IWRAM/EWRAM -- contra 28/33 que daba el modelo
+ * viejo; con este fix da 30/35 exacto). */
+static inline uint32_t cycle_rom_wait_raw(void) {
+    static const uint32_t N_CYCLE_TABLE[4] = {4u, 3u, 2u, 8u};
+    uint16_t waitcnt = mem_read16(UINT32_C(0x04000204));
+    uint32_t ws0_first = (uint32_t)((waitcnt >> 2) & 0x3u);
+    return N_CYCLE_TABLE[ws0_first];
+}
+
 /* Sobrecargo REAL de wait-states por el DATO accedido (LOAD/STORE de una
  * instruccion lifteada), no por donde vive la instruccion misma (eso ya
  * lo cubre cycle_rom_wait_extra() arriba). Investigacion de la
@@ -126,7 +150,7 @@ static inline uint32_t cycle_mem_access_extra(uint32_t addr, uint32_t size_bytes
         return (size_bytes == 4u) ? 5u : 2u;
     }
     if (addr >= UINT32_C(0x08000000) && addr < UINT32_C(0x0A000000)) {
-        uint32_t n = cycle_rom_wait_extra();
+        uint32_t n = cycle_rom_wait_raw();
         return (size_bytes == 4u) ? (2u * n + 1u) : n;
     }
     return 0u;

@@ -892,6 +892,40 @@ cerrarse del todo, así que puede haber glitches sutiles.
    resultado que los intentos de 2026-10-21 a 24. Ver
    `docs/DECISIONS.md` misma fecha. 136/136 tests, 0 regresiones.
 
+   **RESUELTO EN GRAN PARTE (misma fecha, continuación): cerrado el
+   87.6% de la brecha (de ~1.07% a ~0.13%) -- a pedido explícito del
+   usuario de investigar otros recomps de GBA en vez de seguir a
+   ciegas.** Se clonó `github.com/mstan/gbarecomp` (prior art real,
+   nunca antes leído a fondo) solo como referencia de lectura --
+   confirmó que nuestro modelo de EWRAM/ROM-como-dato es sano, y
+   descartó con evidencia (no sospecha) el buffer de prefetch del
+   GamePak (haría el acceso MÁS barato, ensanchando la brecha, y
+   además está inactivo durante el crt0 real) y el "DMA
+   cycle-stealing" de gbarecomp (sigue siendo un gap ABIERTO en SU
+   propio proyecto, no un modelo maduro). **El fix real vino de
+   cambiar de método**, inspirado en cómo gbarecomp valida su propio
+   modelo: en vez de perseguir el total acumulado de un checkpoint
+   lejano, se construyó un microbenchmark aislado sobre un loop real
+   y simple (`func_08000288`, la copia `.data` de crt0) y se midió
+   DIRECTO contra BizHawk, delta por iteración: **el loop real cuesta
+   EXACTO 30/35 ciclos (IWRAM/EWRAM); nuestro modelo predecía 28/33
+   -- un déficit de +2 idéntico en ambos casos.** Causa raíz
+   verificada con el texto PRIMARIO de GBATEK (WebFetch, no un
+   resumen): la tabla de WAITCNT (`4,3,2,8`) son los wait-states
+   EXTRA, no el total -- `cycle_mem_access_extra()` reutilizaba
+   `cycle_rom_wait_extra()` (que ya resta 1 para el FETCH,
+   correctamente) para su propia fórmula de acceso a DATOS de 32
+   bits en ROM, restando 1 una segunda vez indebidamente. Fix:
+   `cycle_rom_wait_raw()` nueva, sin la resta, usada solo dentro de
+   `cycle_mem_access_extra()`. **Verificado: el microbenchmark ahora
+   da EXACTO 30/35; el checkpoint general pasó de 681048 (brecha
+   -1.065%) a 689313 (brecha +0.132%, real=688402).** 136/136 tests,
+   0 regresiones, sin cambio de comportamiento en el crash conocido
+   (`a_at_40`/`a_at_60`). Ver `docs/DECISIONS.md` misma fecha para el
+   detalle completo y la lección metodológica (microbenchmarks
+   aislados, no totales acumulados, para seguir cerrando el 0.13%
+   restante).
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 
