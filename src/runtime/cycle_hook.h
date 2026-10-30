@@ -94,12 +94,47 @@ static inline uint32_t cycle_rom_wait_extra(void) {
  * anteriores de este mismo modelo (2026-10-24, 2026-10-29): la
  * interaccion real entre fetch y acceso a datos es mas sutil que lo
  * que un modelo simple puede capturar de forma confiable a mano.
- * Revertido A PROPOSITO -- las dos ganancias solidas de esta sesion
- * (el fix de `cycle_rom_wait_raw()` arriba, y el fix de doble cobro
- * en `dma.c`) quedan, verificadas cada una por separado; esta pieza
- * NO, para no arriesgar el fix de crt0 ya verificado exacto. Queda
- * documentado aca (no solo revertido en silencio) para que una
- * futura sesion no reintente la misma idea sin ver este historial. */
+ *
+ * SEGUNDO INTENTO, TAMBIEN REVERTIDO (2026-10-30, mismo dia): en vez
+ * de gatear por "hay un LDM en el loop", se lo gateo por el bit REAL
+ * de WAITCNT (bit14, GamePak Prefetch Buffer) -- hipotesis: con el
+ * buffer deshabilitado (crt0, antes de que main() reconfigure
+ * WAITCNT) el descuento S nunca se activa, preservando 30/35 exacto;
+ * con el buffer habilitado (memset, despues de la reconfiguracion) el
+ * descuento se activa para fetches address-secuenciales, dando 14
+ * exacto. Los DOS microbenchmarks aislados pasaron exacto -- la
+ * primera vez en 5 intentos (3 esta sesion, 2 en sesiones anteriores)
+ * que el modelo N/S no necesito revertirse en el microbenchmark. PERO
+ * la bateria completa contra `a_at_60.csv` (checkpoints reales ya
+ * conocidos por BizHawk, ver docs/PROGRESS.md "tramo-oscillation") lo
+ * reventó: entre `08037c0c` (savescan) y `08027d54` (~18 frames mas
+ * tarde en el modelo, 26 en el real -- 8 frames de diferencia, ~2.08
+ * millones de ciclos de descuento de mas sobre un tramo de ~5M). La
+ * razon real: con el prefetch ON (como esta ROM lo deja desde el
+ * primer acto de main()), CASI TODAS las instrucciones Thumb en
+ * codigo lineal son address-secuenciales entre si -- el descuento de
+ * 2 ciclos/instruccion se aplica casi universalmente, no solo en
+ * loops cortos aislados. El GamePak real no sostiene ese descuento
+ * indefinidamente: el buffer de prefetch tiene profundidad finita y
+ * la CPU lo alcanza/vacia en codigo mas largo que los ~5 instrucciones
+ * de los dos microbenchmarks usados para validar -- exactamente el
+ * problema que gbarecomp modela con un stall de buffer completo
+ * (`rwt_prefetch_stall`, puerto de `GBAMemoryStall` de mGBA), no con
+ * un gate binario simple. CONCLUSION: un gate binario "secuencial +
+ * prefetch-on => siempre S" generaliza mal, aun pasando los dos
+ * microbenchmarks que lo originaron -- cualquier intento futuro de
+ * modelar N/S real en el fetch necesita simular la PROFUNDIDAD del
+ * buffer (cuantas instrucciones puede adelantar antes de que la CPU
+ * lo vacie), no solo si el bit esta prendido. Revertido A PROPOSITO
+ * por TERCERA vez -- las dos ganancias solidas de esta sesion (el fix
+ * de `cycle_rom_wait_raw()` arriba, y el fix de doble cobro en
+ * `dma.c`) quedan, verificadas cada una por separado contra la
+ * bateria completa, no solo contra microbenchmarks aislados; esta
+ * pieza NO. Queda documentado aca en detalle para que una futura
+ * sesion no reintente ninguna de las dos variantes ya probadas sin
+ * ver este historial, y para que sepa que el proximo intento (si
+ * vale la pena) necesita modelar profundidad de buffer, no un gate
+ * binario. */
 
 /* Valor CRUDO de la tabla de WAITCNT (sin el "-1" de arriba) -- GBATEK es
  * explicito en que "4,3,2,8" SON los wait-states extra, y "el tiempo de

@@ -7107,3 +7107,94 @@ ANTES de ese loop, en el vector de reset/BIOS real, nunca auditado).
 extendido (commiteado) con soporte de input real y el checkpoint de
 "voz 8" -- reutilizable para seguir bisectando cualquiera de los 4
 tramos identificados.
+
+## 2026-10-30 (continuación): CUARTO intento de modelar N/S real en el
+## fetch de ROM, revertido -- pasó los microbenchmarks aislados pero
+## reventó la batería completa de 6 checkpoints
+
+Siguiendo el candidato del tramo 1 (crt0/pre-`main()`) de la entrada
+anterior, se encontró y verificó un fix que distinguía fetch
+secuencial (S, barato) de no-secuencial (N, caro) gateado por el bit
+REAL de WAITCNT (bit14, "GamePak Prefetch Buffer", GBATEK) en vez de
+por una heurística de "hay un LDM leyendo ROM en el loop" (que ya
+había fallado dos veces antes, 2026-10-24 y más temprano hoy mismo --
+ver el comentario "INTENTO REVERTIDO" en `cycle_hook.h`). La hipótesis:
+con el buffer deshabilitado (como está durante TODO `crt0`, antes de
+que `main()` reconfigure `WAITCNT` como su primer acto), el descuento
+S nunca debería aplicarse -- el GBA real no se beneficia de fetches
+contiguos sin el buffer activo. Con el buffer habilitado (después de
+esa reconfiguración), el descuento sí aplica para fetches
+address-secuenciales.
+
+Implementado en `cycle_hook.h`/`.c` (`cycle_rom_fetch_extra(pc,
+insn_size)`, `g_rom_fetch_expected_next`) y `codegen.py` (pasando
+dirección y tamaño reales de cada instrucción). Verificado contra
+AMBOS microbenchmarks de referencia simultáneamente, por primera vez
+en 4 intentos (3 de hoy + 1 de sesiones anteriores no contado arriba):
+`FUN_08000288` (crt0, prefetch OFF) dio exacto 30/35 ciclos/vuelta
+(IWRAM/EWRAM), y `FUN_08027a48` (memset del asignador real, prefetch
+ON) dio exacto 14 -- ninguno de los dos regresionó al otro.
+
+**Pero al medir contra la batería completa de 6 checkpoints de la
+entrada anterior (mismo `a_at_60.csv`, mismos valores reales de
+BizHawk ya conocidos), el fix resultó catastrófico, no una mejora:**
+
+| checkpoint | real (frame/ciclos) | modelo nuevo (frame/ciclos) | desfase |
+|---|---|---|---|
+| `main_entry` | 1 / 131490 | 0 / 131390 | normal (~-100 ciclos) |
+| `08037c0c` (savescan) | 3 / 689174 | 2 / 688712 | normal (~-462 ciclos) |
+| `08027d54` | 26 / 7275982 | 18 / 5197928 | **-8 frames, -2.08M ciclos** |
+| `08016a48` | 27 / 7592566 | 19 / 5509475 | **-8 frames, -2.08M ciclos** |
+| `IME_enable` | 29 / 8154557 | 21 / 6032731 | **-8 frames, -2.12M ciclos** |
+| `voice8_chan0` (crash) | 63 / 17465913 | 62 / 17583492 | +1 frame (se recupera) |
+
+Comparado con el desfasaje de ±1 a +3 FRAMES (oscilante, documentado
+arriba) que daba el modelo YA COMMITEADO antes de este intento, el fix
+nuevo introduce una pérdida de **8 frames (~2 millones de ciclos, ~40%
+del tramo)** entre `08037c0c` y `08027d54` -- justo el tramo de
+inicialización de los 29 subsistemas de `main()`, que corre en su
+totalidad con el prefetch YA habilitado (la reconfiguración de
+`WAITCNT` es el primer acto de `main()`, antes de ese tramo).
+
+**Causa raíz real (no adivinada): con el prefetch ON, casi TODAS las
+instrucciones Thumb en código lineal (sin ramas) son
+address-secuenciales entre sí -- el descuento de 2 ciclos/instrucción
+que el gate activa para "fetch secuencial" no es un caso raro de un
+loop corto, es el caso NORMAL de casi todo el código del juego una vez
+que `main()` prende el prefetch.** El GamePak real no sostiene ese
+descuento de forma indefinida: el buffer de prefetch tiene profundidad
+FINITA, y la CPU lo alcanza (lo vacía) constantemente en código más
+largo que los ~4-5 instrucciones de los dos microbenchmarks usados
+para validar -- es exactamente el problema que `gbarecomp` modela con
+un stall de buffer completo (`rwt_prefetch_stall`, puerto de
+`GBAMemoryStall` de mGBA, ver `reference_gbarecomp_prior_art` en
+memoria persistente), no con un gate binario simple de "¿está
+prendido el bit?".
+
+**Lección (la más importante de este sub-intento): un microbenchmark
+aislado de pocas instrucciones puede validar la DIRECCIÓN de un
+mecanismo (acá: "el prefetch SÍ importa, gateado por el bit real") sin
+validar su MAGNITUD cuando se generaliza a código real más largo. Un
+gate binario sin modelo de profundidad de buffer sobregeneraliza el
+descuento. Cualquier intento futuro de N/S real en el fetch necesita
+simular cuántas instrucciones puede adelantar el buffer antes de que
+la CPU lo vacíe -- no alcanza con "secuencial + prefetch-on =>
+siempre S".**
+
+Revertido en su totalidad (`cycle_hook.c`, `codegen.py` byte-idénticos
+al commit anterior; `cycle_hook.h` conserva solo el comentario
+ampliado documentando ESTE intento, sin código funcional nuevo).
+Re-lifteado (459/459), rebuild limpio, `ctest` → 136/136 sin
+regresiones, idéntico al estado pre-intento. Las dos ganancias reales
+de esta sesión (fix de `cycle_rom_wait_raw()` en
+`cycle_mem_access_extra()`, y el fix de doble cobro en `dma.c`) NO se
+tocaron y siguen en pie, verificadas independientemente contra la
+batería completa (no solo contra microbenchmarks aislados).
+
+**Estado de la brecha de calibración de ciclos: sigue en el ±1 a +3
+frames oscilante ya documentado arriba -- sin cambios netos por este
+intento.** El candidato más prometedor sigue siendo el mismo de la
+entrada anterior (tramo `IME_enable`→`voice8_chan0`, o el tramo
+`crt0`/pre-`main()`), pero cualquier futuro trabajo en N/S real en el
+fetch debe empezar modelando profundidad de buffer, no repetir ninguna
+de las 2 variantes de gate binario ya probadas y revertidas hoy.

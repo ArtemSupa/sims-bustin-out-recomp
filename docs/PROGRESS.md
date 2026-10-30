@@ -996,6 +996,27 @@ cerrarse del todo, así que puede haber glitches sutiles.
    de `main()`). Ver `docs/DECISIONS.md` misma fecha. 136/136 tests,
    0 regresiones.
 
+   **CUARTO intento de N/S en el fetch (misma fecha, continuación):
+   gateado por el bit REAL de WAITCNT (prefetch, bit14) en vez de por
+   heurística -- pasó AMBOS microbenchmarks aislados exacto por
+   primera vez (crt0 30/35, memset 14), pero reventó la batería
+   completa de 6 checkpoints: -8 frames (~2.08M ciclos) entre
+   `08037c0c` y `08027d54`, mucho peor que el ±1 a +3 frames
+   oscilante ya documentado arriba.** Causa: con prefetch ON, casi
+   toda instrucción Thumb en código lineal es address-secuencial —
+   el descuento se generaliza casi universalmente en vez de aplicar
+   solo a loops cortos, y el GamePak real no sostiene ese descuento
+   sin modelar profundidad finita de buffer (mismo problema que
+   `rwt_prefetch_stall` de gbarecomp). **Revertido en su totalidad**
+   (`cycle_hook.c`/`codegen.py` byte-idénticos al commit previo;
+   `cycle_hook.h` solo documenta el intento). Re-lifteado, rebuild,
+   136/136, 0 regresiones — sin cambio neto en la brecha de
+   calibración. Lección: un microbenchmark corto valida la dirección
+   de un mecanismo, no su magnitud al generalizar — cualquier intento
+   futuro de N/S real necesita modelar profundidad de buffer, no un
+   gate binario. Ver `docs/DECISIONS.md` misma fecha para la tabla
+   completa.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 
