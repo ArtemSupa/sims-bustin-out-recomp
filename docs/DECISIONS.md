@@ -6525,6 +6525,90 @@ entrada tampoco, solo investigación.** SaveRAM de BizHawk movido a
 `_backup_contaminated/` después de las corridas, siguiendo el
 protocolo ya establecido.
 
+## 2026-10-29 (continuación, misma sesión) — CADENA CAUSAL COMPLETA de "voz 8" encontrada de punta a punta: es, después de todo, la brecha de calibración de ciclos residual ya documentada desde hace muchas sesiones -- en el instante exacto del crash, nuestro canal de audio está reproduciendo una MUESTRA DISTINTA a la de hardware real
+
+Continuando (a pedido explícito del usuario, "dale nomás con lo que
+sigue"): se aisló con certeza, con un breakpoint condicional
+(`g_cpu_cycles > 17300000` → encontró exactamente UNA sola ejecución
+real de este camino en toda la corrida que crashea, confirmando que
+`canal=0x020008b4` es el canal responsable, sin ambigüedad), y se
+decodificó a mano -- VERIFICADO con `gdb` en cada paso, no adivinado
+-- la aritmética completa de `func_03000c48.c` líneas ~690-890 para
+ESTE canal específico:
+
+1. `local_34` (campo `+0x14` del canal) = `0x10000` (escala de pitch
+   = 1.0 en punto fijo 8.8, reproducción a velocidad normal).
+2. La condición `posición + 1_tick_completo + 1 < fin` es FALSA
+   (quedan 198 bytes, un tick completo necesita 276) -- correcto,
+   confirma que el canal está genuinamente cerca de terminar.
+3. `local_30 = (fin-posición)*0x4000` dividido por `(local_34>>2)`
+   vía el **swi 0x06 real (Div de la BIOS)** -- confirmado con `gdb`
+   en el sitio de la llamada: dividendo=`0x318000`, divisor=`0x4000`,
+   **resultado=`198`, resto=`0` -- aritméticamente CORRECTO**, nuestra
+   implementación de `swi_div()` (`src/runtime/bios.c`) no tiene
+   ningún bug aquí.
+4. `local_30` se ajusta (+1 porque `local_34!=0`, luego redondeado al
+   próximo múltiplo de 4) a `200` -- y como `200 < iVar7(276)`, se
+   toma la rama que hace flush de esos 200 bytes vía el puntero de
+   tabla reusado (`pcVar10`/`r6`, el mismo mecanismo de "voz 8") SIN
+   retirar el canal todavía (break pendiente para después). **`r2`
+   en el instante exacto de `bx r6` es `local_30` mismo: `0xc8`=200.**
+
+**Verificado DIRECTO contra hardware real, mismo canal, mismo campo
+por campo** (`tools/trace/mixer_retire_probe.lua` extendido para
+volcar `canal[+8]`/`canal[+0xc]`/`canal[+0x14]` además de los
+registros): el PRIMER hit real (frame 42, el más cercano en tiempo
+de juego al escenario que crashea) tiene **el MISMO puntero de fin
+exacto que nuestro modelo** (`end=0x08b50164` -- confirma que es
+genuinamente LA MISMA muestra de sonido en ambos lados) pero
+**`posición=0x08b50166` -- 2 bytes DESPUÉS del fin** (`end-pos=-2`),
+no 198 bytes ANTES. **En TODOS los 19 hits reales, `end-pos` cae
+siempre en el rango [-3, 0]** -- hardware real SIEMPRE llega a este
+código con la posición ya prácticamente en el borde exacto (0 a 3
+bytes de diferencia), nunca con un remanente grande como nuestros
+198.
+
+**Conclusión real, sin inventar nada:** el canal real y el nuestro
+procesan LA MISMA muestra de sonido (mismo puntero de fin,
+confirmado), pero en **tick's distintos de su propia reproducción**
+-- hardware real ya pasó por el tick donde `remaining<276` bytes
+antes de que nuestra simulación llegue ahí, o nuestra simulación
+dispara este chequeo un tick ANTES de lo que debería (con 198 bytes
+de más margen de los que hardware real jamás ve en este punto). Esto
+es, otra vez, la brecha de calibración de ciclos residual **ya
+documentada desde 2026-10-23** (~1% después del último fix de
+`cycle_mem_access_extra`) -- pero ahora con la cadena causal COMPLETA
+trazada por primera vez: esa brecha hace que el mixer, en el momento
+exacto en que procesa este canal, calcule un `local_30` grande
+(200) en vez del remanente chico (0-3) que tendría en el tick
+correcto -- y **ese valor, pasado como argumento legítimo a la
+función de la tabla reusada, termina interpretándose como máscara de
+bits para `REG_IE`** (ver entrada anterior, misma fecha) -- con
+`local_30` chico (0-3), el AND con la máscara real (`0x20F4`) da 0 o
+un valor chico sin consecuencia; con `local_30=200=0xC8`, da `0xC0`,
+corrompiendo `IE` de verdad y, en última instancia, produciendo el
+`r12` fuera de rango que causa el `dispatch_call(0x0)`.
+
+**Esto NO es un bug de traducción, ni del lifter, ni de ninguna
+instrucción puntual mal cobrada -- es el mismo tipo de divergencia ya
+caracterizado en sesiones anteriores (2026-10-21 a 23): una brecha de
+timing acumulada, pequeña en términos relativos (~1%), que en un
+punto muy específico y sensible (el tick exacto donde un canal de
+audio cruza el final de su muestra) causa una diferencia CUALITATIVA
+(qué tan grande es el remanente) en vez de solo cuantitativa.** El
+camino real para cerrar esto de raíz es el mismo ya identificado hace
+sesiones: seguir cerrando la brecha general de calibración de ciclos
+(candidatos ya documentados: modelo N/S real de wait-states de ROM,
+revisar `estimate_cycles()` instrucción por instrucción con más
+rigor) -- trabajo grande, de varias sesiones, no una bisección
+puntual más. **No se tocó ningún archivo de `src/`/`generated/` esta
+entrada tampoco.**
+
+136/136 tests, 0 regresiones. SaveRAM de BizHawk limpiado después de
+las corridas. `tools/trace/mixer_retire_probe.lua` extendido
+(commiteado) con el volcado de campos del canal -- reutilizable para
+futuras sesiones que retomen el cierre de la brecha de calibración.
+
 136/136 tests, 0 regresiones. No se tocó `estimate_cycles()` ni
 ninguna otra calibración de instrucción -- el ámbito de esta entrada
 fue exclusivamente corregir el alcance del fix de DMA y documentar

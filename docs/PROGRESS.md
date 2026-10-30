@@ -829,6 +829,33 @@ cerrarse del todo, así que puede haber glitches sutiles.
    `docs/DECISIONS.md` misma fecha para el detalle completo. 136/136
    tests, 0 regresiones — solo investigación.
 
+   **Continuación final (misma fecha): CADENA CAUSAL COMPLETA
+   encontrada — es, después de todo, la brecha de calibración de
+   ciclos residual ya documentada desde 2026-10-23 (~1%).**
+   Decodificada a mano (verificado con gdb en cada paso) la
+   aritmética completa de `func_03000c48.c` líneas ~690-890 para el
+   canal exacto (`0x020008b4`, aislado sin ambigüedad con un
+   breakpoint condicional por ciclo): el mixer calcula cuántos bytes
+   le quedan al canal (`local_30`, vía una división real `swi 0x06`
+   — nuestra implementación de `swi_div()` da el resultado
+   aritméticamente correcto, no es un bug ahí) y ese valor termina
+   en `r2` en el instante de `bx r6`. Extendido
+   `tools/trace/mixer_retire_probe.lua` para volcar los campos
+   reales del canal (`+8`/`+0xc`/`+0x14`) además de los registros:
+   **hardware real, para la MISMA muestra de sonido (mismo puntero
+   de fin exacto, confirmado), siempre llega a este código con la
+   posición a 0-3 bytes del final — nuestro modelo llega con 198
+   bytes de margen todavía.** Es la brecha de calibración ya conocida
+   manifestándose en un punto muy sensible: un remanente grande
+   (200) en vez de chico (0-3) se interpreta, más adelante en la
+   cadena ya documentada, como máscara de bits que corrompe `REG_IE`
+   de verdad. No es un bug de traducción ni del lifter — cerrarlo de
+   raíz requiere seguir cerrando la brecha general de calibración de
+   ciclos (trabajo de varias sesiones, ya identificado antes, ahora
+   con el porqué exacto documentado). Ver `docs/DECISIONS.md` misma
+   fecha. 136/136 tests, 0 regresiones — solo investigación y una
+   herramienta de BizHawk extendida.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 

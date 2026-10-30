@@ -59,6 +59,30 @@ local function on_hit()
             for k, v in pairs(regs) do
                 logln("  " .. tostring(k) .. " = " .. string.format("0x%x", v))
             end
+            -- Campos reales del struct de canal (ver docs/DECISIONS.md
+            -- 2026-10-29): R7 es el puntero real al canal que el mixer
+            -- esta procesando en este momento. pos(+8)/end(+0xc)/
+            -- local34(+0x14) alimentan la division real (swi Div) cuyo
+            -- resultado termina en r2 -- el registro que corrompe IE.
+            local chan = regs["R7"]
+            if chan then
+                local okf, pos, endp, local34, voice, pan, f0, f3 = pcall(function()
+                    return memory.read_u32_le(chan + 0x8),
+                           memory.read_u32_le(chan + 0xc),
+                           memory.read_u32_le(chan + 0x14),
+                           memory.read_u8(chan + 0x20),
+                           memory.read_u8(chan + 0x21),
+                           memory.read_u8(chan + 0x0),
+                           memory.read_u8(chan + 0x3)
+                end)
+                if okf then
+                    logln(string.format(
+                        "  CHAN=0x%x pos(+8)=0x%x end(+0xc)=0x%x end-pos=0x%x (mod4=%d) local34(+0x14)=0x%x voice(+0x20)=%d pan(+0x21)=%d f0=%d f3=%d",
+                        chan, pos, endp, (endp - pos) & 0xFFFFFFFF, (endp - pos) % 4, local34, voice, pan, f0, f3))
+                else
+                    logln("  CHAN read ERROR: " .. tostring(pos))
+                end
+            end
         else
             logln("  (no se pudieron leer registros: " .. tostring(regs) .. ")")
         end
