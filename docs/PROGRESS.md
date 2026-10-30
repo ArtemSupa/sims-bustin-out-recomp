@@ -976,6 +976,26 @@ cerrarse del todo, así que puede haber glitches sutiles.
    el próximo paso real (medir si el desfasaje se acumula gradual o
    de golpe). 136/136 tests, 0 regresiones -- solo medición.
 
+   **Localizado DÓNDE se acumula (misma fecha, continuación final):
+   NO es monótono -- oscila en 4 tramos distintos.** Extendido
+   `tools/trace/multi_step_probe.lua` con input real + el checkpoint
+   de "voz 8", corrido con el mismo `a_at_60.csv` contra BizHawk real
+   y contra nuestro modelo. El desfasaje: **+1 frame ya desde
+   `main_entry`** (viene de `crt0`, antes de `main()`) → **se
+   cancela a 0 durante el escaneo de EEPROM** (`08037c0c`→`08027d54`,
+   el mismo tramo del fix de doble-cobro de DMA de hoy) → **cambia
+   de signo a -1 entre `08016a48` e `IME_enable`** (nuestro modelo
+   le saca ventaja a real) → **salto de +3 (el más grande) DESPUÉS
+   de `IME_enable`, en ~32 frames de juego normal, antes del crash**
+   -- termina en +2 neto. Conclusión: son VARIOS errores en
+   subsistemas distintos que a veces se cancelan y a veces se suman,
+   no un solo bug -- confirma que esto es calibración cycle-exact de
+   varias sesiones, no una corrección puntual. Candidatos para
+   retomar: el tramo `IME_enable`→`voice8_chan0` (el salto individual
+   más grande, en juego normal) o el tramo de `crt0` (acotado, antes
+   de `main()`). Ver `docs/DECISIONS.md` misma fecha. 136/136 tests,
+   0 regresiones.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 

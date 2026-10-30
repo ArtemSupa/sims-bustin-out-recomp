@@ -7035,3 +7035,75 @@ microbenchmark nuevo, como los de hoy).
 
 136/136 tests, 0 regresiones. Ningún archivo de código tocado esta
 entrada -- solo medición + documentación.
+
+## 2026-10-30 (continuación final, misma sesión) — Localizado DÓNDE se acumula el desfasaje de 2 frames: NO es monótono -- oscila (crece, se achica, cambia de signo) en al menos 4 tramos distintos, y el salto más grande (+3 frames) pasa DESPUÉS de IME=1, en el tramo de juego normal antes del crash
+
+A pedido explícito ("mide donde se acumula el desfasaje de 2
+frames"): se extendió `tools/trace/multi_step_probe.lua` (ya
+existente, 15 checkpoints de `docs/DECISIONS.md` 2026-10-23) para
+soportar input real (mismo patrón que `event_selector_probe.lua`) y
+se agregó un checkpoint final (`0x03000ddc`, el sitio de "voz 8",
+filtrado al canal real `0x020008b4`). Corrido con **el mismo
+`a_at_60.csv` sintético** que reveló el desfasaje de 2 frames, tanto
+contra BizHawk real (SaveRAM limpio) como contra nuestro modelo
+(`gdb`, mismos 16 breakpoints, `g_hw_frames_done` real -- no
+estimado).
+
+**Tabla completa (frame real − frame nuestro, mismo checkpoint,
+mismo input):**
+
+| checkpoint | frame real | frame nuestro | diff |
+|---|---|---|---|
+| `main_entry` (`08025c0c`) | 1 | 0 | **+1** |
+| `080393d4`/`080350a4` | 1 | 0 | +1 |
+| `0801f854`...`08037c0c` (entrada savescan) | 3 | 2 | +1 |
+| `08027d54`/`08047724`/`0800109c` | 26 | 26 | **0** |
+| `0800d564`/`080116b4`/`08016a48` | 27 | 27 | 0 |
+| `IME_enable` (`0801f8a8`) | 29 | 30 | **−1** |
+| `voice8_chan0` (el crash) | 63 | 61 | **+2** |
+
+**El desfasaje NO se acumula monótonamente -- oscila en al menos 4
+tramos distintos:**
+
+1. **Ya existe ANTES de `main()`** (`+1`, presente desde el primer
+   checkpoint, `main_entry` mismo) -- viene de `crt0` (BIOS/reset
+   vector, antes de que `main()` ejecute una sola instrucción). Se
+   mantiene sin cambios durante los primeros 8 checkpoints (todo el
+   arranque temprano + `08037c0c`, el inicio del escaneo de EEPROM).
+2. **Desaparece por completo durante el escaneo de EEPROM**
+   (`08037c0c`→`08027d54`, el tramo exacto donde hoy mismo se
+   encontró y corrigió el doble cobro de ROM en `dma.c`) -- el
+   desfasaje pasa de `+1` a `0`: nuestro modelo "alcanza" a
+   hardware real exactamente 1 frame en este tramo específico.
+3. **Cambia de signo entre `08016a48` e `IME_enable`** -- pasa de
+   `0` a `-1`: nuestro modelo ahora le saca 1 frame de VENTAJA a
+   hardware real (llega más rápido).
+4. **El salto más grande: `+3` frames, DESPUÉS de `IME_enable`**
+   (frame 29/30 real/nuestro) **y ANTES del crash** (frame 63/61) --
+   un tramo de ~32 frames de juego NORMAL (el menú ya interactivo,
+   antes de que el jugador apriete A) donde el desfasaje pasa de
+   `-1` a `+2` -- el salto individual más grande de los 4 tramos,
+   y el único que ocurre DESPUÉS de que termina el arranque "puro"
+   (`main()`'s 29 subsistemas + escaneo EEPROM) y empieza el juego
+   interactivo real.
+
+**Conclusión real: esto NO es un solo bug -- son VARIOS errores
+pequeños, en subsistemas distintos, que a veces SE CANCELAN
+parcialmente (tramo 2) y a veces se SUMAN (tramo 4).** Confirma con
+precisión lo que la entrada anterior ya anticipaba: cerrar esto no es
+"encontrar un bug más" -- es un trabajo de calibración cycle-exact
+real, de varias sesiones, tramo por tramo. **El candidato más
+prometedor para una futura sesión, por ser el salto individual más
+grande (+3 de los +2 netos) y ocurrir en juego normal (no en
+arranque de subsistemas, más fácil de aislar con un microbenchmark
+dedicado) es el tramo 4: `IME_enable` → `voice8_chan0`.** El tramo 1
+(antes de `main()`, en `crt0`) también es un candidato limpio y
+acotado (ya se tiene `func_08000288`, el loop de copia `.data`, como
+sospechoso directo -- aunque ya fue auditado hoy y dio exacto contra
+su propio microbenchmark, el desfasaje de frame podría venir de
+ANTES de ese loop, en el vector de reset/BIOS real, nunca auditado).
+
+136/136 tests, 0 regresiones. `tools/trace/multi_step_probe.lua`
+extendido (commiteado) con soporte de input real y el checkpoint de
+"voz 8" -- reutilizable para seguir bisectando cualquiera de los 4
+tramos identificados.
