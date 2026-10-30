@@ -71,6 +71,36 @@ static inline uint32_t cycle_rom_wait_extra(void) {
     return N_CYCLE_TABLE[ws0_first] - 1u; /* CYCLE_BASE ya cuenta el 1er ciclo */
 }
 
+/* INTENTO REVERTIDO 2026-10-30 (distinguir N/S real en el FETCH,
+ * ver abajo la nota de por que): un microbenchmark de un loop SOLO-
+ * ESCRITURA (`FUN_08027a48`, el memset real del asignador de
+ * memoria -- `stmia r0!,{r1}` repetido, SIN ningun LDM leyendo de
+ * ROM) confirmo que real=14 ciclos/iteracion, y que agregar S para
+ * las 4 instrucciones secuenciales del loop (todas menos la cabeza,
+ * destino real de un salto) da 15 -- a 1 ciclo del real. PERO
+ * aplicar el MISMO mecanismo al loop ya verificado de crt0
+ * (`FUN_08000288`, que SI lee de ROM via LDM en cada vuelta) lo
+ * rompio: de 30/35 exacto (con el fetch SIEMPRE en N, sin
+ * distincion) a 22/29 -- una regresion clara. La diferencia real
+ * (confirmada, no adivinada, por el patron ya documentado en
+ * `docs/experiments/ns_s_cycle_model_2026-10-24.diff` y en
+ * `gbarecomp`: "fetch de instruccion y acceso a dato COMPARTEN el
+ * mismo rastreador de secuencialidad, porque comparten el mismo bus
+ * fisico de GamePak") es que el LDM de crt0 lee de una direccion de
+ * ROM lejana (el puntero `.data`, no cerca del codigo), rompiendo la
+ * secuencialidad de LA FETCH SIGUIENTE tambien -- mecanismo que
+ * intente modelar a mano tres veces esta sesion, con tres resultados
+ * DISTINTOS y ninguno exacto. Mismo patron que ya causo DOS reversos
+ * anteriores de este mismo modelo (2026-10-24, 2026-10-29): la
+ * interaccion real entre fetch y acceso a datos es mas sutil que lo
+ * que un modelo simple puede capturar de forma confiable a mano.
+ * Revertido A PROPOSITO -- las dos ganancias solidas de esta sesion
+ * (el fix de `cycle_rom_wait_raw()` arriba, y el fix de doble cobro
+ * en `dma.c`) quedan, verificadas cada una por separado; esta pieza
+ * NO, para no arriesgar el fix de crt0 ya verificado exacto. Queda
+ * documentado aca (no solo revertido en silencio) para que una
+ * futura sesion no reintente la misma idea sin ver este historial. */
+
 /* Valor CRUDO de la tabla de WAITCNT (sin el "-1" de arriba) -- GBATEK es
  * explicito en que "4,3,2,8" SON los wait-states extra, y "el tiempo de
  * acceso real es 1 ciclo MAS esa cantidad de wait-states" (verificado

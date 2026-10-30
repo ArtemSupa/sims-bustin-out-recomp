@@ -6863,3 +6863,90 @@ sin microbenchmark propio) es el camino real para seguir cerrando el
 136/136 tests, 0 regresiones. Ningún archivo ajeno a
 `src/runtime/cycle_hook.h` tocado. El clon de `gbarecomp` quedó en el
 directorio de scratch de la sesión, nunca integrado al repo.
+
+## 2026-10-30 (continuación, misma sesión) — Dos fixes más, verificados con microbenchmarks reales: doble cobro de wait-state de ROM en el DMA (`dma.c`), y un intento de distinguir N/S en el FETCH que se revierte a propósito tras romper el fix de crt0 ya verificado
+
+A pedido explícito del usuario ("dale, sigue cerrando ese 0.13%
+restante"): se re-midió la batería de 15 checkpoints
+(`to_main_menu.csv`) contra los valores reales ya documentados
+(2026-10-23), encontrando un salto de **+127781 ciclos** en un solo
+tramo (entre `0800109c` y `0800d564`, frame 26→27) -- mucho más
+grande que el 0.13% general que se venía persiguiendo.
+
+**Hallazgo 1 (verificado, aplicado): doble cobro de wait-state de ROM
+en `dma.c`'s `run_transfer()`.** `rom_extra_per_unit` (agregado
+2026-10-22, vía `cycle_rom_wait_extra()`) se sumaba APARTE de
+`cycle_mem_access_extra(src, ...)` cuando `src` era ROM -- pero esta
+última función aprendió a cubrir ROM por sí misma el 2026-10-23, sin
+que nadie sacara el término viejo que quedó redundante desde
+entonces. Confirmado con las fechas de los propios comentarios del
+código (10-22 vs 10-23) contando la historia del bug. Quitado
+`rom_extra_per_unit`; `src_extra_per_unit = cycle_mem_access_extra(src, ...)`
+directo. **Impacto medido: solo -282 ciclos en el checkpoint general**
+(el salto de +127781 NO viene de aquí -- casi ninguna DMA en ese
+tramo específico tiene `src` en ROM) -- el fix es real y correcto,
+pero no es la fuente del salto grande.
+
+**Investigación del salto de +127781:** aislado con `gdb` (desglose
+de `func_0800109c`, que resultó llamar a un asignador de memoria real
+-- búsqueda de free-list + `FUN_08027a48`, un `memset` real de 40960
+bytes vía `stmia r0!,{r1}` repetido) a dos candidatos de ~205000 y
+~216000 ciclos cada uno. **Microbenchmark nuevo sobre el loop de
+`FUN_08027a48`** (mismo método que el de crt0, delta real entre
+ejecuciones consecutivas vía BizHawk): **real=14 ciclos/iteración;
+nuestro modelo (con el fetch SIEMPRE en N, sin distinguir
+secuencialidad) predecía 23** -- aplicando el descuento S (GBATEK
+"Second/Sequential Access", más barato que N) a las 4 instrucciones
+secuenciales del loop (todas menos la cabeza, destino real de un
+salto) da 15, a 1 ciclo del real.
+
+**Implementado y luego REVERTIDO a propósito:** se agregó
+`g_rom_fetch_expected_next` + `cycle_rom_fetch_extra(pc, size)`
+(rastreador de secuencialidad para el FETCH, mismo patrón que
+`docs/experiments/ns_s_cycle_model_2026-10-24.diff` pero sobre la
+base YA corregida de `cycle_rom_wait_raw()`). **Esto SÍ corrigió el
+microbenchmark de `FUN_08027a48` (dio exacto 14), pero ROMPIÓ el
+microbenchmark de crt0 ya verificado esta misma sesión (de 30/35
+exacto a 22/29)** -- una regresión clara y medida, no sospechada.
+Causa real (confirmada contra la nota ya existente en el diff
+revertido de 2026-10-24 y en `docs/CPU_TIMING.md` de `gbarecomp`,
+ambos ya leídos esta sesión): "fetch de instrucción y acceso a dato
+COMPARTEN el mismo rastreador de secuencialidad, porque comparten el
+mismo bus físico de GamePak" -- el `LDM` del loop de crt0 lee de un
+puntero `.data` LEJANO (no cerca del código), rompiendo la
+secuencialidad de la fetch SIGUIENTE también, un mecanismo que se
+intentó modelar a mano TRES veces en esta sesión (tres resultados
+distintos, ninguno exacto: 26, 28, y el finalmente implementado que
+dio 22). **Mismo patrón exacto que ya causó dos reversos anteriores
+de este modelo (2026-10-24, 2026-10-29): la interacción real entre
+fetch y acceso a datos es más sutil que lo que un modelo simple
+puede capturar de forma confiable a mano, sin arriesgar romper un
+fix ya verificado.**
+
+**Revertido LIMPIO:** `codegen.py` vuelve a emitir
+`cycle_rom_wait_extra()` sin argumentos; `cycle_hook.h`/`.c` sin los
+símbolos nuevos (dejado un comentario largo documentando el intento,
+el resultado exacto medido en ambos microbenchmarks, y la hipótesis
+de por qué -- para que una futura sesión no reintente la misma idea
+sin ver este historial). Re-lifteadas las 459 funciones, 136/136
+tests. **Confirmado: el microbenchmark de crt0 vuelve a dar exacto
+30/35.**
+
+**Estado final de esta sesión:** checkpoint general
+(`func_08027b88`) en **689031 ciclos** (real=688402, brecha +629,
+~0.091% -- bajó un poco más gracias al fix del doble cobro de DMA,
+desde los 689313/+911/0.132% de la entrada anterior). `a_at_40.csv`
+sigue sobreviviendo 900 frames, `a_at_60.csv` sigue crasheando igual.
+**Lección reforzada, ahora con evidencia de TRES intentos fallidos en
+dos sesiones distintas (2026-10-24, 2026-10-29, 2026-10-30):**
+cualquier intento futuro de modelar N/S real para el FETCH de
+instrucción necesita, como mínimo, que el ACCESO A DATOS comparta el
+MISMO rastreador de secuencialidad que el fetch (no uno aparte) --
+intentarlo con rastreadores separados, aunque parezca razonable,
+produce resultados que calzan en un microbenchmark y rompen otro.
+
+136/136 tests, 0 regresiones. Commit: "Fase 5: doble cobro de
+wait-state de ROM en DMA corregido (verificado, -282 ciclos); intento
+de N/S en el fetch revertido a propósito tras romper el fix de crt0
+ya verificado (documentado con precisión para no reintentarlo a
+ciegas)".

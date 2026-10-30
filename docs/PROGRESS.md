@@ -926,6 +926,30 @@ cerrarse del todo, así que puede haber glitches sutiles.
    aislados, no totales acumulados, para seguir cerrando el 0.13%
    restante).
 
+   **Continuación (misma fecha): dos fixes más -- uno real (doble
+   cobro de ROM en DMA), uno intentado y revertido a propósito
+   (N/S en el fetch, rompía el fix de crt0 ya verificado).** La
+   batería de 15 checkpoints reveló un salto de +127781 ciclos en un
+   tramo específico (un `memset` real de 40960 bytes dentro del
+   asignador de memoria). Encontrado y corregido: `dma.c` sumaba el
+   wait-state de ROM DOS veces (un término viejo de 2026-10-22,
+   redundante desde que `cycle_mem_access_extra()` aprendió a cubrir
+   ROM el 2026-10-23) -- impacto real: -282 ciclos, no la fuente del
+   salto grande. Un microbenchmark nuevo sobre el `memset` (mismo
+   método que crt0) mostró que distinguir N/S en el fetch de
+   instrucción SÍ da el resultado exacto ahí (14 ciclos, igual que
+   real) -- pero implementarlo ROMPIÓ el microbenchmark de crt0 ya
+   verificado (de 30/35 exacto a 22/29), confirmando (TERCERA vez en
+   dos sesiones distintas) que el acceso a datos y el fetch comparten
+   el mismo rastreador de secuencialidad real, y modelarlos por
+   separado produce resultados que calzan en un lugar y rompen otro.
+   **Revertido a propósito, documentado con precisión** (no en
+   silencio) para que una futura sesión no reintente la misma idea
+   sin ver este historial. Checkpoint general final: **689031 ciclos
+   (real=688402, brecha +629, ~0.091%)**. Sin cambio de
+   comportamiento en el crash conocido. Ver `docs/DECISIONS.md`
+   misma fecha. 136/136 tests, 0 regresiones.
+
    Historial completo de la investigación (ya resuelta, dejado como
    referencia de método):
 

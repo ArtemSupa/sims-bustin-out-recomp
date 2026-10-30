@@ -161,36 +161,39 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
      * wall-clock, esto hizo explotar g_cpu_cycles a miles de millones.
      * Solo el disparo INMEDIATO (una escritura real de CPU a CNT_H) es
      * trabajo nuevo que el modelo de ciclos no conocia todavia. */
-    /* Wait-state real de ROM (ver src/runtime/cycle_hook.h,
-     * cycle_rom_wait_extra() -- docs/DECISIONS.md 2026-10-22,
-     * calibracion): una transferencia de DMA que LEE de ROM paga el
-     * mismo sobrecargo real por unidad que pagaria la CPU leyendo esos
-     * mismos bytes con LDR/LDM -- GBATEK no distingue el origen del
-     * acceso a memoria para efectos de wait-states. Sin esto, las dos
-     * copias reales de crt0 (ROM->IWRAM/EWRAM, ~5.5KB+10KB, ver
-     * docs/HARDWARE.md) quedaban mucho mas rapidas que en hardware
-     * real -- el costo de ciclos de la CPU ejecutando instrucciones SI
-     * se corrigio (ver cycle_rom_wait_extra en el fetch), pero esta
-     * transferencia es trabajo de HARDWARE (el DMA controller), no
-     * instrucciones lifteadas, asi que necesita su propio cobro. */
-    uint32_t rom_extra_per_unit =
-        (src >= UINT32_C(0x08000000) && src < UINT32_C(0x0A000000)) ? cycle_rom_wait_extra() : 0u;
-    /* Wait-state real del DESTINO (y del origen, para regiones que no
-     * son ROM) -- mismo GBATEK "CPU Memory Access Cycles" ya usado para
-     * LOAD/STORE lifteados (ver cycle_mem_access_extra(), cycle_hook.h):
-     * el DMA es hardware real accediendo a memoria real, paga los mismos
-     * wait-states que pagaria la CPU por el mismo acceso -- GBATEK "DMA
-     * Transfers" no exceptua al controlador de DMA de esto. Hallazgo
-     * real (ver docs/DECISIONS.md 2026-10-22): el fill-DMA que limpia
-     * EWRAM completo al arranque (origen IWRAM fijo, destino EWRAM,
-     * ~63000 unidades de 32 bits) es, por si solo, la mayor parte del
-     * total de ciclos acumulados hasta la primera divergencia real de
-     * frame 1 -- cobrar solo el "2 ciclos por unidad" generico (sin el
+    /* Wait-state real del DESTINO Y DEL ORIGEN -- mismo GBATEK "CPU
+     * Memory Access Cycles" ya usado para LOAD/STORE lifteados (ver
+     * cycle_mem_access_extra(), cycle_hook.h): el DMA es hardware real
+     * accediendo a memoria real, paga los mismos wait-states que
+     * pagaria la CPU por el mismo acceso -- GBATEK "DMA Transfers" no
+     * exceptua al controlador de DMA de esto, y esto incluye ROM como
+     * origen (cycle_mem_access_extra ya tiene su propio rango para
+     * 0x08000000-0x0A000000, agregado 2026-10-23). Hallazgo real (ver
+     * docs/DECISIONS.md 2026-10-22): el fill-DMA que limpia EWRAM
+     * completo al arranque (origen IWRAM fijo, destino EWRAM, ~63000
+     * unidades de 32 bits) es, por si solo, la mayor parte del total
+     * de ciclos acumulados hasta la primera divergencia real de frame
+     * 1 -- cobrar solo el "2 ciclos por unidad" generico (sin el
      * wait-state real de EWRAM en el destino) lo subestimaba por un
-     * factor de ~3x en esa unica transferencia. */
+     * factor de ~3x en esa unica transferencia.
+     *
+     * CORREGIDO 2026-10-30: esta funcion tenia ademas un
+     * `rom_extra_per_unit` propio (agregado 2026-10-22, vía
+     * `cycle_rom_wait_extra()`), sumado APARTE de
+     * `cycle_mem_access_extra(src, ...)` cuando `src` era ROM --
+     * DOBLE COBRO desde que esta ultima aprendio a cubrir ROM por si
+     * misma (2026-10-23) sin que nadie sacara el termino viejo que ya
+     * quedaba redundante. Confirmado con la bateria de 15 checkpoints
+     * (`to_main_menu.csv`): entre `08027d54` y `0800d564` (el tramo
+     * real del escaneo de EEPROM, con DMAs reales desde ROM) la
+     * brecha contra hardware real saltaba de -45854 a +81927 ciclos
+     * -- un salto de ~127781 ciclos en un solo tramo, mucho mas grande
+     * que el ~0.13% ya cerrado en `cycle_hook.h` esta misma sesion.
+     * Quitado el termino viejo: `cycle_mem_access_extra(src, ...)` ya
+     * cubre ROM, EWRAM y el resto por si sola, sin ayuda. */
     uint32_t unit_size = (cnt_h & DMA_CNTH_32BIT) ? 4u : 2u;
     uint32_t dst_extra_per_unit = cycle_mem_access_extra(dst, unit_size);
-    uint32_t src_extra_per_unit = rom_extra_per_unit + cycle_mem_access_extra(src, unit_size);
+    uint32_t src_extra_per_unit = cycle_mem_access_extra(src, unit_size);
     uint64_t fifo_special_cost = 2 + (uint64_t)AUDIO_FIFO_REFILL_WORDS * (2u + src_extra_per_unit + dst_extra_per_unit);
     uint64_t generic_cost = 2 + (uint64_t)count * (2u + src_extra_per_unit + dst_extra_per_unit);
 
