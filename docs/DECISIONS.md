@@ -2,6 +2,87 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-11-23 — Efectos de color del PPU (BLDCNT/BLDY): causa raíz del bug de color reportado, encontrada y corregida
+
+**Contexto.** El usuario reportó (2026-10-30) errores de color en la
+pantalla de selección de idioma y en el logo de EA, confirmados contra
+una GBA física. Quedaron sin investigar al cerrar el proyecto. Al
+retomar, una revisión de prior art encontró un PR de un proyecto hermano
+de recomp de GBA que arreglaba exactamente un trío de carencias de PPU
+("el renderizado ocurría solo en VBlank para frames enteros, el orden de
+fondos estaba mal, los efectos de blend estaban ausentes y los fondos
+afines no estaban soportados"), lo que dio la hipótesis a verificar.
+
+**Diagnóstico, antes de escribir código de render.** Nueva herramienta
+`tools/trace/ppu_feature_probe.lua`: engancha las ESCRITURAS a los 28
+registros de PPU relevantes (no solo los lee — los parámetros afines,
+las ventanas, MOSAIC y BLDY son write-only en hardware real, así que
+leerlos de vuelta no es confiable) y registra en qué scanline ocurre cada
+una. Corrido 600 frames en BizHawk con cartucho limpio (se apartó un
+`.SaveRAM` del 2026-10-30, ver la lección ya documentada). Resultado:
+
+- **Cero uso de ventanas. Cero uso de mosaico. Modo de video siempre 0**
+  — o sea los fondos afines NUNCA se usan en este tramo. Las tres
+  carencias que parecían candidatas quedan descartadas por medición.
+- **`BLDCNT = 0x00bf` constante desde el frame 0**: efecto 2 (Brightness
+  Increase) con las 6 capas + backdrop como primer target.
+- **`BLDY` rampa de 16 a 0 entre los frames 30 y 46**, escrito en la
+  línea 168 (VBlank), un paso cada 2 frames: un fundido de entrada desde
+  blanco.
+- Las escrituras ocurren en VBlank, no por scanline — así que para ESTE
+  caso no hace falta renderizar por scanline.
+
+**Verificación cuantitativa antes de implementar.** Se aplicó la fórmula
+de GBATEK (`I = I + (31-I)*EVY/16`, en el espacio de 5 bits) a nuestro
+framebuffer del frame 40 y se comparó contra el real, probando los 17
+valores posibles de EVY: **EVY=6 salta a 86,07% de píxeles coincidentes
+exactos, contra 1,41% para todos los demás** — un pico único, sin
+ambigüedad. El 13,9% restante resultó ser pares de color intercambiados
+de forma simétrica con conteos casi idénticos (p.ej. `#8c5a84→#ad5aa5`
+206px y `#ad5aa5→#8c5a84` 206px), firma de contenido DESPLAZADO, no mal
+coloreado.
+
+**Decisión / implementación.** Módulo nuevo `src/runtime/blend.{h,c}`
+con Brightness Increase/Decrease, más un buffer de identidad de capa por
+píxel en el compositor (`g_layer`) para respetar la máscara de primer
+target de BLDCNT. `obj_render_sprite_ex()` (nueva, con
+`obj_render_sprite()` como wrapper fino) permite anotar qué píxeles
+escribió un sprite sin tocar la interfaz que ya testeaba
+`test_obj_render`.
+
+**Deferido explícitamente (no "olvidado"):** alpha blending (BLDCNT
+efecto 1). Requiere conservar el color de la capa que quedó DEBAJO de
+cada píxel, que el compositor descarta al componer — es un cambio de
+estructura, no una fórmula más. Este juego no lo usa nunca, así que no
+hay forma de verificarlo contra hardware real todavía. Si aparece, se
+avisa UNA vez por stderr y el frame queda sin efecto, en vez de
+renderizar algo incorrecto en silencio.
+
+**Resultado medido.** Alineando la fase de frame, **nuestro frame 38
+calza con el frame 40 real: de 98,6% de píxeles distintos a 12,1%**
+(todos los demás frames del barrido 30–50 siguen en 98,6%, o sea el
+calce es específico, no casual). El 12,1% residual es (a) fase de
+animación de las banderas que se deslizan y (b) ver el hallazgo menor
+abajo. **137/137 tests** (136 + `test_blend` nuevo), 0 regresiones.
+
+**Subproducto: medición limpia e independiente del desfase.** Que
+nuestro frame 38 calce con el real 40 mide el desfase acumulado en
+**exactamente 2 frames de adelanto** en la pantalla de selección de
+idioma — coincide con el ~2 ya documentado por otra vía, y ahora es
+reproducible con una sola corrida sin instrumentar nada.
+
+**Hallazgo menor, NO corregido a propósito.** El residuo incluye 243
+píxeles con `#848cc6 → #848cc5`, delta de 1 en un solo canal. No es
+render: ambos son el mismo color en BGR555 (16,17,24). `dump_screen()`
+en `tests/runtime/test_boot.c` expande 5→8 bits con replicación de bits
+(`(v<<3)|(v>>2)` → 198) mientras que BizHawk usa `v*255/31` → 197. El
+comentario de esa función afirma que coincide con `png_decode.py`, y
+**esa afirmación es falsa para algunos valores**: implica que los hashes
+de pantalla de `compare_boot_trace.py` no pueden calzar jamás, ni con un
+renderizador perfecto. Se deja anotado en vez de tocarlo en este commit
+porque cambiar la conversión cambia TODOS los hashes de pantalla y es un
+problema del arnés de comparación, no del renderizador.
+
 ## 2026-10-18 — Leyendo p-code: `0 - X` (negación aritmética) no es `~X` (NOT bitwise)
 
 **No es una decisión de arquitectura, es una lección de lectura de

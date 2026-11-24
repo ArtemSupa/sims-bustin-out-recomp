@@ -22,6 +22,7 @@ add_executable(sims_recomp
     src/runtime/bg_render.c
     src/runtime/obj_render.c
     src/runtime/compositor.c
+    src/runtime/blend.c
     src/runtime/input.c
 )
 # src/runtime/irq_service.c todavia no se linkea aca: irq_service() llama
@@ -367,6 +368,7 @@ add_executable(test_compositor
     src/runtime/bg_render.c
     src/runtime/obj_render.c
     src/runtime/compositor.c
+    src/runtime/blend.c
 )
 target_include_directories(test_compositor PRIVATE src/runtime)
 target_compile_definitions(test_compositor PRIVATE
@@ -377,6 +379,27 @@ else()
     target_compile_options(test_compositor PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME compositor COMMAND test_compositor)
+
+add_executable(test_blend
+    tests/runtime/test_blend.c
+    src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/cycle_hook.c
+    src/runtime/save.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+    src/runtime/audio.c
+    src/runtime/blend.c
+)
+target_include_directories(test_blend PRIVATE src/runtime)
+target_compile_definitions(test_blend PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_blend PRIVATE /W4)
+else()
+    target_compile_options(test_blend PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME blend COMMAND test_blend)
 
 add_executable(test_input
     tests/runtime/test_input.c
@@ -505,6 +528,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/runtime/bg_render.c
         src/runtime/obj_render.c
         src/runtime/compositor.c
+        src/runtime/blend.c
         src/runtime/input.c
         src/runtime/scheduler.c
         src/runtime/dispatch_hook.c
@@ -548,6 +572,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/runtime/bg_render.c
         src/runtime/obj_render.c
         src/runtime/compositor.c
+        src/runtime/blend.c
         src/runtime/input.c
         src/runtime/scheduler.c
         src/runtime/dispatch_hook.c

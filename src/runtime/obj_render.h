@@ -56,4 +56,17 @@
  */
 void obj_render_sprite(int obj_index, uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]);
 
+/* Igual que obj_render_sprite(), pero además anota en `layer_out` (si no
+ * es NULL) qué píxeles escribió realmente este sprite, con el valor
+ * BLEND_LAYER_OBJ. El compositor lo necesita para los efectos de color:
+ * BLDCNT selecciona POR CAPA a qué píxeles se les aplica el efecto, así
+ * que hay que saber qué capa quedó arriba en cada píxel (ver
+ * src/runtime/blend.h). Se pasa el valor por parámetro en vez de incluir
+ * blend.h acá para no acoplar el renderizador de sprites al módulo de
+ * efectos de color. */
+void obj_render_sprite_ex(int obj_index,
+                          uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
+                          uint8_t layer_out[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
+                          uint8_t layer_value);
+
 #endif /* RECOMP_OBJ_RENDER_H */

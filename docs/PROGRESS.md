@@ -2,6 +2,43 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## REABIERTO (2026-11-23) — primer bug del cierre, resuelto
+
+El usuario decidió retomar el proyecto. Se hizo primero una revisión de
+marco teórico y prior art (ver `docs/DECISIONS.md` misma fecha), que
+reubicó el diagnóstico, y después se atacó el más acotado de los dos
+bugs pendientes del cierre.
+
+**RESUELTO: el bug de color reportado contra GBA física.** Era la
+ausencia total de efectos de color del PPU (`BLDCNT`/`BLDY`) — no
+existía ni un `#define` para esos registros en todo `src/`. Medido con
+una herramienta nueva (`tools/trace/ppu_feature_probe.lua`, que engancha
+las ESCRITURAS a 28 registros de PPU porque muchos son write-only en
+hardware real): el juego usa `BLDCNT=0x00bf` (Brightness Increase) de
+forma constante y rampa `BLDY` de 16 a 0 entre los frames 30 y 46, un
+fundido de entrada desde blanco. Implementado en `src/runtime/blend.{h,c}`
+más un buffer de identidad de capa en el compositor. **La pantalla de
+selección de idioma pasó de 98,6% de píxeles distintos del hardware real
+a 12,1%**, y ese residuo es fase de animación, no color. **137/137
+tests**, 0 regresiones. Alpha blending queda deferido explícitamente
+(este juego no lo usa; avisa una vez en vez de inventar color).
+
+**Tres carencias de PPU descartadas POR MEDICIÓN**, no por suposición:
+en 600 frames reales el juego no usa ventanas, ni mosaico, ni fondos
+afines (modo de video siempre 0), y escribe los registros en VBlank, no
+por scanline.
+
+**Subproducto útil:** que nuestro frame 38 calce con el frame 40 real
+mide el desfase acumulado en exactamente **2 frames de adelanto**, de
+forma reproducible y sin instrumentar nada.
+
+**Sigue abierto:** el crash de "voz 8" (ver abajo) y el logo de EA, que
+no se alcanza sin confirmar el idioma. La hipótesis más fuerte para
+"voz 8" ya NO es el modelo de ciclos sino un problema de límites de
+función en IWRAM — el driver m4a comparte deliberadamente el epílogo de
+otra función vía `BX`, un bug de lifter conocido y ya resuelto por un
+proyecto hermano (detalle en `docs/DECISIONS.md` 2026-11-23).
+
 ## CIERRE DEL PROYECTO (2026-10-30)
 
 **El usuario decidió cerrar el proyecto el 2026-10-30, tras varias
