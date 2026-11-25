@@ -2,6 +2,44 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — "VOZ 8" RESUELTO: era un flag de modo ARM/Thumb
+
+**El bloqueador principal del cierre está resuelto.**
+`symbols/functions.csv` declaraba `030009b0` como THUMB; **es ARM**.
+Decodificar 156 bytes de ARM como Thumb producía basura que terminaba en
+un tail-call incondicional a una función espuria (`030004da`, que
+arrancaba 2 bytes dentro de una instrucción ARM real), cuyo `0xff1e` —
+en realidad la mitad baja de `bxne lr` — se leía como un `BL` Thumb
+suelto con offset `0xe3c`. De ahí salían el salto a `0x03001c1c`, el
+`r12` heredado y el `dispatch_call(0)`. **Los seis eslabones eran
+artefactos de ese único flag.**
+
+Confirmado por tres vías independientes: los bytes crudos (prólogo ARM
+`e92d4ff0 = push {r4-r11,lr}`), hardware real (en 900 frames ejecuta
+`030009b0` 903 veces pero `0x03001c1c` **cero** veces), y los registros
+de entrada de nuestro runtime, que ahora coinciden exacto con los
+reales. Detalle completo en `docs/DECISIONS.md` misma fecha.
+
+Corregido: las 3 funciones de IWRAM con el modo mal (`030009b0`,
+`03002900`, `03007390`) pasan a ARM; `030009b0` además 156 → 260 bytes.
+Eliminadas una entrada espuria y una duplicada (460 → 458).
+`func_030009b0.c` re-lifteada de 33 a 663 líneas, **sin un solo
+`dispatch_call`**. **137/137 tests, 0 regresiones**; `to_main_menu.csv`
+y el arranque sin input siguen completando 900 frames.
+
+**Herramienta nueva: `tools/trace/shared_tail_probe.lua`** — engancha
+EJECUCIÓN en hardware real y vuelca registros; direcciones configurables
+por `STP_ADDRS`. Es la forma de contestar "¿hardware real pasa por acá, y
+con qué registros?", y fue lo que destrabó esto.
+
+**Bug nuevo destapado (caracterizado, no corregido):** con
+`to_espanol.csv` el camino español ahora **pasa la confirmación de
+idioma** y llega limpio al frame 190; en el 191 se vuelve
+patológicamente lento porque `func_03000afc` (limpieza del buffer del
+mixer) recibe `r0 = 0x1929559C`, fuera del mapa de memoria. Referencia
+ya medida en hardware real para el próximo paso: debe ser
+`r0 = 0x0300115C`, `r1 = 0x114`, una vez por frame.
+
 ## REABIERTO (2026-11-23) — primer bug del cierre, resuelto
 
 El usuario decidió retomar el proyecto. Se hizo primero una revisión de

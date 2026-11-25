@@ -2,6 +2,127 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-11-25 — "Voz 8": causa raíz encontrada. Era un flag de modo ARM/Thumb mal puesto, no el modelo de ciclos
+
+**Resultado en una línea:** `symbols/functions.csv` declaraba
+`030009b0` como THUMB; **es ARM**. Los seis eslabones de la cadena del
+crash eran artefactos de ese único flag.
+
+### Cómo se llegó
+
+La revisión de prior art (entrada anterior) predijo la *clase* de bug —
+límites/modo de función en el driver m4a, no timing — citando un PR de un
+recomp hermano sobre el mismo driver. El mecanismo concreto resultó ser
+distinto del de ese PR (modo equivocado, no epílogo compartido), pero la
+reubicación del diagnóstico fue correcta y es lo que hizo mirar acá.
+
+### Evidencia, en tres vías independientes
+
+**1. Los bytes crudos.** En `0x030009b0`: `e92d4ff0` =
+`push {r4-r11, lr}`, el prólogo ARM clásico, seguido de
+`ldr r5,[r0,#8]` / `ldr r6,[r0,#0x14]` / `ldrh r7,[r0,#0x1c]`. Los 39
+words del cuerpo tienen nibble de condición ARM válido, todos `E`.
+
+**2. De dónde salía el misterioso `+0xe3c`.** Decodificando como ARM:
+```
+030004d8:  18bd4000  = popne {lr}
+030004dc:  112fff1e  = bxne  lr
+```
+El halfword `0xff1e` de `030004dc` es la mitad BAJA de `bxne lr`. Leído
+como Thumb parece la mitad baja suelta de un `BL`, cuyo offset sería
+`(0x71e << 1) = 0xe3c`. **Esa instrucción nunca existió.**
+`FUN_030004da` (THUMB, 10 bytes) era espuria: arrancaba 2 bytes dentro
+de la instrucción ARM de `030004d8`.
+
+**3. Hardware real** (BizHawk, cartucho limpio, 900 frames, input
+`to_espanol.csv`; herramienta nueva `tools/trace/shared_tail_probe.lua`,
+que engancha EJECUCIÓN y vuelca registros):
+
+| dirección | sin input | con input |
+|---|---|---|
+| `030009b0` | 0 | **903** |
+| `03000c48` (mixer) | 875 | 865 |
+| `03001ba0` (IRQ) | 1979 | 1957 |
+| `030004dc` | 0 | **1** |
+| `03001c1c` | 0 | **0** |
+
+### Hipótesis previas que esto REFUTA
+
+- *"Código compartido entre audio e IRQ; `0x03001c1c` es una cola
+  compartida deliberada"*: **falsa**. Hardware real no ejecuta esa
+  dirección ni una vez en 900 frames, con o sin input.
+- *"`lr` queda fijo en `0x03000de0` en el sitio real de llamada"*: el
+  valor era correcto pero estaba **atribuido a la función equivocada**
+  (es el `lr` de `030009b0`, no el de `030004da`). En la única ejecución
+  real de `030004dc`, `lr = 0x020008B4`.
+- *"`channel_struct[+0x14]` es la posición de reproducción PCM"*:
+  **falsa** por dos vías — en M4A real `+0x14` es `rhythmPan`, y el
+  acceso es un `ldr` de 32 bits, así que `r0` no es un `SoundChannel`.
+- *"El crash se debe al desfase acumulado de ~2 frames"*: el desfase
+  existe y está medido, pero **no es la causa de este crash**.
+
+### Barrido sistemático
+
+Se chequearon TODAS las funciones de IWRAM comparando el prólogo real
+contra el modo declarado. Tres con el modo mal, las tres declaradas
+THUMB con prólogo ARM `stmdb sp!`: `030009b0`, `03002900`, `03007390`.
+
+### Corrección aplicada
+
+- `symbols/functions.csv`: las 3 pasan a ARM. `030009b0` además corrige
+  el tamaño, 156 → **260** bytes (el tamaño viejo era consecuencia del
+  modo mal).
+- Eliminada `030004da` (espuria) y una entrada duplicada de `030004b4`
+  con tamaño 2 (una función ARM no puede medir 2 bytes). 460 → 458.
+- Re-sembradas en Ghidra con `ReseedFunctionAt.java`. **Backup del
+  proyecto de Ghidra ANTES**, por el incidente documentado del
+  2026-10-20.
+- Hubo que borrar un artefacto `tmp_slot0d` (THUMB, 4 bytes) en
+  `0x03000aae`, resto de sondeos de sesiones viejas: estaba clavado
+  dentro de la palabra ARM de `0x03000aac`, partiéndola, y por eso
+  Ghidra calculaba 252 en vez de 260. Es exactamente el riesgo que
+  advierte la memoria del proyecto sobre re-sembrar para sondear.
+- `func_030009b0.c` re-lifteada: de 33 a **663 líneas**, y **sin un solo
+  `dispatch_call` ni llamada a otra función** — es una hoja. La cadena
+  del crash queda estructuralmente eliminada.
+
+**IMPORTANTE, para quien siga:** el export de Ghidra (`ExportFunctionsCsv`)
+**NO preserva la curación manual** del CSV — propone `_user_irq_handler`
+148 (curado: 296) y `0801f680` 342 (curado: 454), ambas correcciones
+deliberadas y documentadas. Nunca sobreescribir `symbols/functions.csv`
+en bloque con ese export; editar quirúrgicamente.
+
+### Verificación
+
+- **137/137 tests**, 0 regresiones.
+- `to_main_menu.csv` 900 frames: sigue completando (4,2 s) — sin
+  regresión en el camino que ya funcionaba.
+- Sin input, 900 frames: sigue completando.
+- Registros de entrada a `030009b0` en nuestro runtime:
+  `r0=020008b4 r1=0300115c r2=0000006c` — **coinciden exacto con
+  hardware real**. Pila balanceada (delta de `sp` = 0).
+
+### Bug NUEVO que esto destapa (no corregido, caracterizado)
+
+Con `to_espanol.csv`, el camino español ahora **pasa la confirmación de
+idioma** (que es donde la documentación previa ubicaba el crash) y llega
+limpio hasta el frame 190; en el **frame 191** se vuelve patológicamente
+lento. Causa inmediata, por backtrace de gdb: `func_03000afc` (el loop
+de limpieza del buffer del mixer, `stmia r0!, {r2-r5}`) recibe
+`r0 = 0x1929559C`, una dirección que no existe en el mapa del GBA.
+
+Valores de referencia ya medidos en hardware real para el próximo paso:
+`03000afc` corre una vez por frame con **`r0 = 0x0300115C`** (IWRAM) y
+**`r1 = 0x114`**. O sea el puntero al buffer de mezcla se corrompe en
+algún punto entre el frame 190 y el 191, aguas abajo de una entrada a
+`030009b0` que ya se verificó correcta.
+
+Nota de honestidad: no se corrió `to_espanol.csv` ANTES de este cambio,
+así que la comparación "antes crasheaba en la confirmación" viene de la
+documentación del proyecto, no de una medición propia de esta sesión. Lo
+que sí está verificado por inspección es que la cadena del crash ya no
+puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
+
 ## 2026-11-23 — Efectos de color del PPU (BLDCNT/BLDY): causa raíz del bug de color reportado, encontrada y corregida
 
 **Contexto.** El usuario reportó (2026-10-30) errores de color en la
