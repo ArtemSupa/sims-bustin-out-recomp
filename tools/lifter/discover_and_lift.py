@@ -120,6 +120,55 @@ def check_mode_against_bytes(addr: int, want_arm: bool) -> str | None:
     return None
 
 
+def check_not_return_address(addr: int, want_arm: bool) -> str | None:
+    """Chequeo de seguridad: żla direccion es la DIRECCION DE RETORNO de
+    un `bl` que esta justo antes?
+
+    Por que existe (ver docs/DECISIONS.md 2026-11-25): sembrar
+    `0x08000698` -- que es la instruccion siguiente a un `bl`, dentro de
+    un loop -- costo horas. No es un punto de entrada de nada; se
+    lifteo como funcion con `--range-start`, el C generado entro
+    salteando el prologo pero ejecutando el epilogo, y eso desbordo la
+    pila hasta pasarse del tope de IWRAM. De ahi salio el menu
+    principal congelado.
+
+    Una direccion asi aparece pedida por `dispatch_call` cuando el
+    lifter emite mal un retorno (despacha a `lr` en vez de retornar).
+    La respuesta correcta nunca es sembrarla: es arreglar el retorno.
+    """
+    rom = ROOT / "rom" / "baserom.gba"
+    if addr < 0x08000000 or not rom.exists():
+        return None
+    off = addr - 0x08000000
+    if off < 4:
+        return None
+    with open(rom, "rb") as f:
+        f.seek(off - 4)
+        prev = f.read(4)
+    if len(prev) < 4:
+        return None
+
+    if want_arm:
+        if (addr % 4) == 0:
+            w = int.from_bytes(prev, "little")
+            # BL de ARM: cond != 0xF y bits 27-24 == 0b1011.
+            if ((w >> 28) & 0xF) != 0xF and ((w >> 24) & 0x0F) == 0x0B:
+                return (f"los 4 bytes antes de 0x{addr:08x} son un `bl` de ARM "
+                        f"({w:08x}): esta direccion es su RETORNO, no una funcion.")
+        return None
+
+    hi = int.from_bytes(prev[0:2], "little")
+    lo = int.from_bytes(prev[2:4], "little")
+    # Par BL de Thumb: mitad alta 0xF000-0xF7FF, mitad baja 0xF800-0xFFFF
+    # (o 0xE800-0xEFFF para BLX).
+    if 0xF000 <= hi <= 0xF7FF and (0xF800 <= lo <= 0xFFFF or 0xE800 <= lo <= 0xEFFF):
+        return (f"los 4 bytes antes de 0x{addr:08x} son un par `bl` de THUMB "
+                f"({hi:04x} {lo:04x}): esta direccion es su RETORNO, no una funcion. "
+                f"Casi seguro el lifter emitio mal un retorno (despacho a `lr` en vez "
+                f"de `return`) -- hay que arreglar ESO, no sembrar esta direccion.")
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("address", help="Direccion hex (con o sin 0x) reportada por dispatch_call")
@@ -134,7 +183,7 @@ def main() -> int:
     thumb = 0 if args.arm else 1
     ghidra_dir = Path(args.ghidra_dir) if args.ghidra_dir else default_ghidra_dir()
 
-    objection = check_mode_against_bytes(addr, args.arm)
+    objection = check_mode_against_bytes(addr, args.arm) or check_not_return_address(addr, args.arm)
     if objection and not args.force_mode:
         print(f"ERROR de modo: {objection}", file=sys.stderr)
         print("No se siembra nada. Revisar los bytes a mano; si de verdad corresponde, "

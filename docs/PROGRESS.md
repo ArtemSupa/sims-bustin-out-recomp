@@ -2,6 +2,41 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — El menu responde y se puede ENTRAR A CREAR UN SIM
+
+Confirmado por el usuario con teclado fisico: el menu ya responde a las
+flechas, pero cualquier opcion elegida crasheaba. Resuelto.
+
+Reproducido con `tools/trace/inputs/to_menu_select.csv` (= `to_title_start`
++ A en el frame 1050). Era otra vez el `abort()` de `dispatch_call` ante
+direcciones nunca catalogadas: **24 funciones nuevas** descubiertas y
+lifteadas (470 → 494), casi todas por el loop automatico.
+
+Una necesito tratamiento manual: `0x0802816c` ramifica hacia adelante a
+la cola compartida de `0x0802822e`, asi que se lifteo con
+`--range-end 08028234`. Uso LEGITIMO del mecanismo de rango, a
+diferencia del caso de `0x08000698`: aca la cola compartida esta
+DESPUES de la entrada, no se saltea ningun prologo. El aviso de pila
+confirmo que no hay desbalance (0 avisos).
+
+**Resultado: `test_boot` entra a la creacion de personaje** — pantalla
+"Nome del Sim" con el teclado en pantalla, el selector de avatar y el
+boton "Fatto". Los cinco caminos completan sin abortar y con cero
+avisos de pila. 137/137 tests.
+
+**Guarda nueva en `discover_and_lift.py`:** rechaza sembrar una
+direccion que sea la **direccion de retorno de un `bl` inmediatamente
+anterior** (par BL de Thumb o `bl` de ARM en los 4 bytes previos). Es
+exactamente el error que causo el menu congelado. Validada contra los
+casos conocidos: objeta `0x08000698` (el bug real) y deja pasar las
+funciones legitimas.
+
+**Deuda latente anotada:** la guarda tambien marca `0x0802822e`, que
+esta en el CSV desde el descubrimiento anterior. Es una cola compartida
+a la que `func_080280f0` cae por fallthrough. Hoy no rompe nada (0
+avisos de pila, menu animado), pero es de la misma familia y conviene
+revisarla cuando se toque esa zona.
+
 ## (2026-11-25) — RESUELTO: el menu principal se anima
 
 Era la heuristica de "retorno vs despacho" de `tools/lifter/codegen.py`.
