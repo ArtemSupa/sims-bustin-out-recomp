@@ -70,16 +70,80 @@ def write_rows(rows: list[tuple[int, str, int, str]]) -> None:
             w.writerow([f"{addr:08x}", mode, size, name])
 
 
+def check_mode_against_bytes(addr: int, want_arm: bool) -> str | None:
+    """Chequeo de seguridad de MODO, previo a sembrar nada.
+
+    Por que existe (ver docs/DECISIONS.md 2026-11-25): sembrar una
+    direccion con el modo equivocado fue la causa raiz del bloqueador
+    historico de este proyecto -- `030009b0` estaba declarada THUMB
+    siendo ARM, y los 156 bytes de ARM leidos como Thumb produjeron una
+    cadena de basura que terminaba en `dispatch_call(0)`, el crash que
+    se persiguio durante semanas creyendolo un problema del modelo de
+    ciclos. En la misma sesion el loop automatico volvio a sembrar mal
+    `03000728` (prologo ARM, sembrada THUMB). No es un riesgo teorico.
+
+    Devuelve None si no hay objecion, o un mensaje si el modo pedido
+    contradice los bytes reales. Solo mira direcciones de ROM, que es lo
+    unico que se puede leer sin un dump: para IWRAM avisa que no pudo
+    chequear, en vez de callarse.
+    """
+    if addr < 0x08000000:
+        return None  # IWRAM: sin dump no hay con que chequear.
+    rom = ROOT / "rom" / "baserom.gba"
+    if not rom.exists():
+        return None
+    off = addr - 0x08000000
+    with open(rom, "rb") as f:
+        f.seek(off)
+        raw = f.read(4)
+    if len(raw) < 4:
+        return None
+    word = int.from_bytes(raw, "little")
+    half = int.from_bytes(raw[:2], "little")
+
+    if want_arm and (addr % 4) != 0:
+        return (f"0x{addr:08x} no esta alineada a 4 bytes: no puede ser el inicio "
+                f"de una funcion ARM.")
+
+    # Prologos inequivocos. `stmdb sp!,{..}` y `mov r12,sp` (APCS de
+    # ARM-ADS, el compilador real de la libreria de sonido de este juego).
+    arm_prologue = ((word & 0x0FFF0000) == 0x092D0000
+                    or word == 0xE1A0C00D
+                    or (word & 0x0FFFFFFF) == 0x052DE004)
+    thumb_prologue = (half & 0xFE00) == 0xB400  # push {..}
+
+    if want_arm and thumb_prologue and not arm_prologue:
+        return (f"0x{addr:08x} empieza con un `push` THUMB ({half:04x}) pero se pidio --arm.")
+    if (not want_arm) and arm_prologue and (addr % 4) == 0:
+        return (f"0x{addr:08x} empieza con un prologo ARM ({word:08x}) pero se va a sembrar "
+                f"como THUMB (el default). Si es ARM de verdad, pasar --arm.")
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("address", help="Direccion hex (con o sin 0x) reportada por dispatch_call")
     ap.add_argument("--arm", action="store_true", help="Modo ARM en vez de THUMB (default)")
+    ap.add_argument("--force-mode", action="store_true",
+                    help="Sembrar aunque el prologo real contradiga el modo pedido "
+                         "(ultimo recurso: el chequeo acerto en todos los casos reales vistos)")
     ap.add_argument("--ghidra-dir", default=None)
     args = ap.parse_args()
 
     addr = int(args.address, 16)
     thumb = 0 if args.arm else 1
     ghidra_dir = Path(args.ghidra_dir) if args.ghidra_dir else default_ghidra_dir()
+
+    objection = check_mode_against_bytes(addr, args.arm)
+    if objection and not args.force_mode:
+        print(f"ERROR de modo: {objection}", file=sys.stderr)
+        print("No se siembra nada. Revisar los bytes a mano; si de verdad corresponde, "
+              "re-correr con --force-mode.", file=sys.stderr)
+        return 1
+    if addr < 0x08000000:
+        print(f"AVISO: 0x{addr:08x} esta en IWRAM -- no se pudo chequear el modo contra los "
+              f"bytes (hace falta un dump). Verificar a mano que {'ARM' if args.arm else 'THUMB'} "
+              f"sea correcto.", file=sys.stderr)
 
     rows = load_rows()
     if any(a == addr for a, _, _, _ in rows):

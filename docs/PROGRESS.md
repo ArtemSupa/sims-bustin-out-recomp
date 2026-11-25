@@ -2,6 +2,43 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — EL JUEGO LLEGA AL MENU PRINCIPAL
+
+**Confirmado por el usuario corriendo `sims_play.exe` con teclado
+fisico:** llega a la pantalla de titulo, "se veia muy fluido y sin los
+errores graficos que tenia antes", y ahi crasheaba al apretar Start.
+Ese crash tambien quedo resuelto.
+
+Reproducido de forma determinista (nuevo `tools/trace/inputs/to_title_start.csv`
+= `to_espanol` + START en el frame 950). Esperar en el titulo sin
+apretar nada NO crashea (1800 frames limpios); el crash era al apretar
+Start, y era el `abort()` de `dispatch_call` ante direcciones nunca
+catalogadas.
+
+Resueltas 8 direcciones con el flujo existente. Dos necesitaron
+intervencion manual, las dos de la misma clase de siempre:
+- **`0x03000728`**: el loop automatico la sembro THUMB; tiene prologo
+  ARM (`e92d4ff0`). Re-sembrada ARM, 152 bytes — y `0x03000728+152`
+  cae exacto donde empieza la funcion siguiente.
+- **`0x08000698`**: no es un inicio de funcion sino un punto de entrada
+  SECUNDARIO dentro de `FUN_08000618`. Lifteada con
+  `--range-start 08000618 --range-end 080008a0`. De paso quedo probado
+  que `FUN_08000618` estaba sub-dimensionada (562 → **648** bytes), por
+  un `CBRANCH` en `080007ee` que salta fuera de los 562 declarados.
+
+**Defensa nueva en `discover_and_lift.py`:** chequea el prologo real
+contra el modo pedido ANTES de sembrar, y se niega si se contradicen
+(`--force-mode` para saltearlo). Para direcciones de IWRAM avisa que no
+pudo chequear en vez de callarse. Esta clase de bug causo el bloqueador
+historico del proyecto y volvio a aparecer dos veces en el loop de hoy.
+
+**Resultado: `test_boot` llega al MENU PRINCIPAL** ("Crea un Sim /
+Carica un Sim / Opzioni / Collegamento"), renderizando correctamente.
+Es el punto mas lejano del proyecto — el record anterior era el splash
+de Maxis. 137/137 tests; los cuatro caminos (sin input, `to_main_menu`,
+`to_espanol`, `to_title_start`) completan sin abortar; determinismo
+verificado.
+
 ## (2026-11-25) — FRAME 191 RESUELTO + logo de EA correcto + pantalla de título
 
 **El camino español completa los 900 frames, pasa el logo de EA y llega
