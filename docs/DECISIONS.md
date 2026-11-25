@@ -123,6 +123,74 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuación 2) — Auditoría de `symbols/functions.csv`: resultado negativo valioso, y una corrección de premisa importante
+
+Tras encontrar que "voz 8" era UN flag de modo mal puesto, se auditaron
+las 458 entradas buscando más casos de la misma clase. Herramienta
+nueva y reproducible: `tools/analysis/audit_symbols.py`.
+
+### Corrección de premisa (lo más importante de esta entrada)
+
+**El lifter NO lee `symbols/functions.csv` para decidir modo ni tamaño.**
+Usa el cuerpo y el contexto `TMode` guardados en el proyecto de Ghidra.
+Verificado con dos casos concretos:
+
+- `func_03000024` está declarada **THUMB** en el CSV y aun así se lifteó
+  como **ARM** — correctamente (`r1 | 0x8000`, `mem_write16`, que es la
+  lectura ARM de esos bytes).
+- `func_08000d94` tiene un `size_bytes` (146) que corta su epílogo, y
+  aun así el C generado **sí** incluye el `pop {r0}` y el `bx r0`.
+
+Consecuencia: auditar el CSV detecta desprolijidad de contabilidad, no
+bugs del lifter. Para auditar lo que el lifter realmente ve hay que
+correr la auditoría sobre el export de Ghidra (`--csv`). El modo del CSV
+solo importa de verdad al SEMBRAR una función nueva.
+
+Esto también precisa qué arregló realmente el fix de "voz 8": el cambio
+en el CSV fue contabilidad; **lo que arregló el bug fue re-sembrar en
+Ghidra con `ReseedFunctionAt.java`**, que limpió el listado y volvió a
+desensamblar en ARM.
+
+### Resultados
+
+**Cero errores de modo**, ni en el CSV curado ni en el export de Ghidra.
+El caso de `030009b0` era único. Es un resultado negativo, pero cierra
+una línea entera de sospecha.
+
+**Dos solapamientos, ambos legítimos:** `03000024` dentro de
+`03000004`, y `03001c1c` dentro de `_user_irq_handler`. Son puntos de
+entrada SECUNDARIOS al cuerpo de otra función, un patrón real de este
+código (el segundo está confirmado desde hace sesiones). La herramienta
+los reporta como ALTA con la advertencia de no corregirlos a ciegas.
+
+**~105 funciones con `size_bytes` que corta el epílogo.** Al principio
+pareció un problema sistémico grave — es la misma forma que los bugs ya
+corregidos a mano de `0801f680` (342→454) y `_user_irq_handler`
+(318→296). **No lo es**, por la corrección de premisa de arriba: el
+lifter ignora ese campo. Queda como deuda cosmética. El único consumidor
+real de `size_bytes` es el chequeo de seguridad de
+`discover_and_lift.py` al agregar funciones nuevas, que queda degradado
+por estos valores viejos.
+
+### Limpieza aplicada al proyecto de Ghidra
+
+Se borraron 5 artefactos `tmp_*` de sondeos de sesiones anteriores
+(`tmp_reset_zone` 03000430, `tmp_real_check` 030004da, `tmp_slot0`
+03000728, `tmp_irq_tail2` 03001ca0, `tmp_irq_tail` 03001ec8). Ninguno
+estaba en el CSV curado. **No son inocuos:** hoy mismo `tmp_slot0d` en
+`0x03000aae` — un THUMB de 4 bytes clavado dentro de una palabra ARM —
+hizo que Ghidra midiera `030009b0` en 252 en vez de 260. Es el riesgo
+que la memoria del proyecto ya advertía sobre re-sembrar para sondear.
+Tras la limpieza desaparece el único hallazgo ALTA de modo del export.
+
+**Hallazgo lateral sin perseguir:** `tmp_slot0` estaba en `0x03000728`,
+que tiene un prólogo ARM real (`e92d4ff0`) y cae en un hueco de 152
+bytes sin reclamar entre `030006a4` y `030007c0` — probablemente haya
+ahí una función real nunca catalogada.
+
+137/137 tests, 0 regresiones (no se re-lifteó nada: la limpieza de
+Ghidra no cambia el C generado hasta que alguien re-liftee).
+
 ## 2026-11-25 (continuación) — El cuelgue del frame 191: acotado con precisión, sin resolver
 
 Investigación del bug que destapó el fix de "voz 8". **No está resuelto.**

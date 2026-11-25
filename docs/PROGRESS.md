@@ -2,6 +2,39 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — Auditoría de `symbols/functions.csv`
+
+Herramienta nueva: **`tools/analysis/audit_symbols.py`** (reproducible,
+solo reporta, no modifica nada).
+
+**Corrección de premisa importante: el lifter NO lee este CSV para
+decidir modo ni tamaño** — usa el cuerpo y el `TMode` del proyecto de
+Ghidra. Verificado: `func_03000024` está declarada THUMB y se lifteó
+como ARM (bien), y `func_08000d94` tiene un `size_bytes` que corta su
+epílogo y el C generado igual lo incluye. O sea auditar el CSV detecta
+contabilidad desprolija, no bugs del lifter; para auditar lo que el
+lifter ve hay que correrlo sobre el export de Ghidra (`--csv`). Esto
+también precisa qué arregló el fix de "voz 8": el cambio en el CSV fue
+contabilidad, **lo que arregló el bug fue re-sembrar en Ghidra**.
+
+**Cero errores de modo** en las 458 entradas ni en el export de Ghidra:
+el caso de `030009b0` era único. Resultado negativo, pero cierra una
+línea de sospecha entera.
+
+Dos solapamientos, ambos **legítimos** (puntos de entrada secundarios:
+`03000024` dentro de `03000004`, `03001c1c` dentro de
+`_user_irq_handler`). ~105 `size_bytes` que cortan el epílogo: deuda
+cosmética, no afecta el lifting; su único consumidor real es el chequeo
+de seguridad de `discover_and_lift.py`.
+
+**Limpieza:** borrados 5 artefactos `tmp_*` de sondeos viejos del
+proyecto de Ghidra. No son inocuos — hoy uno de ellos hizo medir
+`030009b0` en 252 en vez de 260. Hallazgo lateral sin perseguir: hay un
+prólogo ARM real en `0x03000728`, en un hueco de 152 bytes sin
+reclamar; probablemente una función nunca catalogada.
+
+137/137 tests, 0 regresiones.
+
 ## (2026-11-25) — "VOZ 8" RESUELTO: era un flag de modo ARM/Thumb
 
 **El bloqueador principal del cierre está resuelto.**
