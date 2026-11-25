@@ -105,9 +105,9 @@ int main(void) {
     set_bg_tile_pixel(1u, 0u, 1, 0, 2u); /* BG1: tile0 pixel(1,0) opaco (BG0 transparente ahí) */
     memset(g_fb, 0xAA, sizeof(g_fb));
     compositor_render_frame(g_fb);
-    CHECK("prioridad: BG0 (prioridad0) gana en (0,0)", g_fb[0][0], 0xB000u);
+    CHECK("prioridad: BG0 (prioridad0) gana en (0,0)", g_fb[0][0], 0x3000u);
     CHECK("transparencia real: BG1 se ve en (1,0) donde BG0 es transparente",
-          g_fb[0][1], 0xB111u);
+          g_fb[0][1], 0x3111u);
 
     /* --- Escenario C: empate BG0 vs sprite, misma prioridad -> gana
      * el sprite (GBATEK). --- */
@@ -121,7 +121,7 @@ int main(void) {
     set_oam(0, 0u /*Y=0*/, 0u /*X=0*/, 0u /*tile0, prioridad0*/);
     memset(g_fb, 0xAA, sizeof(g_fb));
     compositor_render_frame(g_fb);
-    CHECK("empate BG vs OBJ: gana el sprite en (0,0)", g_fb[0][0], 0xC111u);
+    CHECK("empate BG vs OBJ: gana el sprite en (0,0)", g_fb[0][0], 0x4111u);
 
     /* --- Escenario D: 2 sprites, prioridad distinta (gana prioridad0)
      * y, a igual prioridad, gana el índice OAM más bajo. --- */
@@ -136,7 +136,7 @@ int main(void) {
     memset(g_fb, 0xAA, sizeof(g_fb));
     compositor_render_frame(g_fb);
     CHECK("prioridad entre sprites: gana prioridad0 (indice0) sobre prioridad2 (indice1)",
-          g_fb[10][10], 0xD000u);
+          g_fb[10][10], 0x5000u);
 
     clear_all();
     mem_write16(REG_DISPCNT, 0x1000u);
@@ -149,7 +149,7 @@ int main(void) {
     memset(g_fb, 0xAA, sizeof(g_fb));
     compositor_render_frame(g_fb);
     CHECK("empate entre sprites (misma prioridad): gana el indice OAM mas bajo (0)",
-          g_fb[20][20], 0xD100u);
+          g_fb[20][20], 0x5100u);
 
     /* --- Escenario E: modo1 -- BG2 (afin, deferido) NO se dibuja aunque
      * esté habilitado y tenga datos reales. --- */
@@ -162,7 +162,36 @@ int main(void) {
     memset(g_fb, 0xAA, sizeof(g_fb));
     compositor_render_frame(g_fb);
     CHECK("modo1: BG2 (afin, deferido) no se dibuja -- queda el backdrop",
-          g_fb[0][0], 0xE000u);
+          g_fb[0][0], 0x6000u);
+
+    /* ── Bit15 de una entrada de paleta: el hardware lo IGNORA ──────
+     *
+     * Las expectativas de arriba usan el valor ENMASCARADO a 15 bits
+     * aunque la paleta se escribe con el bit15 encendido (0xB000...), a
+     * propósito: así este test ejercita el enmascarado en vez de
+     * esquivarlo. Antes esperaban el valor sin enmascarar, y eso estaba
+     * MAL contra hardware real (GBATEK: BGR555, el bit15 no se usa).
+     *
+     * El caso de abajo es el que importa de verdad, y no es teórico: es
+     * el bug de color que el usuario reportó contra una GBA física en el
+     * logo de EA. Esa paleta tiene una entrada con valor 0xFFFF, que es
+     * blanco puro para el hardware pero coincide EXACTO con nuestro
+     * sentinel BG_PIXEL_TRANSPARENT -- sin enmascarar, el renderizador
+     * la tomaba por "no dibujar" y dejaba ver el backdrop negro (1153
+     * píxeles de la esfera metálica salían negros). Ver
+     * docs/DECISIONS.md 2026-11-25. */
+    clear_all();
+    mem_write16(REG_DISPCNT, 0x0100u);            /* modo0, BG0 */
+    setup_bg(0, 0u, 16u, 0u);
+    mem_write16(BG_PALETTE_BASE, 0x0000u);        /* backdrop negro */
+    mem_write16(BG_PALETTE_BASE + 1u * 2u, 0xFFFFu); /* blanco CON bit15, como la ROM real */
+    set_bg_tile_pixel(0u, 0u, 0, 0, 1u);
+    memset(g_fb, 0xAA, sizeof(g_fb));
+    compositor_render_frame(g_fb);
+    CHECK("paleta 0xFFFF es BLANCO, no transparente (bug real del logo de EA)",
+          g_fb[0][0], 0x7FFFu);
+    check_true("...y no deja ver el backdrop negro",
+               g_fb[0][0] != 0x0000u);
 
     bus_shutdown();
 

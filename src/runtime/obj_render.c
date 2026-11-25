@@ -34,13 +34,13 @@ static uint16_t sample_obj_pixel(
     if (is_8bpp) {
         uint8_t index = mem_read8(tile_addr + (uint32_t)py * 8u + (uint32_t)px);
         if (index == 0u) return BG_PIXEL_TRANSPARENT;
-        return mem_read16(OBJ_PALETTE_BASE + (uint32_t)index * 2u);
+        return (uint16_t)(mem_read16(OBJ_PALETTE_BASE + (uint32_t)index * 2u) & BGR555_MASK);
     } else {
         uint32_t byte_off = (uint32_t)py * 4u + (uint32_t)(px / 2);
         uint8_t  byte     = mem_read8(tile_addr + byte_off);
         uint8_t  nibble   = (uint8_t)((px & 1) ? (byte >> 4) : (byte & 0xF));
         if (nibble == 0u) return BG_PIXEL_TRANSPARENT;
-        return mem_read16(OBJ_PALETTE_BASE + pal_bank * 32u + (uint32_t)nibble * 2u);
+        return (uint16_t)(mem_read16(OBJ_PALETTE_BASE + pal_bank * 32u + (uint32_t)nibble * 2u) & BGR555_MASK);
     }
 }
 

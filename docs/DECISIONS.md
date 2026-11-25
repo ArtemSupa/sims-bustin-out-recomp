@@ -123,6 +123,104 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuación 4) — Frame 191 RESUELTO, el camino español llega a la pantalla de título, y el bug de color del logo de EA cerrado
+
+Tres resultados en una sola sesión de bisección. **El camino español
+completa los 900 frames, pasa el logo de EA y llega a la pantalla de
+título ("Premi START") — el punto más lejano al que llegó este
+proyecto.**
+
+### 1. La fuga de 4 bytes: `func_030004b4` estaba partida en dos
+
+Bisecando `cpu->sp` con un watchpoint de gdb dentro de
+`func_08049f64`, la fuga apareció enseguida: no era de esa función sino
+de un callee suyo.
+
+```
+func_08049f64  linea 125: sp = 3007d78   <- fin del prologo
+func_0804c444  linea  22: sp = 3007d74   (-4)
+func_030004b4  linea  14: sp = 3007d70   (-4)   <- pushea
+func_0804c444  linea 341: sp = 3007d74   (+4)   <- vuelve a d74, no a d78
+```
+
+`func_030004b4` empieza con `str lr,[sp,#-4]!` (push lr) pero estaba
+declarada de **12 bytes**, cortando justo antes del resto de su propio
+cuerpo — el resto vivía en Ghidra como una función separada,
+`FUN_030004c0`. Así, el C generado hacía el push y se caía del final sin
+popear: **4 bytes perdidos por llamada**.
+
+Corregido: borrada `FUN_030004c0`, re-sembrada `030004b4` como ARM con
+el rango real. Ghidra calcula **184 bytes** (12 → 184). El C generado
+pasó de ~40 a 495 líneas y ahora incluye el `pop`/retorno.
+
+Esto cierra la cadena de la entrada anterior: sin la fuga, el epílogo de
+`func_08049f64` restaura `r11` del slot correcto, `func_03001080`
+recupera su frame pointer, el mixer recibe `r2 = 0x114` y nunca más se
+llama a `func_03000afc` con `r1 = 0`.
+
+### 2. Cuatro funciones más descubiertas sobre la marcha
+
+Con el cuelgue resuelto el boot avanzó y pidió, una por una,
+`0x0804adc8`, `0x03000434`, `0x0801fce4`, `0x08045994`, `0x08045b70`.
+Resueltas con el flujo ya existente. **`0x03000434` necesitó
+intervención manual:** `discover_and_lift.py` la sembró con 4 bytes (una
+función ARM de 4 bytes sin retorno es el mismo bug de siempre); se
+re-sembró con rango y Ghidra calculó 120.
+
+**Bug real corregido en `tools/lifter/auto_discover_loop.py`:** su
+`rebuild()` construía solo `--target test_boot`, pero después corría
+`ctest` completo — y `test_dispatch_table`, cuyo ejecutable quedaba
+viejo respecto del `dispatch_table.c` recién regenerado, fallaba por
+desactualizado. El loop se detenía SIEMPRE en la primera iteración con
+un falso "regresión real". Ahora construye todo.
+
+### 3. El bug de color del logo de EA: causa raíz y fix
+
+Con el logo por fin alcanzable, se comparó contra hardware real
+(BizHawk, cartucho limpio, mismo input). Diferencia: **1153 píxeles
+`#000000` donde el real pone `#ffffff`** — exactamente el parche negro
+que el usuario reportó contra su GBA física.
+
+Causa raíz: la paleta de esa pantalla tiene **una entrada con valor
+`0xFFFF`** (índice 46). En BGR555 el bit15 no se usa, así que para el
+hardware eso es blanco puro — pero `0xFFFF` es EXACTAMENTE nuestro
+`BG_PIXEL_TRANSPARENT`. El renderizador lo tomaba por "no dibujar" y
+dejaba ver el backdrop negro.
+
+Corregido enmascarando toda lectura de paleta a 15 bits (`BGR555_MASK`,
+nuevo en `bg_render.h`), que es lo que hace el hardware: `bg_render.c`
+(4bpp y 8bpp), `obj_render.c` (4bpp y 8bpp) y el backdrop del
+compositor.
+
+**Resultado: el logo de EA coincide EXACTO con hardware real en BGR555.**
+El residuo de 2707 píxeles son todos de ±1 en un solo canal, y son el
+defecto ya documentado de la conversión 5→8 bits del volcado de
+diagnóstico (nosotros replicamos bits, BizHawk hace `v*255/31`) — en
+BGR555 son el mismo color.
+
+**Nota sobre el test:** `test_compositor` esperaba que el bit15 de una
+entrada de paleta se propagara al framebuffer. Esa expectativa estaba
+MAL contra hardware real, así que se corrigieron 6 valores esperados.
+No es ajustar un test para que pase: la escritura de paleta se dejó
+igual (con bit15) a propósito, para que el test siga ejercitando el
+enmascarado, y se agregó una aserción nueva con el caso real
+(paleta `0xFFFF` → blanco `0x7FFF`, no transparente).
+
+### Verificación
+
+**137/137 tests.** Los tres caminos (sin input, `to_main_menu`,
+`to_espanol`) completan 900 frames sin abortar. Determinismo verificado
+(dos corridas byte-idénticas). Confirmado visualmente volcando el
+framebuffer: frame 450 = logo de EA correcto, frame 880 = pantalla de
+título.
+
+**Precisión sobre el alcance:** esto es el arnés determinista
+(`test_boot`) llegando a la pantalla de título, verificado por
+screenshot del framebuffer. NO es "el juego es jugable" — eso requiere
+que el usuario lo confirme con teclado físico, y la memoria del proyecto
+tiene una advertencia explícita sobre no repetir esa afirmación sin esa
+confirmación.
+
 ## 2026-11-25 (continuación 3) — Frame 191: cadena causal completa, reducida a una fuga de 4 bytes de pila
 
 Continuación de la investigación del cuelgue. **La causa está acotada a

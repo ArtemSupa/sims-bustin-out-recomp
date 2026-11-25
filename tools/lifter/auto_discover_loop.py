@@ -71,13 +71,23 @@ def run_test_boot(frame_limit: int, input_csv: Path | None) -> str:
 
 
 def rebuild() -> bool:
-    """Reconstruye test_boot. Reintenta ante el crash intermitente de
-    ld.exe ya documentado (docs/DECISIONS.md 2026-10-22) -- no ante un
-    error real de compilacion (ese se deja fallar y se reporta)."""
+    """Reconstruye TODO, no solo test_boot. Reintenta ante el crash
+    intermitente de ld.exe ya documentado (docs/DECISIONS.md
+    2026-10-22) -- no ante un error real de compilacion (ese se deja
+    fallar y se reporta).
+
+    Antes construia solo `--target test_boot`, y eso hacia que el loop
+    se detuviera SIEMPRE en la primera iteracion con un falso
+    "regresion real" (2026-11-25): `run_ctest()` corre los 137 tests,
+    entre ellos `test_dispatch_table`, cuyo ejecutable quedaba viejo
+    respecto del `generated/dispatch_table.c` recien regenerado y del
+    CSV recien ampliado -- fallaba por desactualizado, no por una
+    regresion. Construir todo cuesta unos segundos mas y hace que el
+    gate de ctest signifique lo que dice."""
     for attempt in range(1, REBUILD_RETRIES + 1):
         result = subprocess.run(
-            ["cmake", "--build", "build", "--target", "test_boot"],
-            cwd=str(ROOT), capture_output=True, text=True, timeout=300,
+            ["cmake", "--build", "build"],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=900,
         )
         if result.returncode == 0 and TEST_BOOT_EXE.exists():
             return True

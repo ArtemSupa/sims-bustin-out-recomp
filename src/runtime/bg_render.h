@@ -52,6 +52,23 @@
  */
 #define BG_PIXEL_TRANSPARENT UINT16_C(0xFFFF)
 
+/* Máscara de un color BGR555 real (GBATEK: bits 0-14 son R/G/B, el bit15
+ * NO se usa y el hardware lo ignora).
+ *
+ * Hay que aplicarla a TODA lectura de paleta, y no es cosmético: el
+ * sentinel de transparencia de arriba vale 0xFFFF, que es un valor que
+ * una entrada de paleta real PUEDE tener. Si pasa, el renderizador
+ * confunde un blanco legítimo con "no dibujar nada" y deja ver el
+ * backdrop.
+ *
+ * No es hipotético: es exactamente el bug de color que el usuario
+ * reportó contra una GBA física en el logo de EA (2026-10-30). La
+ * paleta de esa pantalla tiene UNA entrada con valor 0xFFFF (índice 46),
+ * y por eso 1153 píxeles de la esfera metálica salían negros en vez de
+ * blancos. Enmascarar a 15 bits es lo que hace el hardware y hace que el
+ * sentinel no pueda colisionar nunca con un color real. */
+#define BGR555_MASK UINT16_C(0x7FFF)
+
 /* Renderiza UNA capa de fondo en modo texto (no afín, modos 0-2 de
  * DISPCNT según cuál sea esta capa) a un framebuffer de 240x160 en
  * formato nativo BGR555 (igual que la paleta real -- la conversión a

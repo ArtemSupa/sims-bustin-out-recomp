@@ -83,7 +83,7 @@ void compositor_render_frame(uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_
 
     /* Color de "backdrop" (GBATEK): paleta de fondo, entrada 0 -- se
      * ve donde ningún fondo ni sprite cubre el píxel. */
-    uint16_t backdrop = mem_read16(BG_PALETTE_BASE);
+    uint16_t backdrop = (uint16_t)(mem_read16(BG_PALETTE_BASE) & BGR555_MASK);
     for (int y = 0; y < GBA_SCREEN_HEIGHT; y++) {
         for (int x = 0; x < GBA_SCREEN_WIDTH; x++) {
             framebuffer[y][x] = backdrop;

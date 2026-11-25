@@ -21,7 +21,7 @@ static uint16_t sample_pixel_4bpp(uint32_t tile_base, uint32_t tile_index, int p
         return BG_PIXEL_TRANSPARENT;
     }
     uint32_t pal_addr = BG_PALETTE_BASE + pal_bank * 32u + (uint32_t)nibble * 2u;
-    return mem_read16(pal_addr);
+    return (uint16_t)(mem_read16(pal_addr) & BGR555_MASK);
 }
 
 /* Tile de 8bpp: 64 bytes, 1 byte por pixel, UNA sola paleta de 256
@@ -34,7 +34,7 @@ static uint16_t sample_pixel_8bpp(uint32_t tile_base, uint32_t tile_index, int p
         return BG_PIXEL_TRANSPARENT;
     }
     uint32_t pal_addr = BG_PALETTE_BASE + (uint32_t)index * 2u;
-    return mem_read16(pal_addr);
+    return (uint16_t)(mem_read16(pal_addr) & BGR555_MASK);
 }
 
 void bg_render_text_layer(int bg_index, uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]) {

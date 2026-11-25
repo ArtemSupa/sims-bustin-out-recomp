@@ -2,6 +2,44 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — FRAME 191 RESUELTO + logo de EA correcto + pantalla de título
+
+**El camino español completa los 900 frames, pasa el logo de EA y llega
+a la pantalla de título ("Premi START") — el punto más lejano al que
+llegó este proyecto.** Confirmado volcando el framebuffer: frame 450 =
+logo de EA, frame 880 = título.
+
+**1. La fuga de 4 bytes era `func_030004b4` partida en dos.** Empieza
+con `str lr,[sp,#-4]!` pero estaba declarada de 12 bytes, cortando antes
+del resto de su cuerpo (que vivía en Ghidra como `FUN_030004c0`). El C
+generado hacía el push y se caía del final sin popear. Corregido:
+12 → **184 bytes**. Eso cierra toda la cadena: `func_08049f64` vuelve a
+restaurar `r11` del slot correcto y el mixer nunca más recibe `r1 = 0`.
+
+**2. Cinco funciones más descubiertas** con el flujo existente.
+`0x03000434` necesitó re-sembrado manual (quedó en 4 bytes; real 120).
+**Bug corregido en `auto_discover_loop.py`:** su `rebuild()` construía
+solo `test_boot` pero corría `ctest` completo, así que
+`test_dispatch_table` fallaba por desactualizado y el loop se detenía
+siempre en la primera iteración con un falso "regresión real".
+
+**3. Bug de color del logo de EA: CERRADO.** Eran 1153 píxeles negros
+donde el real pone blanco. Causa: la paleta tiene una entrada con valor
+`0xFFFF`, que en BGR555 es blanco puro (el bit15 no se usa) pero
+coincide EXACTO con nuestro `BG_PIXEL_TRANSPARENT` — el renderizador la
+tomaba por "no dibujar". Corregido enmascarando toda lectura de paleta a
+15 bits (`BGR555_MASK`). **Ahora el logo coincide exacto con hardware
+real en BGR555**; el residuo es solo el ±1 ya documentado de la
+conversión 5→8 bits del volcado.
+
+**137/137 tests**, tres caminos completan 900 frames, determinismo
+verificado.
+
+**Precisión de alcance:** esto es el arnés determinista llegando a la
+pantalla de título, verificado por screenshot del framebuffer. NO es "el
+juego es jugable" — eso lo tiene que confirmar el usuario con teclado
+físico.
+
 ## (2026-11-25) — Frame 191: cadena causal completa, reducida a 4 bytes de pila
 
 **La causa está acotada a una sola frase, verificada punta a punta:**
