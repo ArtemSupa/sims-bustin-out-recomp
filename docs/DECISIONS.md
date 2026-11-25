@@ -123,6 +123,89 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuación) — El cuelgue del frame 191: acotado con precisión, sin resolver
+
+Investigación del bug que destapó el fix de "voz 8". **No está resuelto.**
+Se documenta con este nivel de detalle para que la próxima sesión no
+repita las mediciones ni las dos hipótesis ya descartadas.
+
+### Lo que está establecido (medido, no supuesto)
+
+**1. La causa inmediata NO es la que parecía.** El primer backtrace
+mostró `func_03000afc` escribiendo a `r0 = 0x1929559C`, fuera del mapa
+del GBA, y era tentador concluir "puntero basura". **Es al revés:** en
+las 162 llamadas `r0 = 0x0300115c`, correcto e idéntico al real. Lo que
+falla es **`r1 = 0`** en la última llamada (debería ser `0x114`). El
+`0x1929559C` es `r0` DESPUÉS de millones de iteraciones, no su valor de
+entrada.
+
+**2. Por qué eso cuelga.** El código real de `func_03000afc` es un
+do-while sin guarda de cero:
+```
+03000b18: e1a01121  mov  r1, r1, lsr #2   <- MOV sin S: no testea cero
+03000b1c: e8a0003c  stmia r0!, {r2-r5}
+03000b20: e2511001  subs r1, r1, #1
+03000b24: 1afffffc  bne  03000b1c
+```
+Con `r1 = 0` el `subs` da `0xFFFFFFFF` y el loop corre 2^32 veces.
+**Hardware real haría exactamente lo mismo** — o sea el bug no está acá,
+está en quien pasa el 0. Efecto colateral importante: mientras gira,
+`stmia r0!` va escribiendo ceros por toda IWRAM, así que cualquier
+estado que se observe DESPUÉS del cuelgue ya está corrompido por el
+propio cuelgue.
+
+**3. De dónde viene el 0.** Cadena medida con gdb:
+`func_03001080` (secuenciador) → sitio de llamada 2 (`0x03001104`) →
+mixer `func_03000c48` con `r0=0 r1=0 r2=0` → mixer llama a
+`func_03000afc` con `r1=0`. Las otras 161 llamadas al mixer tienen
+`r2=0x114`. Los argumentos salen de dos locales de pila
+(`[r11-0x1c]`, `[r11-0x20]`) que son **parámetros de salida** llenados
+por la función de ROM `func_080497f8`.
+
+**4. Verificado correcto, no hace falta volver a mirar:**
+- Límite de `func_03001080`: 204 bytes es correcto (el literal pool
+  arranca justo en `0x0300114c`).
+- `func_080497f8` se llama las 164 veces, una por cada entrada al
+  secuenciador.
+- Los globales que gobiernan el buffer están **sanos**:
+  `[0x020008a0]` rota `0 → 0x114 → 0x228 → 0x33c` exactamente como el
+  hardware real, y el gate `[0x020008ac]` vale 1.
+- Entrada al secuenciador: nuestro `r0=0` coincide con el real
+  (`r0=0, r1=0, r2=1`).
+- El sitio de llamada 2 **es un camino legítimo**: hardware real lo
+  ejecuta 208 veces en 400 frames (contra 160 del sitio 1).
+
+### Hipótesis DESCARTADAS por medición (no repetir)
+
+- *"`func_03000afc` recibe un puntero basura"*: falso, ver punto 1.
+- *"`[0x02001638]` (el puntero a función que elige entre los dos sitios
+  de llamada y alimenta un `bx r12`) vale 0 en nuestro runtime y ahí
+  está el bug"*: **falso**. Se midió en hardware real con
+  `iwram_range_watch.lua` y **también vale 0** en los frames muestreados.
+  Era la hipótesis más prometedora y no se sostuvo. Nota metodológica:
+  ese watch muestrea cada 10 frames en VBlank, así que un valor
+  transitorio dentro del frame no se ve — por eso ambos pueden mostrar 0
+  y aun así tomar el sitio 2.
+- *"Es un desbalance de pila de la `func_030009b0` recién corregida"*:
+  falso, el delta de `sp` a través de esa función es 0, y sus registros
+  de entrada coinciden exacto con el hardware real.
+
+### Próximo paso concreto
+
+Medir `[0x02001638]` y las dos locales **en el instante de la llamada
+mala**, no en el borde de frame, y compararlo contra hardware real en el
+mismo instante (hace falta un hook de ejecución, no un watch periódico —
+`tools/trace/shared_tail_probe.lua` con `STP_ADDRS` sirve). Sigue
+abierta la pregunta de por qué nuestras dos locales valen 0 cuando
+deberían valer `[0x020008a0] + 0x02000000` y `[0x020008a0] + 0x02000450`
+(nunca 0, porque esas bases no son cero).
+
+Valores de referencia de hardware real ya medidos, para comparar:
+`func_03000afc`: `r0=0x0300115C`, `r1=0x114`, una vez por frame.
+Mixer: `r0/r1` = el par rotativo (`02000000/02000450`,
+`02000114/02000564`, `02000228/02000678`, `0200033c/0200078c`),
+`r2=0x114`.
+
 ## 2026-11-23 — Efectos de color del PPU (BLDCNT/BLDY): causa raíz del bug de color reportado, encontrada y corregida
 
 **Contexto.** El usuario reportó (2026-10-30) errores de color en la

@@ -32,13 +32,32 @@ EJECUCIÓN en hardware real y vuelca registros; direcciones configurables
 por `STP_ADDRS`. Es la forma de contestar "¿hardware real pasa por acá, y
 con qué registros?", y fue lo que destrabó esto.
 
-**Bug nuevo destapado (caracterizado, no corregido):** con
+**Bug nuevo destapado — investigado a fondo, SIN RESOLVER.** Con
 `to_espanol.csv` el camino español ahora **pasa la confirmación de
-idioma** y llega limpio al frame 190; en el 191 se vuelve
-patológicamente lento porque `func_03000afc` (limpieza del buffer del
-mixer) recibe `r0 = 0x1929559C`, fuera del mapa de memoria. Referencia
-ya medida en hardware real para el próximo paso: debe ser
-`r0 = 0x0300115C`, `r1 = 0x114`, una vez por frame.
+idioma** y llega limpio al frame 190; en el **191** se cuelga.
+
+Causa inmediata (corregida respecto de la primera impresión): NO es un
+puntero basura. En las 162 llamadas a `func_03000afc` el puntero
+`r0 = 0x0300115c` es correcto; lo que falla es **`r1 = 0`** (debería ser
+`0x114`). El código real es un do-while sin guarda de cero, así que
+`r1=0` da 2^32 iteraciones — hardware real haría lo mismo, o sea el bug
+está en quien pasa el 0. El `0x1929559C` que se veía al principio es
+`r0` después de millones de iteraciones, no su valor de entrada.
+
+Acotado a: `func_03001080` (secuenciador) llama al mixer desde su sitio
+2 (`0x03001104`) con `r0=r1=r2=0`; esos argumentos son locales de pila
+que llena la función de ROM `func_080497f8`.
+
+Verificado correcto y descartado (no repetir): el límite de
+`func_03001080` (204 bytes); que `func_080497f8` se llame las 164 veces;
+los globales del buffer (`[0x020008a0]` rota igual que el real,
+`[0x020008ac]=1`); que el sitio 2 sea un camino legítimo (el hw real lo
+usa 208 veces en 400 frames); el balance de pila de `func_030009b0`; y
+**la hipótesis de que `[0x02001638]` valiera 0 solo en nuestro runtime —
+se midió y el hardware real también lo tiene en 0.**
+
+Detalle completo y próximo paso concreto en `docs/DECISIONS.md` misma
+fecha.
 
 ## REABIERTO (2026-11-23) — primer bug del cierre, resuelto
 
