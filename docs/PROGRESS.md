@@ -2,6 +2,28 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — RESUELTO: el menu principal se anima
+
+Era la heuristica de "retorno vs despacho" de `tools/lifter/codegen.py`.
+Pedia DOS señales (`saves_lr` **y** `pop` desde `sp`) para emitir un
+`return`. **El `saves_lr` sobraba** — el contraejemplo que lo motivo ya
+lo rechaza la otra señal, porque ahi el LOAD no viene de `sp` — **y
+hacia dano**: en un punto de entrada secundario, lifteado sin el
+`push {lr}` de la funcion que lo contiene, el `pop {rN}; bx rN` final
+se emitia como `dispatch_call(lr)`. Eso pedia la direccion de retorno
+como funcion nueva, y sembrarla generaba un C que entra salteando el
+prologo pero ejecuta el epilogo: underflow de pila.
+
+Eliminadas las dos direcciones espurias que esto habia generado:
+`0x08000698` (direccion de retorno de un `bl`) y `0x08001d4e` (etiqueta
+interna de `func_08001ccc`: sin prologo, comparte su epilogo).
+`func_08001ccc` vuelve a sus 242 bytes.
+
+**470/470 funciones lifteadas (100%)**, 137/137 tests, los cuatro
+caminos sin abortar y con **cero avisos de pila**. **El menu se anima:**
+2 pantallas distintas donde habia 1, con la paleta alternando
+`0x2d9/0x3ff` ↔ `0x3ff/0x2d9`, exactamente como el hardware real.
+
 ## (2026-11-25) — El underflow de pila es AUTOINFLIGIDO: `func_08000698` no es una funcion
 
 Con el aviso de pila recien agregado, el punto exacto salio en UNA

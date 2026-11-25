@@ -590,7 +590,34 @@ class FunctionLifter:
             # fix resolvio `_user_irq_handler` pero, al faltar esta
             # distincion, tambien dejaba de poner `return;` en este
             # caso de semantica opuesta -- SI lleva `return;`.
-            if self.saves_lr and self._is_stack_pop_then_branch(insn_addr):
+            # CORRECCION 2026-11-25: la condicion era
+            # `self.saves_lr and self._is_stack_pop_then_branch(...)`.
+            # El `saves_lr` sobraba y ademas hacia dano.
+            #
+            # Sobraba porque el contraejemplo que lo motivo (el despacho
+            # por tabla de `_user_irq_handler`, que guarda lr para su
+            # propio epilogo pero salta a `tabla[indice]`) ya lo rechaza
+            # la OTRA señal: ahi el LOAD del destino NO viene de `sp`,
+            # asi que `_is_stack_pop_then_branch()` da False por su
+            # cuenta. Las dos condiciones no eran independientes: la
+            # segunda implica lo que la primera queria asegurar.
+            #
+            # Hacia dano porque falla justo en los PUNTOS DE ENTRADA
+            # SECUNDARIOS: una direccion que se liftea sin incluir el
+            # `push {lr}` de la funcion que la contiene no tiene
+            # `saves_lr`, asi que su `pop {rN}; bx rN` final -- que es un
+            # retorno por construccion -- se emitia como
+            # `dispatch_call(cpu, lr)`. Eso pedia la direccion de retorno
+            # como si fuera una funcion nueva, y sembrarla generaba un C
+            # que entra salteando el prologo pero ejecuta el epilogo:
+            # underflow de pila. Es la cadena exacta que congelaba el
+            # menu principal (ver docs/DECISIONS.md 2026-11-25).
+            #
+            # Se conserva la precedencia del Caso 2: si la instruccion
+            # anterior prepara un lr NUEVO, es un despacho que vuelve, no
+            # un retorno.
+            if (self._is_stack_pop_then_branch(insn_addr)
+                    and not self._prepares_new_lr(insn_addr)):
                 self.lines.append("    return;")
             else:
                 addr_expr = e(0)

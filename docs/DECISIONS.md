@@ -123,6 +123,74 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuacion 10) — RESUELTO: el menu se anima. Era la heuristica de "retorno vs despacho" del lifter
+
+### La correccion
+
+En `tools/lifter/codegen.py`, el caso BRANCHIND pedia DOS señales para
+emitir un `return`:
+
+```python
+if self.saves_lr and self._is_stack_pop_then_branch(insn_addr):
+```
+
+**El `saves_lr` sobraba y ademas hacia dano.**
+
+Sobraba porque el contraejemplo que lo motivo (el despacho por tabla de
+`_user_irq_handler`, que guarda `lr` para su propio epilogo pero salta
+a `tabla[indice]`) **ya lo rechaza la otra señal**: ahi el LOAD del
+destino no viene de `sp`, asi que `_is_stack_pop_then_branch()` da
+False por su cuenta. Las dos condiciones nunca fueron independientes:
+la segunda implica lo que la primera queria asegurar.
+
+Hacia dano porque falla justo en los puntos de entrada secundarios: una
+direccion lifteada sin incluir el `push {lr}` de la funcion que la
+contiene no tiene `saves_lr`, asi que su `pop {rN}; bx rN` final --
+que es un retorno por construccion -- se emitia como
+`dispatch_call(cpu, lr)`. Eso pedia la direccion de retorno como si
+fuera una funcion nueva, y sembrarla generaba un C que entra salteando
+el prologo pero ejecuta el epilogo: underflow de pila.
+
+Nueva condicion, conservando la precedencia del Caso 2 (despacho que
+vuelve):
+
+```python
+if (self._is_stack_pop_then_branch(insn_addr)
+        and not self._prepares_new_lr(insn_addr)):
+```
+
+### Limpieza de las dos direcciones espurias
+
+Con la heuristica arreglada, nadie las pide mas:
+
+- **`0x08000698`** — es la direccion de RETORNO del `bl` de
+  `0x08000694`. Eliminada del CSV y de Ghidra.
+- **`0x08001d4e`** — etiqueta interna de `func_08001ccc`: **no tiene
+  prologo** (`ldr r5,[r4,#12]`) y aun asi llega a la cola compartida
+  que hace `pop {r4,r5,r6}; pop {r0}; bx r0`. Si fuera una funcion
+  llamada con `bl`, ese epilogo desbordaria la pila tambien en hardware
+  real, cosa que el juego no puede permitirse. Eliminada.
+
+Al sacarlas, `func_08001ccc` vuelve a su cuerpo completo de 242 bytes.
+
+### Verificacion
+
+- **470/470 funciones lifteadas (100%)**, 137/137 tests.
+- Los cuatro caminos (`sin input`, `to_main_menu`, `to_espanol`,
+  `to_title_start`) completan sin abortar y **con CERO avisos de pila**
+  (antes `to_title_start` disparaba uno).
+- **El menu se anima:** 2 pantallas distintas donde antes habia 1, y la
+  paleta alterna entre `0x2d9/0x3ff` y `0x3ff/0x2d9` — exactamente el
+  intercambio que se midio en hardware real.
+
+### Nota de metodo
+
+El aviso de pila agregado horas antes (`cycle_check_stack()`) es lo que
+hizo tratable esto: el punto exacto del cruce salio en UNA corrida,
+contra las tres rondas de watchpoints que habia costado antes. Y al
+final sirvio tambien como criterio de aceptacion del fix (de 1 aviso a
+0).
+
 ## 2026-11-25 (continuacion 9) — El underflow de pila es AUTOINFLIGIDO: `func_08000698` no es una funcion
 
 Con el aviso de pila recien agregado, encontrar el punto exacto tomo
