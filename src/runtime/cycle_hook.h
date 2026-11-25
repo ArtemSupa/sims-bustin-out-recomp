@@ -37,7 +37,42 @@ extern uint64_t g_cpu_cycles;
 typedef void (*CycleTickHook)(CpuState *cpu);
 extern CycleTickHook g_cycle_tick_hook;
 
+/* Aviso de pila fuera de rango.
+ *
+ * Por que existe (ver docs/DECISIONS.md 2026-11-25): el bug del menu
+ * principal congelado resulto ser un `sp` que se iba arriba del tope de
+ * IWRAM (0x03008000). Como el hardware real ESPEJA IWRAM cada 32 KB
+ * (GBATEK) y nuestro bus hace lo mismo con un modulo, los `pop`
+ * siguientes leyeron del PRINCIPIO de IWRAM -- donde vive el codigo
+ * copiado del driver de audio -- y devolvieron instrucciones como si
+ * fueran datos (`r6 = 0xe3811902`, el primer word de FUN_03000024).
+ *
+ * El espejado es correcto y no hay que "arreglarlo". Lo que faltaba era
+ * DARSE CUENTA: encontrar esto costo tres rondas de investigacion
+ * (watchpoints, backtraces, una hipotesis falsa y un sospechoso
+ * descartado) que este aviso habria resuelto en segundos senalando el
+ * frame exacto del cruce.
+ *
+ * Es solo un aviso por stderr, una sola vez, nunca aborta: un `sp` raro
+ * no es necesariamente fatal y no queremos romper un test por esto.
+ * Cuesta una comparacion por instruccion (el truco del unsigned deja
+ * una sola), despreciable al lado de lo que ya hace cycle_tick(). */
+#define STACK_SANE_LO UINT32_C(0x03000000)
+#define STACK_SANE_HI UINT32_C(0x03008000) /* tope real de IWRAM, exclusivo */
+
+void cycle_report_bad_stack(uint32_t sp);
+
+static inline void cycle_check_stack(const CpuState *cpu) {
+    /* Una sola comparacion: si sp < LO, la resta se va por abajo y el
+     * unsigned la vuelve enorme, asi que el mismo test cubre los dos
+     * extremos. */
+    if ((cpu->sp - STACK_SANE_LO) >= (STACK_SANE_HI - STACK_SANE_LO)) {
+        cycle_report_bad_stack(cpu->sp);
+    }
+}
+
 static inline void cycle_tick(CpuState *cpu) {
+    cycle_check_stack(cpu);
     if (g_cycle_tick_hook) {
         g_cycle_tick_hook(cpu);
     }
