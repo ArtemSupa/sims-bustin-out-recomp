@@ -2,6 +2,30 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — Underflow de pila: sospechoso DESCARTADO, y la fuga es una rafaga
+
+**`_user_irq_handler` NO es el culpable.** El +20 que lo senalaba era
+artefacto de medicion: la ventana del watchpoint empezaba DENTRO del
+handler, capturando sus `pop` sin sus `push`. Verificado con
+instrumentacion temporal en `irq_service()`: **0 llamadas
+desbalanceadas** en 1300 frames (revertida; 137/137 tests).
+
+**Correccion sobre la forma de la fuga:** no es sostenida de 52
+bytes/frame, es una **rafaga de ~11 muestras consecutivas** (+0x34 cada
+una) y despues `sp` queda clavado en `0x03008098`. O sea es un **evento
+acotado en la transicion al menu**, no una funcion que pierde bytes
+siempre. Candidato natural: el juego resetea/reacomoda la pila al
+cambiar de pantalla y nosotros ejecutamos solo parte de eso.
+
+**Sigue en pie:** `sp` fuera de IWRAM + el wrap silencioso del bus
+explican que `r6` termine valiendo una instruccion (`0xe3811902`, primer
+word de `FUN_03000024`). Esa parte esta confirmada.
+
+**Proximo paso:** capturar `sp` + backtrace en las muestras 805-820 del
+`swi 0x05` y ver que cambia entre la 806 (ultima estable) y la 807. La
+pregunta correcta es "que pasa UNA vez al entrar al menu", no "que
+funcion pierde bytes siempre".
+
 ## (2026-11-25) — Menu pegado: la causa es un UNDERFLOW DE PILA de 52 bytes/frame
 
 La medicion **refuto la hipotesis anterior**: el 98,7% de los IRQ de

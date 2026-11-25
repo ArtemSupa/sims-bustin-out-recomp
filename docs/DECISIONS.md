@@ -123,6 +123,65 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuacion 8) — El underflow de pila: el sospechoso principal queda DESCARTADO
+
+Continuacion. Se trazo un frame completo y se verifico el sospechoso.
+**Sigue sin resolverse, pero el espacio de busqueda esta mas limpio.**
+
+### `_user_irq_handler` NO es el culpable
+
+La entrada anterior lo senalaba como sospechoso principal (balance +20
+en la ventana trazada). **Es falso, y era un artefacto de medicion.**
+
+La ventana del watchpoint empezaba DENTRO del handler (`sp=03007de0`,
+por debajo del `sp=03007e28` del punto de espera), asi que capturaba sus
+`pop` del epilogo sin haber capturado los `push` del prologo. El +20 era
+el desbalance aparente de media funcion.
+
+Verificado de forma directa con instrumentacion temporal en
+`irq_service()` (guardar `sp` antes de `func_03001ba0()`, compararlo
+despues, avisar si difiere): **0 llamadas desbalanceadas** en toda la
+corrida de 1300 frames. El handler de IRQ esta perfectamente
+balanceado. Instrumentacion revertida; 137/137 tests.
+
+### Correccion sobre la forma de la fuga
+
+Tambien hay que corregir como se describio la fuga. **No es una fuga
+sostenida de 52 bytes por frame**: es una **rafaga de ~11 muestras
+consecutivas** (`swi 0x05` 807 a 818), cada una +0x34, y despues `sp`
+queda **clavado** en `0x03008098` por las 292 muestras restantes.
+
+Eso cambia la interpretacion: no es "una funcion que pierde 52 bytes
+cada vez que se la llama", sino **un evento acotado en la transicion al
+menu**. Un candidato natural para esa forma es que el juego, al cambiar
+de pantalla, resetee o reacomode la pila (patron comun: `ldr sp, =tope`
+para abandonar una cadena de llamadas profunda), y que nosotros
+ejecutemos solo parte de eso.
+
+### Lo que sigue en pie
+
+- `sp` termina en `0x03008098`, **fuera de IWRAM** (que acaba en
+  `0x03008000`), y nuestro bus lo envuelve con modulo en silencio: los
+  `pop` pasan a leer el principio de IWRAM, donde vive el codigo del
+  driver de audio. Por eso `r6` vale `0xe3811902`, el primer word de
+  `FUN_03000024`. Esa parte de la cadena esta confirmada y no cambia.
+- Todas las demas funciones de la ventana trazada dieron balance 0.
+
+### Proximo paso
+
+Acotar la RAFAGA, no el estado estacionario: capturar `sp` en las
+muestras 805 a 820 del `swi 0x05` junto con el backtrace completo, y
+ver que cambia en el camino del codigo entre la muestra 806 (ultima
+estable) y la 807 (primera con +0x34). La pregunta correcta ya no es
+"que funcion pierde bytes siempre", sino **"que pasa UNA vez, al entrar
+al menu, que mueve la pila 11 veces seguidas"**.
+
+### Defensa barata, ahora mas justificada todavia
+
+Un aviso unico cuando `sp` sale del rango valido de pila habria
+senalado el frame exacto del cruce sin ninguna de estas tres vueltas.
+Vale la pena agregarlo antes de seguir investigando.
+
 ## 2026-11-25 (continuacion 7) — Menu pegado: la causa es un UNDERFLOW DE PILA de 52 bytes por frame
 
 La medicion pedida **refuto la hipotesis anterior** y llevo a la causa
