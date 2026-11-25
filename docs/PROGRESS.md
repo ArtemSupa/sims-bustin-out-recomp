@@ -2,6 +2,33 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — Menu pegado: acotado hasta el registro exacto (`r6`)
+
+Backtrace completo. **Sin resolver**, pero la divergencia esta en una
+linea. Cadena: `irq_service` -> `func_03001ba0` -> `func_0801f680` ->
+`func_080117e4` -> `func_08011ae8` -> DMA inmediata que intercambia las
+entradas de paleta 4 y 5.
+
+`func_08011ae8` saltea todo su cuerpo si **el bit 1 del byte apuntado
+por `r6`** esta en cero. Y `r6` llega corrupto: el valor correcto
+(`0x03002244`) aparece en **17 de 515** llamadas nuestras y en **todas**
+las reales; el resto es basura, incluidas dos palabras de instruccion
+ARM usadas como puntero.
+
+**NO es flujo de control** — los conteos calzan con el real (`f680`
+1271 vs 1249, `117e4` 1271 vs 1278, `08011ae8` 527 vs 515). **Y nadie
+en la cadena setea `r6`**: los tres tienen cero escrituras a `cpu->r6`.
+Se hereda del codigo interrumpido.
+
+**Pista:** `0x03002244` es literal en la ROM solo en `0x08045xxx`, el
+codigo del menu. En hardware real ese valor sigue en `r6` cuando entra
+el IRQ, porque el juego esta idle en su `VBlankIntrWait`. En el nuestro
+el IRQ interrumpe en otro punto. Conecta con la brecha de timing y con
+que `scheduler_tick()` puede servir IRQs desde cualquier punto.
+
+**Proximo paso:** medir cuantas IRQ de VBlank se sirven desde el `swi
+0x05` real vs desde `scheduler_tick()`, y comparar `r6` en cada caso.
+
 ## (2026-11-25) — El menu principal "se queda pegado": acotado, SIN RESOLVER
 
 El usuario reporto que `sims_play.exe` llega al menu principal y ahi se

@@ -123,6 +123,80 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuacion 6) — El menu pegado, acotado hasta el registro exacto: `r6` se hereda corrupto por la cadena de IRQ
+
+Continuacion del backtrace. **No resuelto**, pero la cadena esta
+completa y el punto exacto de divergencia identificado.
+
+### La cadena entera, medida
+
+```
+irq_service
+  -> func_03001ba0  (_user_irq_handler)
+    -> func_0801f680  (sub-handler de VBlank, la logica de juego)
+      -> func_080117e4
+        -> func_08011ae8   <- aca esta el gate
+          -> mem_write32(0x040000DC, 0x80000002)
+             = DMA inmediata de 2 halfwords a 0x05000008
+               (intercambia las entradas de paleta 4 y 5)
+```
+
+### El gate
+
+`func_08011ae8` arranca con, en efecto, `r2 = [r6]; r0 = 2 & r2;
+cmp r0,#0; beq <final>`. O sea: **si el bit 1 del byte apuntado por
+`r6` esta en cero, se saltea toda la funcion** y no hay DMA de paleta.
+
+### La divergencia, en una linea
+
+**`r6` llega corrupto.** Comparado contra hardware real en el menu:
+
+| `r6` a la entrada de `08011ae8` | real | nuestro |
+|---|---|---|
+| `0x03002244` (el correcto) | siempre | **17 de 515** |
+| `0x0000fbb0` | nunca | 292 |
+| `0x00000000` | nunca | 200 |
+| `0xe5802000`, `0xe3811902` | nunca | 1 c/u |
+
+Los dos ultimos son **palabras de instruccion ARM usadas como puntero**
+(`0xe3811902` es literalmente el primer word de `FUN_03000024`), firma
+inequivoca de corrupcion de registro.
+
+### Lo que esto NO es
+
+- **No es un problema de flujo de control.** Los conteos de llamadas
+  calzan con hardware real: `f680` 1271 vs 1249, `117e4` 1271 vs 1278,
+  `08011ae8` 527 vs 515. Se llama a las mismas funciones la misma
+  cantidad de veces; lo que esta mal es el REGISTRO.
+- **No es que alguien de la cadena deba setear `r6` y no lo haga.**
+  Verificado: `func_03001ba0`, `func_0801f680` y `func_080117e4` tienen
+  CERO escrituras a `cpu->r6` en su C generado. `r6` se **hereda del
+  codigo interrumpido** a traves de toda la cadena de IRQ, tanto en
+  hardware real como en nuestro runtime.
+
+### La pista mas fuerte para seguir
+
+El valor correcto `0x03002244` aparece como literal en la ROM en
+exactamente 5 lugares, **todos en la region `0x08045xxx`** — que es
+justo el codigo del menu. O sea: el codigo del menu carga
+`r6 = 0x03002244`, y en hardware real ese valor **sigue vivo en `r6`
+cuando entra el IRQ de VBlank**, porque el juego esta idle en su loop de
+espera con ese registro cargado.
+
+En nuestro runtime el IRQ interrumpe al juego en otro punto, con otro
+`r6`. Dicho de otra forma: **en hardware real la IRQ de VBlank encuentra
+al juego siempre en el mismo lugar (el `VBlankIntrWait`); en el nuestro,
+no.** Eso conecta con la brecha de timing ya conocida y con que
+`scheduler_tick()` puede servir IRQs desde cualquier punto del codigo
+lifteado, no solo desde el punto real de espera.
+
+**Proximo paso sugerido:** medir desde donde se sirve cada IRQ de VBlank
+en nuestro runtime (cuantas vienen del `swi 0x05` real del juego vs
+cuantas las dispara `scheduler_tick()` desde codigo arbitrario) y
+comparar `r6` en cada caso. Si las que vienen del `swi` tienen el `r6`
+correcto, la correccion es asegurar que la IRQ de VBlank solo se sirva
+en el punto de espera real.
+
 ## 2026-11-25 (continuación 5) — El menú principal "se queda pegado": síntoma medido y causa localizada (sin resolver)
 
 El usuario reporto que `sims_play.exe` llega al menu principal y ahi

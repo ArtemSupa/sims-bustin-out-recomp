@@ -88,10 +88,19 @@ local function regs_str()
     local r0  = g("R0", "r0")
     local r1  = g("R1", "r1")
     local r2  = g("R2", "r2")
-    return string.format("r0=%s r1=%s r2=%s r12=%s lr=%s pc=%s",
+    local r6  = g("R6", "r6")
+    if not g_dumped_regnames then
+        g_dumped_regnames = true
+        local names = {}
+        for k, _ in pairs(r) do names[#names + 1] = tostring(k) end
+        table.sort(names)
+        logln("# nombres de registro que expone este core: " .. table.concat(names, ","))
+    end
+    return string.format("r0=%s r1=%s r2=%s r6=%s r12=%s lr=%s pc=%s",
         r0 and string.format("%08X", r0) or "?",
         r1 and string.format("%08X", r1) or "?",
         r2 and string.format("%08X", r2) or "?",
+        r6 and string.format("%08X", r6) or "?",
         r12 and string.format("%08X", r12) or "?",
         lr and string.format("%08X", lr) or "?",
         pc and string.format("%08X", pc) or "?")
