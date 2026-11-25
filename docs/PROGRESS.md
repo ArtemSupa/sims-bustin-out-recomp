@@ -2,6 +2,51 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — El underflow de pila es AUTOINFLIGIDO: `func_08000698` no es una funcion
+
+Con el aviso de pila recien agregado, el punto exacto salio en UNA
+corrida (antes costo tres rondas): breakpoint en
+`cycle_report_bad_stack` + backtrace.
+
+**`0x08000698` NO es una funcion: es la direccion de RETORNO del `bl`
+de `0x08000694`**, dentro de un loop de `func_08000618`:
+
+```
+08000694: bl   0x08001CCC
+08000698: adds r4,r5,#0     <- la direccion de retorno de ese bl
+0800069c: bne  -> 0x0800068e
+```
+
+**Y la fuga la introduje yo en esta misma sesion:** se sembro
+`0x08000698` como funcion y se lifteo con `--range-start 08000618`, asi
+que el C generado entra por `goto L_08000698` **salteando los 3 `push`
+del prologo pero ejecutando los 5 `pop` del epilogo**. Underflow en
+cada llamada. El menu congelado es un bug autoinfligido de hoy, no
+preexistente.
+
+**Cadena que lo pide:** `func_080280f0` → `func_08001d4e` →
+`dispatch_call(0x08000698)`. `func_08001d4e` deberia RETORNAR ahi, no
+llamar: recupera un `lr` equivocado.
+
+**Intento de correccion PROBADO Y REVERTIDO:** parecia que `08001ccc`
+(242 bytes) se comia a `08001d4e`. Falso — con 124 bytes el lift falla
+porque `08001ccc` SI ramifica a `0x08001daa`, dentro del cuerpo de
+`08001d4e`. Comparten cuerpo de verdad (cola compartida). Revertido al
+estado commiteado; 137/137, comportamiento identico. Hardware real
+confirma que las dos son entradas legitimas: 600 ejecuciones de
+`08001ccc` con `lr=0x08000699` y 475 de `08001d4e` con `lr=0x08000A2D`.
+
+**Proximo paso:** hacer que `func_08001d4e` retorne en vez de despachar
+a su direccion de retorno (probablemente necesita
+`--range-start 08001ccc` y verificacion de balance de pila con
+instrumentacion directa). Despues, BORRAR `0x08000698` del CSV.
+
+**Guarda pendiente para el descubrimiento:** antes de sembrar, chequear
+si la direccion es la de retorno de un `bl` inmediatamente anterior
+(mirar los 4 bytes previos: si son un par BL de Thumb, no es funcion).
+Mismo espiritu que el chequeo de modo agregado hoy; habria evitado todo
+esto.
+
 ## (2026-11-25) — Underflow de pila: sospechoso DESCARTADO, y la fuga es una rafaga
 
 **`_user_irq_handler` NO es el culpable.** El +20 que lo senalaba era

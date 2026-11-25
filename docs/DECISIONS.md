@@ -123,6 +123,96 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuacion 9) — El underflow de pila es AUTOINFLIGIDO: `func_08000698` no es una funcion
+
+Con el aviso de pila recien agregado, encontrar el punto exacto tomo
+una sola corrida. **La causa esta identificada; la correccion no.**
+
+### El aviso funciono exactamente para esto
+
+Breakpoint en `cycle_report_bad_stack` → backtrace en el instante del
+cruce (`sp = 0x03008004`, 4 bytes pasado el tope):
+
+```
+func_08000000 -> func_080000c0 -> func_080000ec -> func_08025c0c
+  -> func_08027cac -> func_08001168 -> func_08000618   <- aca cruza
+```
+
+Lo que antes costo tres rondas de watchpoints y una hipotesis falsa,
+ahora salio en una.
+
+### `0x08000698` NO es una funcion: es una direccion de RETORNO
+
+Desensamblando la zona:
+
+```
+0800068e: ldr  r5,[r4,#4]      <- cabeza del loop
+08000690: mov  r0,r4
+08000694: bl   0x08001CCC
+08000698: adds r4,r5,#0        <- la direccion de RETORNO de ese bl
+0800069a: cmp  r4,#0
+0800069c: bne  -> 0x0800068e   <- cierra el loop
+```
+
+`0x08000698` es la instruccion que sigue al `bl`. No es un punto de
+entrada de nada.
+
+### Y la fuga de pila la introduje yo hoy
+
+Durante el descubrimiento de esta misma sesion se sembro `0x08000698`
+como funcion y se lifteo con `--range-start 08000618`. Eso genera un
+`func_08000698.c` que entra con `goto L_08000698` (linea 424) y por lo
+tanto:
+
+- **se saltea los 3 `push` del prologo** (lineas 52, 84, 89, todas
+  ANTES de la etiqueta),
+- **pero si ejecuta los 5 `pop` del epilogo** (lineas 2385 en adelante).
+
+Resultado: underflow de pila en cada llamada. **El menu congelado es un
+bug autoinfligido de esta misma sesion**, no un bug preexistente.
+
+### La cadena que lo pide
+
+`func_080280f0` → `func_08001d4e` → `dispatch_call(0x08000698)`.
+
+`func_08001d4e` deberia RETORNAR ahi (es su `lr`), no llamar. Despacha
+a su propia direccion de retorno, lo que significa que recupero un `lr`
+equivocado — probablemente por un desbalance propio.
+
+### Intento de correccion, probado y REVERTIDO
+
+`0x08001d4e` cae dentro de los 242 bytes declarados de `08001ccc`, asi
+que parecia que `08001ccc` estaba sobre-dimensionada. **Falso:** con
+`08001ccc` acotada a 124 bytes el lift falla con `CBRANCH en 08001d18
+salta a 0x08001daa, fuera de los limites` — o sea `08001ccc` SI
+ramifica dentro del cuerpo de `08001d4e`. **Las dos comparten cuerpo de
+verdad**, es el patron de cola compartida, no un simple sobredimensionado.
+Todo revertido al estado commiteado (137/137, comportamiento identico).
+
+Dato de hardware real que respalda que ambas son entradas legitimas:
+`08001ccc` corre 600 veces con `lr=0x08000699`, y `08001d4e` corre 475
+veces con `lr=0x08000A2D` — dos `lr` distintos y consistentes.
+
+### Proximo paso
+
+Arreglar `func_08001d4e` para que RETORNE en vez de despachar a su
+direccion de retorno. Como comparte cuerpo con `08001ccc`, lo mas
+probable es que necesite el mismo tratamiento de rango
+(`--range-start 08001ccc`) y que haya que verificar su balance de pila
+con la instrumentacion directa (guardar `sp` antes/despues), que es el
+metodo que resolvio la duda sobre `_user_irq_handler`.
+
+Una vez que `08001d4e` retorne bien, `0x08000698` deberia dejar de
+pedirse y hay que BORRARLO de `symbols/functions.csv`.
+
+### Guarda que conviene agregar al flujo de descubrimiento
+
+Antes de sembrar una direccion, chequear si es la **direccion de
+retorno de un `bl` inmediatamente anterior** (mirar los 4 bytes previos:
+si son un par `BL` de Thumb, la direccion es un retorno, no una
+funcion). Es el mismo espiritu que el chequeo de modo que se agrego hoy,
+y habria evitado todo este bug.
+
 ## 2026-11-25 (continuacion 8) — El underflow de pila: el sospechoso principal queda DESCARTADO
 
 Continuacion. Se trazo un frame completo y se verifico el sospechoso.
