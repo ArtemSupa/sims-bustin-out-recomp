@@ -2,6 +2,40 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — El menu principal "se queda pegado": acotado, SIN RESOLVER
+
+El usuario reporto que `sims_play.exe` llega al menu principal y ahi se
+queda pegado (no crashea ni se cierra). **No esta resuelto**, pero el
+sintoma esta medido y la causa localizada.
+
+**Medido:** nuestra pantalla del menu es byte-identica durante 800
+frames; la real cambia en cada muestra. NO es un cuelgue — la logica
+sigue corriendo (EWRAM/IWRAM cambian, 1674 `VBlankIntrWait` en 1800
+frames).
+
+**Que se anima:** 129 pixeles (el texto del item seleccionado)
+parpadeando. El juego **intercambia las entradas de paleta 4 y 5** cada
+~10 frames.
+
+**Causa localizada:** esa animacion es una **DMA inmediata a PALRAM**
+que dispara el juego escribiendo `DMAxCNT_H`. Nuestro runtime hace 77 de
+esas hasta el frame 900, 128 hasta el 1000, y **cero entre el 1000 y el
+1300** — deja de pedirlas justo cuando el menu se asienta.
+
+**Descartado por medicion:** alpha blending (no se usa; el `BLDCNT` real
+es efecto 3, que si implementamos), OAM (el real tambien esta estatico
+despues del frame 1000), VRAM, `BLDY`, que el motor de DMA este apagado
+(hay 1 DMA a video por frame), y que falten los colores en la paleta
+(estan).
+
+**Proximo paso:** breakpoint en `dma_notify_cnt_write` filtrando destino
+`0x05xxxxxx`, backtrace de las ULTIMAS llamadas antes del frame 1000, y
+ver que condicion deja de cumplirse.
+
+**Tecnica anotada:** `tools/trace/iwram_range_watch.lua` sirve para
+CUALQUIER rango del System Bus, no solo IWRAM — se uso sobre OAM y
+PALRAM sin escribir herramienta nueva.
+
 ## (2026-11-25) — EL JUEGO LLEGA AL MENU PRINCIPAL
 
 **Confirmado por el usuario corriendo `sims_play.exe` con teclado

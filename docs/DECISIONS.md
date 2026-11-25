@@ -123,6 +123,80 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuación 5) — El menú principal "se queda pegado": síntoma medido y causa localizada (sin resolver)
+
+El usuario reporto que `sims_play.exe` llega al menu principal y ahi
+"se queda pegado, no crashea ni se cierra". Investigado; **no esta
+resuelto**, pero queda acotado con precision.
+
+### El sintoma es real y esta medido
+
+- **Nuestro runtime:** la pantalla del menu es byte-identica durante 800
+  frames seguidos (muestreada cada 10, frames 990-1790). Congelada.
+- **Hardware real** (BizHawk, mismo input): la pantalla cambia en CADA
+  muestra de ese mismo rango. Animada.
+- No es un cuelgue: la logica del juego SIGUE corriendo. EWRAM e IWRAM
+  cambian en las 80 muestras, y `test_boot` completa 1800 frames con
+  1674 `VBlankIntrWait`.
+
+### Que se anima, exactamente
+
+Diffeando dos frames reales consecutivos: **129 pixeles** en
+`x=93..144, y=91..100` alternando entre `#ceb500` y `#ffff00` — el texto
+del item seleccionado parpadeando.
+
+No es ciclado de un color: el juego **intercambia las entradas de paleta
+4 y 5** (`0x05000008`/`0x0500000a`) cada ~10 frames, medido en hardware
+real con `iwram_range_watch.lua` apuntado a PALRAM:
+
+```
+frame 1000:  ... d902 ff03 ...    indice4=0x02d9  indice5=0x03ff
+frame 1010:  ... ff03 d902 ...    invertidos
+```
+
+### Descartado por medicion (no repetir)
+
+- **Alpha blending**: nuestro runtime no emite el aviso de "BLDCNT pide
+  alpha" que se agrego justamente para esto, y el `BLDCNT` real en el
+  menu es `0x00ff` = efecto 3 (brightness decrease), que SI
+  implementamos.
+- **OAM**: el OAM real cambia 8 veces en total y **ninguna despues del
+  frame 1000** — tambien esta estatico ahi.
+- **VRAM**: nuestra VRAM no cambia, pero tampoco es la fuente.
+- **BLDY**: afectaria toda la pantalla, no 129 pixeles.
+- **Motor de DMA apagado**: no, hay 1 transferencia DMA a memoria de
+  video por frame, de forma sostenida.
+- **Paleta sin los colores**: no, los dos amarillos (`0x03ff` y
+  `0x02d9`) estan presentes en nuestra PALRAM.
+
+### Causa localizada
+
+La animacion la hace una **DMA inmediata hacia PALRAM**, disparada por
+el juego escribiendo `DMAxCNT_H` (backtrace: `dma_notify_cnt_write` →
+`run_transfer` → `mem_write16` a `0x0500000a`).
+
+**Nuestro runtime ejecuta 128 de esas escrituras y despues deja de
+hacerlas: 77 hasta el frame 900, 128 hasta el 1000, y CERO entre el 1000
+y el 1300.** O sea el juego deja de pedir la DMA de paleta justo cuando
+el menu se asienta.
+
+### Proximo paso
+
+Encontrar por que el juego deja de disparar esa DMA. La logica general
+sigue corriendo, asi que es una rama concreta la que se apaga: hay que
+identificar la funcion que arma esa transferencia (poner un breakpoint
+en `dma_notify_cnt_write` filtrando por destino en `0x05xxxxxx` y sacar
+el backtrace de las ULTIMAS llamadas, antes del frame 1000) y ver que
+condicion deja de cumplirse.
+
+### Tecnica reutilizable anotada
+
+`tools/trace/iwram_range_watch.lua` no sirve solo para IWRAM: usa el
+System Bus, asi que funciona sobre cualquier rango. En esta
+investigacion se uso sobre OAM (`0x07000000`) y PALRAM (`0x05000000`)
+para contestar "¿esta region cambia en hardware real?" sin escribir
+ninguna herramienta nueva.
+
 ## 2026-11-25 (continuación 4) — Frame 191 RESUELTO, el camino español llega a la pantalla de título, y el bug de color del logo de EA cerrado
 
 Tres resultados en una sola sesión de bisección. **El camino español
