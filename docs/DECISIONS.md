@@ -123,6 +123,71 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuación 3) — Frame 191: cadena causal completa, reducida a una fuga de 4 bytes de pila
+
+Continuación de la investigación del cuelgue. **La causa está acotada a
+una sola frase** y verificada punta a punta, aunque el instante exacto
+de la fuga queda sin localizar.
+
+### Cadena causal completa (cada eslabón medido)
+
+1. `func_08049f64` (THUMB, ROM) **entra con `sp = 0x03007da8` y retorna
+   con `sp = 0x03007da4`: pierde 4 bytes de pila.**
+2. Esa función usa `r8`-`r11` como registros de scratch, y por eso los
+   guarda con el idiom estándar de Thumb (que no puede hacer `push {r11}`
+   directo):
+   ```
+   prólogo                     epílogo
+   push {r4,r5,r6,r7,lr}       add  sp, #12
+   mov  r7, r11                pop  {r3,r4,r5,r6}
+   mov  r6, r10                mov  r8, r3
+   mov  r5, r9                 mov  r9, r4
+   mov  r4, r8                 mov  r10, r5
+   push {r4,r5,r6,r7}          mov  r11, r6
+                               pop  {r4,r5,r6,r7}
+                               pop  {r0}  /  bx r0
+   ```
+3. Con la pila corrida 4 bytes, ese `pop {r3,r4,r5,r6}` lee los slots
+   equivocados: `r11` se restaura desde el slot del `r10` guardado (que
+   vale 0) en vez del suyo. **Verificado: el prólogo guardó
+   `r11 = 0x03007dd0` en `0x03007d90`, la memoria ahí sigue intacta, y
+   aun así el epílogo restaura `r11 = 0`.**
+4. El llamador `func_03001080` usa `r11` como frame pointer. Con
+   `r11 = 0`, sus `ldr r0,[r11,#-0x1c]` / `ldr r1,[r11,#-0x20]` leen de
+   `0xFFFFFFE4`/`0xFFFFFFE0` y devuelven 0.
+5. Llama al mixer con `r0 = r1 = r2 = 0`.
+6. El mixer llama a `func_03000afc` (limpieza de buffer) con `r1 = 0`.
+   Esa rutina es un do-while sin guarda de cero, así que da 2^32
+   iteraciones. El cuelgue.
+
+El `add sp, #12` del epílogo se traduce correctamente
+(`cpu->sp = cpu->sp + 0xc`), así que la fuga está en otro punto del
+cuerpo de 1046 bytes, en el camino que realmente se toma.
+
+### Próximo paso
+
+Bisecar `sp` dentro de `func_08049f64` para encontrar el bloque que
+pierde los 4 bytes. Es acotado: la función tiene un solo `return`, y
+basta instrumentar `cpu->sp` por bloque básico hasta ver el salto.
+
+### Dos errores de medición propios, corregidos (lección de método)
+
+Vale anotarlos porque los dos casi producen una conclusión falsa:
+
+1. **"El lifter descarta las 4 instrucciones `mov rN, r8..r11` del
+   epílogo".** Falso. Grepear el C generado por la dirección
+   (`0x0804a2a8`) no las encuentra porque **un copy registro-a-registro
+   no emite ningún token con su dirección** — no genera variable
+   `u_<addr>_...` ni llamada a `cycle_rom_prefetch_credit`. Las cuatro
+   están. Ghidra además confirma que las tiene desensambladas y dentro
+   del cuerpo de la función. **Para verificar si una instrucción se
+   lifteó, hay que mirar el patrón de código generado, no grepear la
+   dirección.**
+2. **"`func_080497f8` se llama una sola vez".** Falso, se llama las 164.
+   El `finish` dentro de un bloque `commands` de gdb rompe el conteo
+   (nunca llega a imprimir la línea de salida). Usar solo
+   `printf` + `continue` dentro de `commands`.
+
 ## 2026-11-25 (continuación 2) — Auditoría de `symbols/functions.csv`: resultado negativo valioso, y una corrección de premisa importante
 
 Tras encontrar que "voz 8" era UN flag de modo mal puesto, se auditaron

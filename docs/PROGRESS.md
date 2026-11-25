@@ -2,6 +2,34 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — Frame 191: cadena causal completa, reducida a 4 bytes de pila
+
+**La causa está acotada a una sola frase, verificada punta a punta:**
+`func_08049f64` entra con `sp = 0x03007da8` y retorna con
+`sp = 0x03007da4` — **pierde 4 bytes de pila**. Como esa función guarda
+`r8`-`r11` en la pila (idiom estándar de Thumb, que no puede hacer
+`push {r11}` directo), los 4 bytes de corrimiento hacen que su
+`pop {r3,r4,r5,r6}` lea los slots equivocados y restaure `r11` desde el
+slot del `r10` guardado, que vale 0. Verificado: el prólogo guardó
+`r11 = 0x03007dd0` en `0x03007d90`, esa memoria sigue intacta, y el
+epílogo igual restaura 0.
+
+De ahí en adelante todo es consecuencia: `func_03001080` usa `r11` como
+frame pointer, lee sus locales desde `0xFFFFFFE4`, obtiene 0, llama al
+mixer con todo en 0, el mixer pasa `r1 = 0` a la rutina de limpieza de
+buffer, y esa rutina es un do-while sin guarda de cero → 2^32
+iteraciones → cuelgue.
+
+El `add sp,#12` del epílogo se traduce bien, así que la fuga está en
+otro punto del cuerpo de 1046 bytes. **Próximo paso acotado:** bisecar
+`cpu->sp` por bloque básico dentro de `func_08049f64` hasta ver el
+salto.
+
+Detalle completo, incluidos dos errores de medición propios corregidos
+(grepear direcciones NO sirve para ver si una instrucción se lifteó; y
+`finish` dentro de un bloque `commands` de gdb rompe los conteos), en
+`docs/DECISIONS.md` misma fecha.
+
 ## (2026-11-25) — Auditoría de `symbols/functions.csv`
 
 Herramienta nueva: **`tools/analysis/audit_symbols.py`** (reproducible,
