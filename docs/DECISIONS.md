@@ -123,6 +123,83 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuacion 7) — Menu pegado: la causa es un UNDERFLOW DE PILA de 52 bytes por frame
+
+La medicion pedida **refuto la hipotesis anterior** y llevo a la causa
+real. Sigue sin corregirse, pero ya no es ambigua.
+
+### La hipotesis anterior era falsa
+
+Se midio de donde se sirve cada IRQ de VBlank:
+
+| origen | cantidad | `r6` correcto |
+|---|---|---|
+| `swi 0x05` (el punto de espera REAL) | 1232 | 18 |
+| `scheduler_tick` (sync periodico) | 16 | 0 |
+
+O sea **el 98,7% de los IRQ se sirven en el punto correcto**. La idea de
+que "el IRQ interrumpe en el lugar equivocado" era incorrecta.
+
+### La causa real
+
+Midiendo `sp` en el punto de espera (`swi 0x05`), que deberia ser
+constante:
+
+```
+muestra 0..806:  sp = 03007df4   (estable, correcto)
+muestra 807:     sp = 03007e28   (+0x34)
+muestra 808:     sp = 03007e5c   (+0x34)
+...              +0x34 por frame
+muestra 816:     sp = 03008030   <- CRUZA EL TOPE DE IWRAM (0x03008000)
+muestra 818:     sp = 03008098
+```
+
+**La pila pierde 0x34 (52) bytes por frame, hacia arriba** — mas pops
+que pushes — empezando justo cuando se entra al menu.
+
+### Por que eso corrompe `r6`
+
+IWRAM termina en `0x03008000`. Nuestro bus envuelve los accesos con
+modulo (`g_iwram[(addr - IWRAM_BASE) % IWRAM_SIZE]`), asi que una vez
+que `sp` pasa el tope, **los pops leen del PRINCIPIO de IWRAM, donde
+vive el codigo copiado del driver de audio**. Eso explica exactamente
+los valores observados: justo en la muestra 816, cuando `sp` cruza
+`0x03008000`, `r6` pasa a valer `0xe3811902` — el primer word de
+`FUN_03000024`. No era un puntero corrupto cualquiera: era **una
+instruccion leida como dato de pila**.
+
+### Sospechoso principal
+
+Trazando los cambios de `sp` dentro de una iteracion con fuga, el unico
+archivo con balance neto distinto de cero es **`func_03001ba0.c`
+(`_user_irq_handler`), con +20**. Es justamente la funcion que (a) ya
+tuvo su tamanio corregido una vez (318 → 296) y (b) tiene un punto de
+entrada SECUNDARIO conocido, `0x03001c1c`, documentado desde hace
+sesiones.
+
+Hipotesis fuerte: al entrar al menu se empieza a tomar el camino que
+entra por `0x03001c1c` (o alguna otra ruta) que hace el epilogo
+completo sin haber hecho el prologo correspondiente, y cada frame
+devuelve de mas.
+
+**Nota:** la ventana trazada mostro +20 y la fuga por frame es +52, asi
+que puede haber mas de un contribuyente o la ventana fue parcial. Hay
+que repetir la traza cubriendo un frame entero.
+
+### Proximo paso
+
+Trazar `cpu->sp` sobre UN frame completo con fuga (entre dos `swi 0x05`
+consecutivos de la zona que pierde), sumar el balance por funcion, y
+encontrar las que devuelven de mas. El mecanismo de medicion ya esta
+armado: watchpoint sobre `cpu->sp` + `info line *$pc` en el bloque
+`commands`, y post-proceso sumando deltas por archivo.
+
+**Defensa barata que conviene agregar igual:** el bus envuelve `sp`
+fuera de IWRAM en silencio. Un aviso (una sola vez) cuando `sp` sale
+del rango valido de pila habria hecho evidente este bug en segundos, en
+vez de requerir toda esta cadena. Vale para cualquier bug futuro de
+este tipo.
+
 ## 2026-11-25 (continuacion 6) — El menu pegado, acotado hasta el registro exacto: `r6` se hereda corrupto por la cadena de IRQ
 
 Continuacion del backtrace. **No resuelto**, pero la cadena esta

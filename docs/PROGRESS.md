@@ -2,6 +2,35 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — Menu pegado: la causa es un UNDERFLOW DE PILA de 52 bytes/frame
+
+La medicion **refuto la hipotesis anterior**: el 98,7% de los IRQ de
+VBlank (1232 de 1248) SI se sirven en el punto de espera correcto
+(`swi 0x05`); solo 16 vienen de `scheduler_tick`.
+
+**Causa real:** midiendo `sp` en el punto de espera, que deberia ser
+constante, se ve que **sube 0x34 (52) bytes por frame** a partir del
+momento en que se entra al menu, hasta **cruzar el tope de IWRAM**
+(`0x03008000`). Como el bus envuelve con modulo, los pops empiezan a
+leer del PRINCIPIO de IWRAM, donde vive el codigo del driver de audio:
+por eso `r6` pasa a valer `0xe3811902`, que es el primer word de
+`FUN_03000024`. No era un puntero corrupto: era **una instruccion leida
+como dato de pila**.
+
+**Sospechoso principal:** `func_03001ba0` (`_user_irq_handler`), unico
+con balance neto distinto de cero (+20) en la ventana trazada. Ya tuvo
+su tamanio corregido una vez (318 → 296) y tiene un punto de entrada
+secundario conocido (`0x03001c1c`).
+
+**Proximo paso:** trazar `cpu->sp` sobre un frame COMPLETO con fuga
+(entre dos `swi 0x05` de la zona afectada) y sumar el balance por
+funcion. La ventana trazada dio +20 y la fuga es +52, asi que falta
+cubrir el resto.
+
+**Defensa que conviene agregar igual:** avisar (una vez) cuando `sp`
+sale del rango valido de pila. El bus hoy lo envuelve en silencio;
+un aviso habria hecho evidente este bug en segundos.
+
 ## (2026-11-25) — Menu pegado: acotado hasta el registro exacto (`r6`)
 
 Backtrace completo. **Sin resolver**, pero la divergencia esta en una
