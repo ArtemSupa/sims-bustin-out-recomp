@@ -2,6 +2,24 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — El teclado en pantalla del nombre responde
+
+El usuario reporto que llegaba a la pantalla del nombre pero crasheaba
+al mover el cursor. Mismo patron de siempre: `dispatch_call` ante
+direcciones nunca catalogadas. **3 funciones nuevas** (494 -> 497),
+todas por el loop automatico sin intervencion manual.
+
+Nuevo input `tools/trace/inputs/to_name_entry.csv` (= `to_menu_select`
++ Derecha/Abajo/Izquierda en el teclado en pantalla).
+
+**Verificado que el cursor se mueve BIEN, no solo que no crashea:** el
+cursor arranca en `A` y termina en `N`, que es exactamente lo que pide
+la secuencia (Derecha -> `B`, Abajo -> `O`, Izquierda -> `N`). 20
+pantallas distintas entre los frames 2040 y 2980.
+
+Los seis caminos completan sin abortar y con cero avisos de pila.
+137/137 tests, 497/497 funciones lifteadas.
+
 ## (2026-11-25) — El menu responde y se puede ENTRAR A CREAR UN SIM
 
 Confirmado por el usuario con teclado fisico: el menu ya responde a las
