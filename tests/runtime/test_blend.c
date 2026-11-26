@@ -117,7 +117,7 @@ int main(void) {
     }
     mem_write16(REG_BLDCNT, 0x00BFu); /* efecto 2 (brighten), target1 = las 6 capas */
     mem_write16(REG_BLDY, 6u);
-    blend_apply_frame(g_fb, g_layer);
+    blend_apply_frame(g_fb, g_layer, NULL);
     CHECK("BLDCNT=0x00bf EVY=6: el backdrop se aclara", g_fb[0][0], brightened);
     CHECK("BLDCNT=0x00bf EVY=6: se aclara todo el frame, no solo el origen",
           g_fb[GBA_SCREEN_HEIGHT - 1][GBA_SCREEN_WIDTH - 1], brightened);
@@ -125,7 +125,7 @@ int main(void) {
     /* Caso 2: EVY=0 (fundido terminado). No debe tocar nada. */
     g_fb[0][0] = base;
     mem_write16(REG_BLDY, 0u);
-    blend_apply_frame(g_fb, g_layer);
+    blend_apply_frame(g_fb, g_layer, NULL);
     CHECK("EVY=0: el frame queda intacto", g_fb[0][0], base);
 
     /* Caso 3: máscara de primer target. Solo BG1 seleccionada (bit1):
@@ -137,7 +137,7 @@ int main(void) {
     g_fb[10][12] = base; g_layer[10][12] = BLEND_LAYER_OBJ;
     mem_write16(REG_BLDCNT, (uint16_t)((BLEND_EFFECT_BRIGHTEN << BLDCNT_EFFECT_SHIFT) | 0x0002u));
     mem_write16(REG_BLDY, 6u);
-    blend_apply_frame(g_fb, g_layer);
+    blend_apply_frame(g_fb, g_layer, NULL);
     CHECK("target1=BG1: el pixel de BG1 se aclara", g_fb[10][10], brightened);
     CHECK("target1=BG1: el pixel de BG0 NO se toca", g_fb[10][11], base);
     CHECK("target1=BG1: el pixel de OBJ NO se toca", g_fb[10][12], base);
@@ -146,14 +146,14 @@ int main(void) {
     g_fb[20][20] = base; g_layer[20][20] = BLEND_LAYER_BD;
     mem_write16(REG_BLDCNT, 0x003Fu); /* efecto 0, todas las capas */
     mem_write16(REG_BLDY, 16u);
-    blend_apply_frame(g_fb, g_layer);
+    blend_apply_frame(g_fb, g_layer, NULL);
     CHECK("efecto 0 (ninguno): el frame queda intacto", g_fb[20][20], base);
 
     /* Caso 5: oscurecido real sobre todo el frame. */
     g_fb[30][30] = rgb5(16, 16, 16); g_layer[30][30] = BLEND_LAYER_BD;
     mem_write16(REG_BLDCNT, (uint16_t)((BLEND_EFFECT_DARKEN << BLDCNT_EFFECT_SHIFT) | 0x003Fu));
     mem_write16(REG_BLDY, 8u);
-    blend_apply_frame(g_fb, g_layer);
+    blend_apply_frame(g_fb, g_layer, NULL);
     CHECK("efecto 3 (darken) EVY=8 sobre (16,16,16) da (8,8,8)",
           g_fb[30][30], rgb5(8, 8, 8));
 
@@ -164,7 +164,7 @@ int main(void) {
     mem_write16(REG_BLDCNT, (uint16_t)((BLEND_EFFECT_ALPHA << BLDCNT_EFFECT_SHIFT) | 0x003Fu));
     mem_write16(REG_BLDALPHA, 0x0808u);
     mem_write16(REG_BLDY, 16u);
-    blend_apply_frame(g_fb, g_layer);
+    blend_apply_frame(g_fb, g_layer, NULL);
     CHECK("efecto 1 (alpha, deferido): el frame queda intacto, no inventa color",
           g_fb[40][40], base);
 

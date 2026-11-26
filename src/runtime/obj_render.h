@@ -64,9 +64,15 @@ void obj_render_sprite(int obj_index, uint16_t framebuffer[GBA_SCREEN_HEIGHT][GB
  * src/runtime/blend.h). Se pasa el valor por parámetro en vez de incluir
  * blend.h acá para no acoplar el renderizador de sprites al módulo de
  * efectos de color. */
+/* `win_mask` (si no es NULL) recorta por ventana: un pixel solo se
+ * dibuja si tiene encendido el bit `win_bit` (ver src/runtime/window.h).
+ * Se pasa el bit por parametro, igual que `layer_value`, para no acoplar
+ * este renderizador al modulo de ventanas. */
 void obj_render_sprite_ex(int obj_index,
                           uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
                           uint8_t layer_out[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
-                          uint8_t layer_value);
+                          uint8_t layer_value,
+                          const uint8_t win_mask[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
+                          uint8_t win_bit);
 
 #endif /* RECOMP_OBJ_RENDER_H */

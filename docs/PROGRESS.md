@@ -2,6 +2,32 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — Ventanas del PPU implementadas; la causa del render incompleto es otra (`DISPCNT = 0`)
+
+Modulo nuevo `src/runtime/window.{h,c}` (mascara por pixel desde
+`DISPCNT`/`WIN0H-V`/`WIN1H-V`/`WININ`/`WINOUT`), aplicada a fondos,
+sprites y efectos de color. Alcance acotado por medicion: solo WIN1, una
+escritura por frame en VBlank, sin animacion por scanline. OBJ-window
+deferida con aviso. Test nuevo `test_window` con los casos de GBATEK y
+los dos casos borde REALES del juego (`X1>X2` y `X2>240`). **138/138
+tests**, y el logo de EA sigue coincidiendo exacto (sin regresion).
+
+**Pero NO arreglo el sintoma.** Midiendo los registros en nuestro
+runtime en la pantalla del nombre (frame ~1350):
+
+```
+NUESTRO: dispcnt=0000  winin=0000  winout=0000
+REAL:    dispcnt=5c40  winin=3f00  winout=003c
+```
+
+**Nuestro `DISPCNT` vale CERO: la pantalla esta apagada.** El render
+incompleto no es un problema del compositor — es que el codigo que
+configura `DISPCNT` para esa pantalla no corre en nuestro runtime.
+
+**Proximo paso:** enganchar las escrituras a `0x04000000` en hardware
+real (la sonda de PPU ya las registra), ver desde que frame y con que
+valor, y buscar quien deberia hacer esa escritura en el nuestro.
+
 ## (2026-11-25) — Camino en ESPAÑOL hasta personalizar; aparece el primer uso real de VENTANAS de PPU
 
 El usuario aclaro que **prueba todo en espaniol**, y mi input

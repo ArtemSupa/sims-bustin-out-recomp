@@ -38,7 +38,8 @@ uint16_t blend_brightness_decrease(uint16_t color, uint32_t evy) {
 }
 
 void blend_apply_frame(uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
-                       const uint8_t layer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]) {
+                       const uint8_t layer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
+                       const uint8_t win_mask[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]) {
     uint16_t bldcnt = mem_read16(REG_BLDCNT);
     uint32_t effect = (uint32_t)((bldcnt >> BLDCNT_EFFECT_SHIFT) & BLDCNT_EFFECT_MASK);
 
@@ -75,6 +76,11 @@ void blend_apply_frame(uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]
              * arriba, y SOLO si su capa está seleccionada como primer
              * target en BLDCNT. */
             if ((target1 & (uint16_t)(1u << layer[y][x])) == 0u) {
+                continue;
+            }
+            /* Bit 5 de WININ/WINOUT: habilita los efectos de color por
+             * region (GBATEK). Sin ventanas, la mascara es todo 1. */
+            if (win_mask && !(win_mask[y][x] & UINT8_C(0x20))) {
                 continue;
             }
             uint16_t c = framebuffer[y][x];

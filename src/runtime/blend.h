@@ -75,7 +75,13 @@ uint16_t blend_brightness_decrease(uint16_t color, uint32_t evy);
  * todavía. Si aparece, se avisa UNA vez por stderr en vez de renderizar
  * algo incorrecto en silencio, y el frame queda sin efecto.
  */
+/* `win_mask` (si no es NULL) es la mascara de ventanas: el efecto solo
+ * se aplica donde esta encendido el bit de EFECTOS (bit 5, ver
+ * src/runtime/window.h). Es parte del mismo mecanismo: WININ/WINOUT
+ * tienen un bit dedicado a habilitar o no los efectos de color por
+ * region. */
 void blend_apply_frame(uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
-                       const uint8_t layer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]);
+                       const uint8_t layer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
+                       const uint8_t win_mask[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]);
 
 #endif /* RECOMP_BLEND_H */

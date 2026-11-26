@@ -3,6 +3,7 @@
 #include "bg_render.h"
 #include "obj_render.h"
 #include "blend.h"
+#include "window.h"
 #include "bus.h"
 
 #define DISPCNT_MODE_MASK UINT16_C(0x0007)
@@ -47,11 +48,16 @@ static uint16_t g_bg_temp[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
  * es justo lo que necesitan los efectos de color (ver blend.h). */
 static uint8_t g_layer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
 
+/* Mascara de ventanas por pixel (ver window.h). Sin ventanas
+ * habilitadas queda todo en WIN_MASK_ALL y no cambia nada. */
+static uint8_t g_win[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
+
 static void composite_bg_layer(int bg_index, uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]) {
     bg_render_text_layer(bg_index, g_bg_temp);
     for (int y = 0; y < GBA_SCREEN_HEIGHT; y++) {
         for (int x = 0; x < GBA_SCREEN_WIDTH; x++) {
-            if (g_bg_temp[y][x] != BG_PIXEL_TRANSPARENT) {
+            if (g_bg_temp[y][x] != BG_PIXEL_TRANSPARENT
+                    && (g_win[y][x] & (uint8_t)(1u << bg_index))) {
                 framebuffer[y][x] = g_bg_temp[y][x];
                 /* BLEND_LAYER_BG0..BG3 son 0..3, igual que bg_index. */
                 g_layer[y][x] = (uint8_t)bg_index;
@@ -80,6 +86,10 @@ void compositor_render_frame(uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_
         }
         return;
     }
+
+    /* Mascara de ventanas: hay que armarla ANTES de componer, porque
+     * recorta capa por capa y pixel por pixel (ver window.h). */
+    window_build_mask(g_win);
 
     /* Color de "backdrop" (GBATEK): paleta de fondo, entrada 0 -- se
      * ve donde ningún fondo ni sprite cubre el píxel. */
@@ -117,12 +127,13 @@ void compositor_render_frame(uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_
                 if (obj_priority != (uint32_t)priority) {
                     continue;
                 }
-                obj_render_sprite_ex(obj_index, framebuffer, g_layer, BLEND_LAYER_OBJ);
+                obj_render_sprite_ex(obj_index, framebuffer, g_layer, BLEND_LAYER_OBJ,
+                                     g_win, WIN_BIT_OBJ);
             }
         }
     }
 
     /* Efectos de color (GBATEK): se aplican DESPUÉS de componer todas las
      * capas, sobre el píxel que quedó visible arriba de todo. */
-    blend_apply_frame(framebuffer, g_layer);
+    blend_apply_frame(framebuffer, g_layer, g_win);
 }

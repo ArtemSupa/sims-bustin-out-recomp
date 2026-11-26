@@ -123,6 +123,69 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuacion 11) — Ventanas del PPU implementadas; NO eran la causa del render incompleto (la causa es `DISPCNT = 0`)
+
+### Lo que se implemento
+
+Modulo nuevo `src/runtime/window.{h,c}`: mascara de habilitacion por
+pixel a partir de `DISPCNT` (bits 13/14), `WIN0H/V`, `WIN1H/V`, `WININ`
+y `WINOUT`, aplicada a los fondos, a los sprites
+(`obj_render_sprite_ex` recibe la mascara y el bit) y a los efectos de
+color (`blend_apply_frame` respeta el bit 5 de WININ/WINOUT).
+
+**Alcance acotado por medicion** sobre 3000 frames reales: solo se
+habilita **WIN1**, nunca WIN0 ni la OBJ-window, y `WIN1H` se escribe
+**una vez por frame en VBlank** (linea 162) -- no hay animacion por
+scanline, asi que el compositor de una pasada la reproduce exacto.
+La OBJ-window queda deferida con aviso unico (no se usa nunca).
+
+Test nuevo `test_window` con los casos de GBATEK **y los dos casos
+borde REALES que este juego escribe**: `WIN1H=0x1100` (X1>X2, que
+GBATEK manda interpretar como X2=240 -- tomarlo literal daria una
+ventana vacia) y `WIN1H=0x13f0` (X2=240). **138/138 tests.**
+
+Sin regresion: el logo de EA sigue coincidiendo exacto con hardware
+real en BGR555 (los 2707 pixeles de diferencia son el ±1 ya documentado
+de la conversion 5→8 bits del volcado).
+
+### Pero NO arreglo el sintoma, y la causa real resulto ser otra
+
+Las pantallas de nombre y personalizacion siguen sin renderizarse
+completas. Comparadas contra hardware real con el mismo input, la
+diferencia ni se movio (82,7% → 79,1% en un frame, levemente peor en
+otros dos).
+
+Midiendo los registros en nuestro runtime en esas pantallas
+(frame ~1350):
+
+```
+NUESTRO: dispcnt=0000  winin=0000  winout=0000  w1h=0000  w1v=0000
+REAL:    dispcnt=5c40  winin=3f00  winout=003c
+```
+
+**Nuestro `DISPCNT` vale CERO: la pantalla esta apagada, sin ninguna
+capa habilitada.** Por eso no se dibuja casi nada -- y por eso las
+ventanas no podian cambiar nada: el camino de `window_build_mask()` ni
+siquiera entra en la rama de ventanas, porque los bits 13/14 estan en
+cero igual que todo lo demas.
+
+O sea: el render incompleto **no es un problema del compositor**. Es que
+el codigo del juego que configura `DISPCNT` para esa pantalla no corre
+(o corre distinto) en nuestro runtime.
+
+### Proximo paso
+
+Encontrar quien deberia escribir `DISPCNT` en esa pantalla y por que no
+lo hace. Camino sugerido, el mismo que funciono para la animacion de
+paleta: enganchar las ESCRITURAS a `0x04000000` en hardware real con
+`tools/trace/ppu_feature_probe.lua` (ya las registra), ver desde que
+frame y con que valor se setea, y despues buscar en nuestro runtime
+quien deberia hacer esa escritura.
+
+Las ventanas se dejan implementadas igual: son correctas, estan
+testeadas contra GBATEK y contra valores reales, no regresionan nada, y
+van a hacer falta apenas `DISPCNT` tome el valor correcto.
+
 ## 2026-11-25 (continuacion 10) — RESUELTO: el menu se anima. Era la heuristica de "retorno vs despacho" del lifter
 
 ### La correccion

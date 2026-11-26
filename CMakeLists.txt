@@ -23,6 +23,7 @@ add_executable(sims_recomp
     src/runtime/obj_render.c
     src/runtime/compositor.c
     src/runtime/blend.c
+    src/runtime/window.c
     src/runtime/input.c
 )
 # src/runtime/irq_service.c todavia no se linkea aca: irq_service() llama
@@ -369,6 +370,7 @@ add_executable(test_compositor
     src/runtime/obj_render.c
     src/runtime/compositor.c
     src/runtime/blend.c
+    src/runtime/window.c
 )
 target_include_directories(test_compositor PRIVATE src/runtime)
 target_compile_definitions(test_compositor PRIVATE
@@ -390,6 +392,7 @@ add_executable(test_blend
     src/runtime/timer.c
     src/runtime/audio.c
     src/runtime/blend.c
+    src/runtime/window.c
 )
 target_include_directories(test_blend PRIVATE src/runtime)
 target_compile_definitions(test_blend PRIVATE
@@ -400,6 +403,27 @@ else()
     target_compile_options(test_blend PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME blend COMMAND test_blend)
+
+add_executable(test_window
+    tests/runtime/test_window.c
+    src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/cycle_hook.c
+    src/runtime/save.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+    src/runtime/audio.c
+    src/runtime/window.c
+)
+target_include_directories(test_window PRIVATE src/runtime)
+target_compile_definitions(test_window PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_window PRIVATE /W4)
+else()
+    target_compile_options(test_window PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME window COMMAND test_window)
 
 add_executable(test_input
     tests/runtime/test_input.c
@@ -529,6 +553,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/runtime/obj_render.c
         src/runtime/compositor.c
         src/runtime/blend.c
+        src/runtime/window.c
         src/runtime/input.c
         src/runtime/scheduler.c
         src/runtime/dispatch_hook.c
@@ -573,6 +598,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/runtime/obj_render.c
         src/runtime/compositor.c
         src/runtime/blend.c
+        src/runtime/window.c
         src/runtime/input.c
         src/runtime/scheduler.c
         src/runtime/dispatch_hook.c
