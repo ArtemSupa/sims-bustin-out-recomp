@@ -123,6 +123,66 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuacion 14) — El caso del switch que falta es `08015fc6`, y el cuello de botella esta en `func_08027e7c`
+
+### Que caso falta
+
+Enganchando la ejecucion de los 9 casos en hardware real: **solo dos se
+usan**, y la suma cierra exacto con la cabecera.
+
+| direccion | REAL | NUESTRO |
+|---|---|---|
+| cabecera `08015f68` | 163 | **2** |
+| caso `08015fc0` | 32 | 3 |
+| caso `08015fc6` | **131** | **0** |
+| los otros 6 casos | 0 | 0 |
+
+**`08015fc6` es el caso que falta**: 131 ejecuciones en hardware real,
+cero en el nuestro. Es casi seguro el que enciende BG2.
+
+### El cuello de botella no esta en el switch
+
+Los argumentos con que se llama a la cabecera **coinciden exacto** en
+los dos lados (`r0=08015F69 r1=0x13 r2=08057980`) y el llamador tambien
+(`func_08027e7c`, `lr=0x08027E99`). Subiendo por la cadena:
+
+| funcion | REAL | NUESTRO |
+|---|---|---|
+| `func_08025c0c` (loop del menu) | 1 | 1 |
+| `func_08027cac` | 646 | 462 |
+| `func_08027e7c` | 646 | 486 |
+| cabecera `08015f68` | 163 | **2** |
+
+O sea `func_08027e7c` corre a ~75% del real (consistente con el desfase
+de frames ya conocido), pero **despacha a la cabecera solo 2 veces de
+163**. Hay una condicion adentro de `func_08027e7c` que casi nunca se
+cumple en el nuestro.
+
+### Observacion lateral sin explicar
+
+Hardware real ejecuta `0x0804ccf0` **cero** veces en 1500 frames, pero
+nuestro camino a la cabecera pasa por ahi
+(`func_08027e7c` → `func_0804ccf0` → `dispatch_call(0x08015F68)`).
+Puede ser un veneer de interworking inocuo, o una pista: conviene
+mirarlo cuando se ataque la condicion.
+
+### Proximo paso
+
+Encontrar la condicion dentro de `func_08027e7c` que decide despachar a
+`0x08015f68`, y que dato lee. Despues comparar ese dato contra hardware
+real. Es el mismo patron que resolvio la animacion de paleta: localizar
+el gate, medir su entrada en los dos lados.
+
+### Nota sobre el metodo
+
+Esta linea de trabajo viene convergiendo por niveles (pantalla → DISPCNT
+→ bloque sombra → switch → cabecera → su llamador), un nivel por ronda.
+Funciona, pero es lento. Si sigue asi, vale considerar atacar el
+**interprete de respaldo** que el CLAUDE.md pide (`src/runtime/dispatch.c:13`
+admite que no existe): convertiria cada divergencia de este tipo en un
+log en vez de una cacería, y es la deuda que mas veces aparecio
+mencionada en este archivo.
+
 ## 2026-11-25 (continuacion 13) — Cadena completa del bit BG2 faltante: es un CASO DEL SWITCH que no corre
 
 Medicion pedida, hecha. **Cadena completa, sin resolver el ultimo

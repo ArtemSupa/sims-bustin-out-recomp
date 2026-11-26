@@ -2,6 +2,38 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — El caso que falta es `08015fc6`; el cuello de botella esta en `func_08027e7c`
+
+Enganchando los 9 casos del switch en hardware real: **solo dos se
+usan**, y la suma cierra con la cabecera.
+
+| | REAL | NUESTRO |
+|---|---|---|
+| cabecera `08015f68` | 163 | **2** |
+| caso `08015fc0` | 32 | 3 |
+| caso `08015fc6` | **131** | **0** |
+
+**`08015fc6` es el que falta** (casi seguro el que enciende BG2).
+
+**Pero el cuello de botella no esta en el switch:** los argumentos de la
+cabecera coinciden exacto en los dos lados y el llamador tambien.
+Subiendo: `func_08025c0c` 1 vs 1, `func_08027cac` 646 vs 462,
+`func_08027e7c` 646 vs 486, cabecera 163 vs **2**. O sea
+`func_08027e7c` corre a ~75% pero **despacha solo 2 de 163 veces**: hay
+una condicion adentro que casi nunca se cumple.
+
+**Sin explicar:** el real ejecuta `0x0804ccf0` CERO veces, pero nuestro
+camino a la cabecera pasa por ahi. Puede ser un veneer inocuo o una
+pista.
+
+**Proximo paso:** encontrar la condicion dentro de `func_08027e7c` que
+decide despachar, ver que dato lee, y compararlo contra hardware real.
+
+**Nota de metodo:** esta linea converge un nivel por ronda (pantalla →
+DISPCNT → bloque sombra → switch → cabecera → llamador). Funciona pero
+es lento; si sigue asi conviene evaluar el **interprete de respaldo**
+que pide el CLAUDE.md, que convertiria estas divergencias en un log.
+
 ## (2026-11-25) — El bit BG2 faltante: es un CASO DEL SWITCH que no corre
 
 Cadena completa, medida; falta el ultimo eslabon.
