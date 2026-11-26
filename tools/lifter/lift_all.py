@@ -145,7 +145,10 @@ RANGE_OVERRIDES: dict[int, tuple[int, int]] = {
     0x08015fc6: (0x08015fc6, 0x0801600c),
     0x08015fcc: (0x08015fcc, 0x0801600c),
     0x08015fd2: (0x08015fd2, 0x0801600c),
+    0x08015fd8: (0x08015fd8, 0x0801600c),
     0x08015fe4: (0x08015fe4, 0x0801600c),
+    0x08015fea: (0x08015fea, 0x0801600c),
+    0x08015ff0: (0x08015ff0, 0x0801600c),
 
     # Mismo patron, bloque distinto: 0x0802816c ramifica hacia adelante
     # a la cola compartida de 0x0802822e.

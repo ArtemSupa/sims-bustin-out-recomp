@@ -2,6 +2,43 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — Camino en ESPAÑOL hasta personalizar; aparece el primer uso real de VENTANAS de PPU
+
+El usuario aclaro que **prueba todo en espaniol**, y mi input
+determinista caia en ITALIANO (una de las 5 pulsaciones de Abajo no
+registraba). Corregido con `to_espanol6.csv` (6 pulsaciones): el titulo
+ahora dice "LOS SIMS - TOMAN LA CALLE". Cadena completa en espaniol en
+`to_personalizar_es.csv` y `to_pers_input_es.csv`.
+
+**El crash al apretar botones en la personalizacion esta resuelto:** 18
+funciones nuevas (516 -> 534), **9 caminos de input completan sin
+abortar**, 0 avisos de pila, 137/137 tests, 534/534 lifteadas (100%).
+
+**La guarda de "direccion de retorno" se activo DOS veces** en esta
+ronda, las dos sobre `0x08016006`, impidiendo repetir el bug del
+underflow. Investigandolo aparecieron mas casos del mismo bloque de
+switch de `0x08015f68`; ahora hay **9 casos + la cabecera** registrados
+en `RANGE_OVERRIDES`.
+
+### LIMITACION ENCONTRADA, no resuelta: faltan las VENTANAS del PPU
+
+Comparando contra hardware real con el MISMO input, las pantallas de
+nombre y personalizacion **no se renderizan completas**: falta el
+teclado en pantalla y buena parte de la UI.
+
+Causa identificada: en esas pantallas el hardware real usa
+`DISPCNT=0x5c40/0x5f40` (**WIN1 habilitada**) con `WININ=0x3f00` y
+`WINOUT=0x003c`. **Nuestro compositor no implementa ventanas.**
+
+Esto NO contradice la medicion del 2026-11-23 que las daba por no
+usadas: aquella se hizo sobre las pantallas INICIALES (idioma, titulo,
+logo de EA), donde efectivamente no se usan. Las pantallas profundas si.
+
+**Queda sin establecer** si el render incompleto se explica del todo por
+las ventanas faltantes o si ademas hay una regresion de esta ronda: el
+mismo frame se veia completo antes de agregar las 18 funciones. Hay que
+implementar ventanas primero y volver a comparar.
+
 ## (2026-11-25) — Se confirma el nombre y se entra a PERSONALIZAR EL SIM
 
 El usuario reporto que se cortaba justo al darle a "Fatto". Resuelto.
