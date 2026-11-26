@@ -2,6 +2,47 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — Se confirma el nombre y se entra a PERSONALIZAR EL SIM
+
+El usuario reporto que se cortaba justo al darle a "Fatto". Resuelto.
+
+Nuevo input `tools/trace/inputs/to_name_done.csv` (= `to_menu_select` +
+escribir 3 letras + bajar 3 filas hasta "Fatto" + confirmar).
+**24 funciones nuevas** (497 -> 521).
+
+**La guarda nueva demostro su valor:** el loop se detuvo solo en
+`0x08016006` avisando que es la **direccion de retorno de un `bl`**, no
+una funcion. Sin esa guarda la habria sembrado y habria repetido
+exactamente el bug del underflow que congelo el menu.
+
+Investigando por que se pedia, aparecio un **bloque de despacho tipo
+switch** en `0x08015f68`:
+
+```
+08015fc0: bl <handler>   ;  08015fc4: b -> 08016006
+08015fc6: bl <handler>   ;  08015fca: b -> 08016006
+...
+08016006: pop {r0}       <- epilogo COMPARTIDO por todos los casos
+08016008: bx  r0
+```
+
+Los casos son destinos legitimos de una tabla de saltos, pero no
+funciones standalone: lifteados con su tamanio propio (6-10 bytes) el
+salto al epilogo cae fuera y se emitia como `dispatch_call`. Resueltos
+con lifting por rango hasta la cola (la cabecera `0x08015f68` incluida),
+y **registrados en `RANGE_OVERRIDES` de `lift_all.py`** para que un
+re-lift completo no los rompa. Es seguro: la cola esta DESPUES de la
+entrada, no se saltea prologo (0 avisos de pila).
+
+**Resultado: `test_boot` entra a la personalizacion del personaje** --
+Sesso / Colore pelle / Pettinatura / Colore capelli / Maglia /
+Pantaloni / Scarpe, con el Sim renderizado y el boton OK. **El nombre
+en pantalla dice "AAA", que es exactamente lo que escribio la secuencia
+de input** -- validacion de punta a punta, no solo "no aborto".
+
+Los siete caminos completan sin abortar y con cero avisos de pila.
+137/137 tests, 516/516 funciones lifteadas al 100%.
+
 ## (2026-11-25) — El teclado en pantalla del nombre responde
 
 El usuario reporto que llegaba a la pantalla del nombre pero crasheaba

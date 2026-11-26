@@ -112,6 +112,44 @@ RANGE_OVERRIDES: dict[int, tuple[int, int]] = {
     # cuerpo), pero la funcion C generada entra por 0x03001c1c via el
     # goto sintetico (entry_addr).
     0x03001c1c: (0x03001ba0, 0x03001cc8),
+
+    # ---- Bloque de despacho tipo switch en 0x08015fc0 (Fase 5,
+    # 2026-11-25, encontrado al confirmar el nombre del Sim) ----
+    #
+    # No son funciones: son los CASOS de un switch. El bloque tiene la
+    # forma, repetida una vez por caso:
+    #
+    #     08015fc0: bl <handler_del_caso>
+    #     08015fc4: b  -> 08016006
+    #     08015fc6: bl <handler_del_caso>
+    #     08015fca: b  -> 08016006
+    #     ...
+    #     08016006: pop {r0}      <- epilogo COMPARTIDO por todos
+    #     08016008: bx  r0
+    #
+    # Cada caso entra por su propio `bl` y despues salta al epilogo
+    # comun. Lifteados con su tamanio "propio" (6-10 bytes) el salto al
+    # epilogo cae fuera y se emite como dispatch_call, pidiendo
+    # 0x08016006 -- que es una direccion de RETORNO, no una funcion
+    # (la guarda nueva de discover_and_lift.py la rechaza, bien).
+    #
+    # El rango incluye el epilogo compartido. Es SEGURO (a diferencia
+    # del caso de 0x08000698, ver docs/DECISIONS.md 2026-11-25): aca la
+    # cola esta DESPUES de la entrada, asi que no se saltea ningun
+    # prologo y no hay desbalance de pila -- confirmado con el aviso de
+    # `cycle_check_stack()`, 0 avisos.
+    # 0x08015f68 es la CABECERA del switch (calcula el indice y salta a
+    # la tabla); tambien ramifica al epilogo compartido.
+    0x08015f68: (0x08015f68, 0x0801600c),
+    0x08015fc0: (0x08015fc0, 0x0801600c),
+    0x08015fc6: (0x08015fc6, 0x0801600c),
+    0x08015fcc: (0x08015fcc, 0x0801600c),
+    0x08015fd2: (0x08015fd2, 0x0801600c),
+    0x08015fe4: (0x08015fe4, 0x0801600c),
+
+    # Mismo patron, bloque distinto: 0x0802816c ramifica hacia adelante
+    # a la cola compartida de 0x0802822e.
+    0x0802816c: (0x0802816c, 0x08028234),
 }
 
 # Direcciones reales confirmadas (ver docs/DECISIONS.md 2026-10-21) como
