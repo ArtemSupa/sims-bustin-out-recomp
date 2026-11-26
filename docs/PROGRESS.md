@@ -2,6 +2,37 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — El render incompleto es UN BIT de DISPCNT (BG2)
+
+**Correccion:** la entrada anterior decia que nuestro `DISPCNT` valia
+cero. Era un **artefacto de medicion** (un `printf` de gdb tras un
+breakpoint que nunca disparo, leyendo un proceso ya terminado).
+
+Medido bien, con el compositor corriendo por frame:
+
+```
+NUESTRO: dispcnt=5b40  winin=3f00  winout=003c  w1h=00f0  w1v=8aa0
+REAL:    dispcnt=5f40  winin=3f00  winout=003c
+```
+
+`winin`/`winout` **coinciden exacto** -- la implementacion de ventanas
+es correcta. La diferencia es **un bit**: el 10 (`0x400`) = **BG2
+enable**.
+
+**Por que un bit borra media pantalla:** `w1v=0x8aa0` hace que WIN1
+cubra solo las filas 138-160 (una franja abajo), y `WINOUT=0x003c`
+oculta BG0 y BG1 fuera de ella. Sin BG2, en todo el area util quedan
+solo BG3 y OBJ.
+
+**Quien lo escribe:** las 10 escrituras de nuestra corrida salen de
+`func_0800d3b0`. Nuestra secuencia termina en `0x5b40`; el real sigue a
+`0x5c40`/`0x5f40` (24 escrituras contra nuestras 10). La funcion anda
+-- falta la LLAMADA posterior con BG2 encendido.
+
+**Proximo paso:** enganchar la ejecucion de `0x0800d3b0` en hardware
+real (`shared_tail_probe.lua` con `STP_ADDRS`), contar llamadas y
+argumentos en esas pantallas, y comparar con las nuestras.
+
 ## (2026-11-25) — Ventanas del PPU implementadas; la causa del render incompleto es otra (`DISPCNT = 0`)
 
 Modulo nuevo `src/runtime/window.{h,c}` (mascara por pixel desde

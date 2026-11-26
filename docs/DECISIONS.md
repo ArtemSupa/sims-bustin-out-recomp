@@ -123,6 +123,67 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuacion 12) — El render incompleto es UN BIT de DISPCNT (BG2), y la entrada anterior tenia un error de medicion
+
+### Correccion de la entrada anterior
+
+La entrada 11 afirmaba que nuestro `DISPCNT` valia **cero**. **Era un
+artefacto de medicion.** Se uso `ignore 1 1350` sobre un breakpoint en
+`window_build_mask`, pero sin `BOOT_TRACE_OUT_DIR` el compositor casi no
+se llama, asi que el contador nunca llego, el programa termino, y el
+`printf` posterior leyo un proceso MUERTO -> todo ceros.
+
+**Leccion de metodo:** un `printf` de gdb despues de `run` solo es
+valido si el programa esta DETENIDO en un breakpoint. Si corrio hasta el
+final, los valores que se leen no significan nada. Verificar siempre que
+el breakpoint haya disparado antes de creerle a la lectura.
+
+### El valor real, medido bien
+
+Con el compositor corriendo por frame (`BOOT_TRACE_OUT_DIR` puesto) y
+1396 llamadas capturadas:
+
+```
+NUESTRO: dispcnt=5b40  winin=3f00  winout=003c  w1h=00f0  w1v=8aa0
+REAL:    dispcnt=5f40  winin=3f00  winout=003c
+```
+
+- **`winin` y `winout` coinciden EXACTO** con hardware real. La
+  implementacion de ventanas de la entrada anterior es correcta.
+- `dispcnt` difiere en **un solo bit**: el 10 (`0x400`) = **BG2
+  enable**. Nosotros `0x5b40`, el real `0x5f40`.
+
+### Por que un bit borra media pantalla
+
+`w1v = 0x8aa0` -> WIN1 cubre solo las filas **138 a 160**, una franja
+fina abajo. Y `WINOUT = 0x003c` deja visibles afuera solo BG2, BG3, OBJ
+y efectos -- **BG0 y BG1 quedan ocultos fuera de esa franja**.
+
+Asi que con BG2 deshabilitado, en todo el area util de la pantalla solo
+quedan BG3 y OBJ: desaparece casi toda la UI. El teclado en pantalla y
+los paneles viven en las capas que el combo ventana+BG2 deberia dejar
+ver.
+
+### Quien escribe DISPCNT
+
+Backtrace sobre las 10 escrituras de nuestra corrida: **todas** salen de
+`func_0800d3b0` (la primera, el `0x0000` inicial, de `func_0800d564`).
+La secuencia nuestra es `0040 -> 1840 -> 0940 -> 0240 -> 1040 -> 1540
+-> 1740 -> 1840 -> 5b40` y **ahi se queda**. Hardware real sigue hasta
+`0x5c40`/`0x5f40` (escribe DISPCNT unas 24 veces contra nuestras 10).
+
+O sea `func_0800d3b0` funciona -- lo que falta es la LLAMADA posterior
+que le pasaria la mascara con BG2 encendido.
+
+### Proximo paso
+
+Averiguar por que el juego no vuelve a llamar a `func_0800d3b0` con BG2
+habilitado. Camino sugerido: enganchar la EJECUCION de `0x0800d3b0` en
+hardware real con `tools/trace/shared_tail_probe.lua` (acepta
+`STP_ADDRS`), ver cuantas veces corre y con que argumentos en esas
+pantallas, y compararlo con las 10 nuestras. Es el mismo metodo que
+localizo la animacion de paleta del menu.
+
 ## 2026-11-25 (continuacion 11) — Ventanas del PPU implementadas; NO eran la causa del render incompleto (la causa es `DISPCNT = 0`)
 
 ### Lo que se implemento
