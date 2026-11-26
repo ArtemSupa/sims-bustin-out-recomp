@@ -2,6 +2,34 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — El bit BG2 faltante: es un CASO DEL SWITCH que no corre
+
+Cadena completa, medida; falta el ultimo eslabon.
+
+**Dos correcciones de medicion propias:** (1) "nuestro DISPCNT vale 0"
+era artefacto de leer un proceso muerto -- vale `0x5b40`; (2) "solo lo
+escribimos 10 veces contra 24" tambien engania, porque un watchpoint
+dispara con los CAMBIOS, no con las escrituras: contando LLAMADAS,
+**nosotros 1443 y el real 1471**, con el mismo llamador. El mecanismo de
+escritura anda bien; difiere el VALOR.
+
+**La cadena:**
+1. Falta el **bit 10 (BG2)**: `0x5b40` vs `0x5f40`.
+2. `DISPCNT` lo escribe cada frame `func_0800d3b0` desde un **bloque
+   sombra** en IWRAM; el DISPCNT sombra esta en **`0x03002ef4`**.
+3. Se construye bit a bit: `0x5840`(BG3) → `0x5a40`(+BG1) →
+   `0x5b40`(+BG0). **El real sigue a `0x5f40`(+BG2) en el frame ~1210.**
+4. Backtrace: `func_08015fc0` → `func_0801553c` → `func_0800d5c8` →
+   `func_0800d68c`.
+
+**Ultimo eslabon:** `func_08015fc0` es uno de los **casos del switch de
+`0x08015f68`**. Ejecutamos los casos de BG3, BG1 y BG0; **no se ejecuta
+el que enciende BG2**.
+
+**Proximo paso (el barato):** enganchar la ejecucion de los 9 casos
+(`08015fc0/fc6/fcc/fd2/fd8/fe4/fea/ff0`) en hardware real con
+`shared_tail_probe.lua` y ver cual corre alla y no aca.
+
 ## (2026-11-25) — El render incompleto es UN BIT de DISPCNT (BG2)
 
 **Correccion:** la entrada anterior decia que nuestro `DISPCNT` valia

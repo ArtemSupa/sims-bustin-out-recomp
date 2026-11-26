@@ -123,6 +123,64 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuacion 13) — Cadena completa del bit BG2 faltante: es un CASO DEL SWITCH que no corre
+
+Medicion pedida, hecha. **Cadena completa, sin resolver el ultimo
+eslabon.**
+
+### Dos correcciones de medicion propias
+
+1. **"Nuestro `DISPCNT` vale 0"** (entrada 11): falso, artefacto de leer
+   un proceso muerto. El valor real es `0x5b40`.
+2. **"Nuestro runtime solo escribe `DISPCNT` 10 veces contra las 24 del
+   real"** (entrada 12): tambien enganioso. Un watchpoint de gdb sobre
+   `g_io` dispara con los CAMBIOS de valor, no con las escrituras.
+   Contando LLAMADAS a la funcion que escribe: **nosotros 1443, el real
+   1471** en 1500 frames -- practicamente iguales, y con el mismo
+   llamador (`lr=0x0801f7a5`, dentro del handler de VBlank).
+
+O sea: todo el mecanismo de escritura de DISPCNT funciona bien. Lo que
+difiere es el VALOR.
+
+### La cadena, medida de punta a punta
+
+1. La UI falta porque `DISPCNT` no tiene el **bit 10 (BG2)**: nuestro
+   `0x5b40` contra el real `0x5f40`. Con `WINOUT=0x003c` ocultando
+   BG0/BG1 fuera de la franja `y=138..160`, sin BG2 el area util queda
+   con solo BG3 y OBJ.
+2. `DISPCNT` lo escribe cada frame `func_0800d3b0`, copiando desde un
+   **bloque de registros "sombra"** en IWRAM. El DISPCNT sombra vive en
+   **`0x03002ef4`** (encontrado buscando el valor `0x5b40` en el volcado
+   de IWRAM: aparece en una sola direccion).
+3. Ese valor se construye **bit a bit**:
+   `0x5840` (WIN1+OBJ+BG3) → `0x5a40` (+BG1) → `0x5b40` (+BG0).
+   **Hardware real sigue a `0x5f40` (+BG2) en el frame ~1210**, y
+   despues a `0x1f40` en el ~1240.
+4. Quien lo escribe, por backtrace:
+   `func_08015fc0` → `func_0801553c` → `func_0800d5c8` → `func_0800d68c`.
+
+### El ultimo eslabon
+
+**`func_08015fc0` es uno de los CASOS del bloque de switch de
+`0x08015f68`** -- el mismo bloque que hubo que registrar en
+`RANGE_OVERRIDES` hace unas horas. Cada caso llama a un handler
+distinto, y cada handler habilita una capa.
+
+Ejecutamos los casos que encienden BG3, BG1 y BG0. **No se ejecuta el
+caso que enciende BG2.**
+
+### Proximo paso
+
+Averiguar que caso del switch enciende BG2 y por que no se despacha. El
+indice sale de la cabecera `func_08015f68`. Dos caminos:
+(a) desensamblar la cabecera y ver de donde saca el indice, y comparar
+    ese valor contra hardware real;
+(b) enganchar la ejecucion de los 9 casos
+    (`08015fc0/fc6/fcc/fd2/fd8/fe4/fea/ff0`) en hardware real con
+    `shared_tail_probe.lua` y contar cual corre ahi y no aca.
+
+La opcion (b) es mas barata y da la respuesta directa.
+
 ## 2026-11-25 (continuacion 12) — El render incompleto es UN BIT de DISPCNT (BG2), y la entrada anterior tenia un error de medicion
 
 ### Correccion de la entrada anterior
