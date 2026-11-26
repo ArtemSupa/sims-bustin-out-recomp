@@ -8,10 +8,15 @@
 
 #include "dispatch.h"
 
-void dispatch_call(CpuState *cpu, uint32_t target) {
+void dispatch_call_mode(CpuState *cpu, uint32_t target, int thumb) {
     (void)cpu;
+    (void)thumb;
     fprintf(stderr, "dispatch_stub: salto indirecto no esperado en los tests, destino=0x%08X\n", target);
     abort();
+}
+
+void dispatch_call(CpuState *cpu, uint32_t target) {
+    dispatch_call_mode(cpu, target, -1);
 }
 
 int dispatch_is_registered(uint32_t addr) {

@@ -46,6 +46,20 @@ def load_known_functions() -> set[int]:
         return {int(row["address"], 16) for row in csv.DictReader(f)}
 
 
+def load_function_modes() -> dict[int, bool]:
+    """Direccion -> True si la funcion es THUMB. Sale de la columna
+    `mode` de symbols/functions.csv, que es la fuente de verdad curada a
+    mano (ver la nota de ExportFunctionsCsv.java en docs/PROGRESS.md: ese
+    script NO preserva la curacion, nunca sobreescribir el CSV en bloque).
+
+    El lifter lo necesita para emitir el MODO del destino de cada
+    salto/llamada indirecta a `dispatch_call_mode()` -- ver _mode_expr()
+    en codegen.py y el interprete de respaldo en src/runtime/interp.h."""
+    with open(FUNCTIONS_CSV, newline="") as f:
+        return {int(row["address"], 16): row["mode"].strip().upper() == "THUMB"
+                for row in csv.DictReader(f)}
+
+
 def export_pcode(func_addr_hex: str, ghidra_dir: Path, out_path: Path) -> None:
     analyzer = ghidra_dir / "support" / ("analyzeHeadless.bat" if sys.platform.startswith("win") else "analyzeHeadless")
     if not analyzer.exists():
@@ -112,7 +126,8 @@ def lift_function(func_addr_hex: str, ghidra_dir: Path, range_end_hex: str | Non
         instructions = parse_pcode_file(str(pcode_path))
 
     lifter = FunctionLifter(func_addr, instructions, known_funcs, entry_addr=func_addr,
-                             presync_addrs=presync_addrs)
+                             presync_addrs=presync_addrs,
+                             thumb=load_function_modes().get(func_addr, False))
     c_source = lifter.generate()
 
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)

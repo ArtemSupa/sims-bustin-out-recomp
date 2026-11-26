@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from codegen import FunctionLifter, MalformedFunctionBoundaryError, UnsupportedOpcodeError  # noqa: E402
 from pcode_parser import parse_pcode_file, parse_pcode_file_multi  # noqa: E402
-from lift import export_pcode_range  # noqa: E402
+from lift import export_pcode_range, load_function_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = Path(__file__).resolve().parent / "ghidra_scripts"
@@ -216,6 +216,10 @@ def main() -> int:
 
     ghidra_dir = Path(args.ghidra_dir) if args.ghidra_dir else default_ghidra_dir()
     known_funcs = load_known_functions()
+    # Modo ARM/Thumb de cada funcion (columna `mode` del CSV): el lifter lo
+    # necesita para emitir el modo del destino de cada salto indirecto a
+    # dispatch_call_mode() -- ver _mode_expr() en codegen.py.
+    func_modes = load_function_modes()
 
     with tempfile.TemporaryDirectory(prefix="liftall_") as tmpdir:
         pcode_path = Path(tmpdir) / "all_pcode.txt"
@@ -246,7 +250,8 @@ def main() -> int:
             entry_addr = addr if addr in RANGE_OVERRIDES else None
             presync_addrs = PRESYNC_ADDRS_BY_FUNC.get(addr, frozenset())
             lifter = FunctionLifter(addr, instructions, known_funcs, entry_addr=entry_addr,
-                                     presync_addrs=presync_addrs)
+                                     presync_addrs=presync_addrs,
+                                     thumb=func_modes.get(addr, False))
             c_source = lifter.generate()
         except UnsupportedOpcodeError as e:
             results.append((addr, "no_soportado", str(e)))

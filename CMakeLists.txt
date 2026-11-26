@@ -425,6 +425,36 @@ else()
 endif()
 add_test(NAME window COMMAND test_window)
 
+# Test del interprete ARM7TDMI de respaldo (src/runtime/interp.c). Usa el
+# bus REAL (bus.c + la ROM) porque escribe y ejecuta instrucciones en
+# IWRAM de verdad, no un mock -- asi tambien queda cubierto que el
+# interprete hace fetch a traves del bus como el hardware. Linkea
+# dispatch_stub.c: ningun caso de este test salta a una direccion
+# lifteada, y el stub aborta si alguno lo hiciera (seria un bug del test,
+# no del interprete).
+add_executable(test_interp
+    tests/runtime/test_interp.c
+    tests/runtime/dispatch_stub.c
+    src/runtime/interp.c
+    src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/save.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+    src/runtime/audio.c
+    src/runtime/bios.c
+    src/runtime/cycle_hook.c
+)
+target_include_directories(test_interp PRIVATE src/runtime)
+target_compile_definitions(test_interp PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_interp PRIVATE /W4)
+else()
+    target_compile_options(test_interp PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME interp COMMAND test_interp)
+
 add_executable(test_input
     tests/runtime/test_input.c
     src/runtime/bus.c
@@ -511,8 +541,15 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
     # Windows -- no es antivirus, ni un bug de este repo). Efecto
     # colateral bueno: ar solo re-empaqueta los .o que cambiaron, asi que
     # recompilar/relinkear despues de tocar 1-2 funciones es mas rapido.
+    # src/runtime/interp.c va ACA, junto a la tabla de despacho completa,
+    # porque es su fallback: generated/dispatch_table.c interpreta la
+    # direccion cuando no esta en la tabla (ver interp.h y
+    # tools/lifter/gen_dispatch_table.py). Los ~120 tests de funcion
+    # individual usan la OTRA implementacion (src/runtime/dispatch.c,
+    # tabla chica a mano) y por eso no necesitan linkear el interprete.
     add_library(generated_funcs STATIC
         "${DISPATCH_TABLE_FILE}"
+        "${CMAKE_SOURCE_DIR}/src/runtime/interp.c"
         ${ALL_GENERATED_FUNCS}
     )
     target_include_directories(generated_funcs PRIVATE src/runtime)
@@ -534,6 +571,51 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         target_compile_options(test_dispatch_table PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME dispatch_table COMMAND test_dispatch_table)
+
+    # Test DIFERENCIAL del interprete de respaldo contra el C lifteado de
+    # la MISMA funcion real de la ROM (ver tests/runtime/test_interp_diff.c).
+    # Necesita la tabla de despacho COMPLETA (para poder llamar a cualquier
+    # funcion lifteada por direccion) y el bus/subsistemas REALES (porque
+    # compara memoria de verdad, no un mock). La lista de funciones la
+    # genera tools/lifter/gen_interp_diff_list.py.
+    set(INTERP_DIFF_LIST "${CMAKE_SOURCE_DIR}/generated/interp_diff_funcs.h")
+    if(EXISTS "${INTERP_DIFF_LIST}")
+        add_executable(test_interp_diff
+            tests/runtime/test_interp_diff.c
+            src/runtime/bus.c
+            src/runtime/dma.c
+            src/runtime/save.c
+            src/runtime/irq.c
+            src/runtime/timer.c
+            src/runtime/audio.c
+            src/runtime/ppu.c
+            src/runtime/bg_render.c
+            src/runtime/obj_render.c
+            src/runtime/compositor.c
+            src/runtime/blend.c
+            src/runtime/window.c
+            src/runtime/input.c
+            src/runtime/dispatch_hook.c
+            src/runtime/cycle_hook.c
+            src/runtime/bios.c
+        )
+        target_link_libraries(test_interp_diff PRIVATE generated_funcs)
+        target_include_directories(test_interp_diff PRIVATE
+            src/runtime "${CMAKE_SOURCE_DIR}/generated")
+        target_compile_definitions(test_interp_diff PRIVATE
+            ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+        if(MSVC)
+            target_compile_options(test_interp_diff PRIVATE /W4)
+        else()
+            target_compile_options(test_interp_diff PRIVATE -Wall -Wextra)
+        endif()
+        add_test(NAME interp_diff COMMAND test_interp_diff)
+        set_tests_properties(interp_diff PROPERTIES TIMEOUT 300)
+    else()
+        message(STATUS "generated/interp_diff_funcs.h no existe -- correr "
+            "'python tools/lifter/gen_interp_diff_list.py' para habilitar el "
+            "test interp_diff")
+    endif()
     # Test exploratorio de boot real (Fase 5, primer intento): el MISMO
     # generated/dispatch_table.c + TODOS los .c de generated/, pero con
     # el bus/DMA/IRQ/timers/PPU/BIOS REALES (no mem_test_double.c) --

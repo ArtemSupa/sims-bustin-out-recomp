@@ -2,6 +2,150 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-25) — INTERPRETE DE RESPALDO: la pieza que el CLAUDE.md pedia desde la Fase 3
+
+La cadena pantalla → DISPCNT → bloque sombra → switch → cabecera →
+llamador venia convergiendo **un nivel por ronda**, y cada nivel costaba
+una sesion de medicion contra hardware real. La causa de fondo de ese
+ritmo es estructural, no de habilidad: cada vez que el juego salta a una
+direccion que no esta lifteada, `dispatch_call()` **abortaba** — el juego
+entero se detiene hasta que alguien encuentre, delimite y liftee esa
+funcion a mano.
+
+El `CLAUDE.md` ya pedia la salida en la Fase 3: *"Saltos indirectos... Si
+la direccion no esta en la tabla, se registra en un log y se cae a un
+interprete de respaldo. Esas direcciones se agregan luego a `symbols/`."*
+Nunca se habia construido (`src/runtime/dispatch.c` lo admitia en un
+comentario). Ahora existe.
+
+### Que se construyo
+
+- **`src/runtime/interp.{h,c}`** — interprete ARM7TDMI (ARMv4T) completo:
+  todo el set ARM (procesamiento de datos con el barrel shifter entero,
+  transferencias simples / de bloque / halfword-signed, SWP,
+  multiplicacion corta y larga, B/BL, BX, SWI, MRS/MSR) y los 19 formatos
+  de Thumb. Lo unico que no cubre es lo que el ARM7TDMI del GBA
+  fisicamente no tiene (coprocesador, FPU): si aparece, avisa con
+  direccion y encoding exactos y aborta — nunca sigue a ciegas.
+
+  El retorno se detecta como lo detecta el hardware: la funcion volvio
+  cuando el PC vuelve a valer el `lr` de entrada. Eso cubre los tres
+  idioms reales de esta ROM (`bx lr`, `pop {pc}` y el idiom Thumb-1
+  `pop {rN}; bx rN`) sin reconocer ninguno por patron — justamente el tipo
+  de heuristica que ya rompio el menu principal esta misma sesion.
+
+  Cuando el codigo interpretado hace un `bl` a una direccion que **si**
+  esta lifteada, llama a la funcion lifteada en vez de interpretarla: el
+  trabajo ya verificado se reusa y el modelo de ciclos no cambia de
+  regimen a mitad de camino.
+
+- **El modo ARM/Thumb ahora VIAJA con la direccion.** Era el obstaculo
+  real: `dispatch_call()` recibia la direccion ya enmascarada, sin el bit
+  0 que el hardware usa para elegir el modo en un `bx`. Adivinarlo mirando
+  los bytes del destino seria exactamente la clase de suposicion que ya
+  costo cuatro bugs en este proyecto. Solucion:
+  `dispatch_call_mode(cpu, target, thumb)`, y `tools/lifter/codegen.py`
+  emite el modo **exacto** en los dos casos posibles, sin heuristica:
+    * si la instruccion enmascaro el bit 0 del pc (`pc = X & 0xfffffffe`,
+      la firma de un `bx`), el modo es el bit 0 de X — igual que en el
+      hardware, y vale tambien para `pop {pc}`/`ldm {pc}`, donde la
+      direccion de retorno guardada ya lleva el bit correcto;
+    * si no lo enmascaro (`mov pc,lr`, `add pc,rN`, una tabla de saltos),
+      esas instrucciones no cambian de modo en ARMv4T, asi que el modo es
+      el de la funcion que las contiene (que sale de la columna `mode` de
+      `symbols/functions.csv`, no de una adivinanza).
+
+- **El log que pide el CLAUDE.md**: cada direccion no resuelta se imprime
+  UNA vez por stderr (deduplicada: a 60 fps inundaria la salida) y, con
+  `RECOMP_INTERP_LOG=<archivo>`, se acumula en un formato pegable en
+  `symbols/functions.csv`.
+
+### Como se verifico (tres niveles, ninguno opcional)
+
+1. **`tests/runtime/test_interp.c`** — instruccion por instruccion, con los
+   encodings escritos a mano desde el manual. Cubre cada clase ARM y los 19
+   formatos Thumb, y sobre todo los casos borde de donde salen los bugs
+   silenciosos: `LSR #0` que en realidad significa 32, `ROR #0` que es RRX,
+   shift por registro con cantidad >= 32, el carry **invertido** de la
+   resta, r15 leido como pc+8 (ARM) y pc+4 forzado a palabra (Thumb), el
+   `bl` de dos halfwords, los tres idioms de retorno y el cambio de modo
+   ARM↔Thumb por el bit 0. Se comprobo ademas que el test SI falla cuando
+   se le cambia un valor esperado (no esta pasando por vacio).
+
+2. **`tests/runtime/test_interp_diff.c`** — test DIFERENCIAL contra el C
+   lifteado de la misma funcion real de la ROM. **51 funciones comparadas:
+   16 registros, los cuatro flags, la memoria entera y el reloj de ciclos,
+   EXACTO, sin tolerancia.** La lista la elige
+   `tools/lifter/gen_interp_diff_list.py` con criterio mecanico (no una
+   lista curada a mano, que se convierte en "las que pasan"). Dos redes
+   para no reportar nada falso: antes de comparar, la funcion se corre dos
+   veces por el camino lifteado para confirmar que el oraculo se repite, y
+   un watchdog corta las que no terminan con un estado inicial sintetico —
+   las dos clases de descarte se cuentan e imprimen aparte.
+
+3. **`tools/lifter/verify_interp_fallback.py`** — la prueba de punta a
+   punta. Saca una funcion real del conjunto lifteado (lo que hace que sus
+   6 llamadores pasen de una llamada C directa a `dispatch_call_mode()`),
+   bootea 900 frames y compara contra el boot de referencia. Resultado:
+   **con `0x080117d4` ejecutada enteramente por el interprete, los 5400
+   volcados por frame (EWRAM, IWRAM, VRAM, paleta, OAM y framebuffer) son
+   identicos byte a byte, y el reloj de ciclos coincide en los 774
+   VBlankIntrWait.** El script restaura el repo pase o falle.
+
+### Dos hallazgos que salieron de la verificacion
+
+- **El lifter no cobra los wait-states de ROM de las cargas del literal
+  pool en Thumb.** Ghidra representa la forma Thumb de `ldr rd,[pc,#imm]`
+  como la lectura directa de un varnode RAM en vez de una operacion LOAD,
+  y la rama de `codegen.py` que emite `cycle_mem_access_extra()` es la de
+  LOAD. En la forma **ARM** de la MISMA instruccion Ghidra si emite un
+  LOAD, asi que ahi si los cobra: la omision es **asimetrica entre modos**,
+  lo que confirma que es un artefacto de la representacion y no una
+  decision de calibracion. El hueco tiene dos partes de la misma raiz: 7
+  ciclos por carga de 32 bits, mas 2 ciclos de la fetch siguiente (deberia
+  ser N y no S, porque el acceso al dato rompe la secuencialidad del bus
+  del GamePak).
+
+  **Decision: el interprete ESPEJA al lifter, no lo "arregla".** Un solo
+  modelo de ciclos con dos implementaciones identicas vale mas que dos
+  modelos, uno de ellos mas correcto: el interprete existe para que el
+  juego siga corriendo donde no hay codigo lifteado, y para eso tiene que
+  correr a la MISMA velocidad. Un segundo modelo cambiaria el pacing justo
+  en los tramos nuevos y sin verificar, en un proyecto cuyo problema
+  abierto conocido es precisamente un desfase de frames. El hueco se MIDE
+  sin cobrarlo (`g_interp_thumb_literal_extra`), que es el dato que la
+  linea de calibracion necesita para cerrarlo contra hardware real.
+
+- **Una asimetria real entre ARM y Thumb en el refill de pipeline.** Una
+  rama condicional de Thumb se traduce como UNA sola rama de p-code hacia
+  el destino, mientras que una instruccion condicional de ARM se traduce
+  como una rama que SALTEA el cuerpo. El lifter cobra el refill en el lado
+  que salta en cada caso, que son lados OPUESTOS. El test diferencial lo
+  encontro como una diferencia de exactamente 2 ciclos por rama no tomada.
+
+### Lo que NO resuelve
+
+El interprete no es la solucion al bloqueador actual. Medido: con el camino
+en español hasta personalizar el Sim (1500 frames), el interprete se usa
+**cero veces** — las 534 funciones ya cubren ese camino. El bit BG2 que
+falta (`08015fc6`, 0 de 131 ejecuciones) sigue siendo una condicion dentro
+de `func_08027e7c`, no una direccion sin liftear.
+
+Lo que cambia es el **costo de las rondas siguientes**: de ahora en mas una
+direccion desconocida es una linea de log y el juego sigue, en vez de un
+abort que detiene todo. Y los tres niveles de verificacion quedan como
+infraestructura reusable.
+
+140/140 tests.
+
+### Proximo paso
+
+Sin cambios respecto de la entrada anterior: encontrar la condicion dentro
+de `func_08027e7c` que decide despachar a `0x08015f68` (2 veces contra 163
+en hardware real), ver que dato lee, y comparar ese dato contra el real.
+
+---
+
 ## (2026-11-25) — El caso que falta es `08015fc6`; el cuello de botella esta en `func_08027e7c`
 
 Enganchando los 9 casos del switch en hardware real: **solo dos se

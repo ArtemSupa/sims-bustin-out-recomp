@@ -186,7 +186,8 @@ class MalformedFunctionBoundaryError(Exception):
 
 class FunctionLifter:
     def __init__(self, func_addr: int, instructions: list[Instruction], known_funcs: set[int],
-                 entry_addr: int | None = None, presync_addrs: frozenset[int] = frozenset()):
+                 entry_addr: int | None = None, presync_addrs: frozenset[int] = frozenset(),
+                 thumb: bool = False):
         """`presync_addrs`: direcciones de INSTRUCCION (no necesariamente
         el inicio de la funcion) donde insertar una llamada a
         `dispatch_run_presync_hook()` (src/runtime/dispatch_hook.c) justo
@@ -238,6 +239,14 @@ class FunctionLifter:
         self.called_funcs: set[int] = set()
         self.lines: list[str] = []
         self.saves_lr = self._computes_saves_lr()
+        # Modo de ESTA funcion (viene de symbols/functions.csv via
+        # lift.py, no se adivina). Se emite como el modo de destino de
+        # cualquier salto/llamada que NO sea un `bx`: en ARMv4T no
+        # existe `blx`, asi que una rama directa nunca cambia de modo.
+        self.thumb_bit = 1 if thumb else 0
+        # Fuente del enmascarado `pc = X & 0xfffffffe` de la
+        # instruccion en curso -- ver INT_AND en _translate_op().
+        self._pc_mask_src: str | None = None
 
     def _computes_saves_lr(self) -> bool:
         """True si en algun punto de la funcion se guarda lr en memoria
@@ -365,6 +374,25 @@ class FunctionLifter:
 
     # ---- traduccion de operaciones ---------------------------------------------
 
+    def _mode_expr(self) -> str:
+        """Expresion C para el MODO (ARM/Thumb) del destino de un salto o
+        llamada INDIRECTA, para pasarsela a dispatch_call_mode().
+
+        Dos casos, los dos exactos -- no hay heuristica:
+
+          - La instruccion enmascaro el bit 0 del pc (`pc = X & 0xfffffffe`,
+            la firma de un `bx`): el modo ES el bit 0 de X, igual que en el
+            hardware. Vale tambien para `pop {pc}` / `ldm {pc}`, donde la
+            direccion de retorno guardada ya lleva el bit correcto.
+
+          - No lo enmascaro (`mov pc,lr`, `add pc,rN`, una tabla de saltos
+            Thumb): esas instrucciones NO cambian de modo en ARMv4T, asi
+            que el modo sigue siendo el de esta funcion.
+        """
+        if self._pc_mask_src is not None:
+            return f"(int)(({self._pc_mask_src}) & UINT32_C(1))"
+        return str(self.thumb_bit)
+
     def _translate_op(self, insn_addr: int, op: PcodeOp) -> None:
         o = op.output
         ins = op.inputs
@@ -385,6 +413,18 @@ class FunctionLifter:
         elif op.opcode == "INT_MULT":
             assign(f"{e(0)} * {e(1)}")
         elif op.opcode == "INT_AND":
+            # `pc = X & 0xfffffffe` es la firma exacta de un `bx`: el
+            # hardware saca el bit 0 de la direccion y lo usa para
+            # ELEGIR EL MODO (ARM si 0, Thumb si 1). El p-code conserva
+            # el enmascarado pero no el bit, asi que se guarda de donde
+            # salio (`X`) para que el BRANCHIND/CALLIND de mas abajo
+            # pueda pasarle el modo real a dispatch_call_mode() -- sin
+            # eso, el interprete de respaldo (src/runtime/interp.h)
+            # tendria que adivinar como decodificar el destino.
+            if (o is not None and o.space == "REG" and o.key == "pc"
+                    and ins[1].space == "CONST"
+                    and int(ins[1].key, 16) == 0xFFFFFFFE):
+                self._pc_mask_src = e(0)
             assign(f"{e(0)} & {e(1)}")
         elif op.opcode == "INT_OR":
             assign(f"{e(0)} | {e(1)}")
@@ -529,7 +569,9 @@ class FunctionLifter:
                     self.called_funcs.add(target_addr)
                     self.lines.append(f"    func_{target_addr:08x}(cpu);")
                 else:
-                    self.lines.append(f"    dispatch_call(cpu, UINT32_C(0x{target_addr:08x}));")
+                    self.lines.append(
+                        f"    dispatch_call_mode(cpu, UINT32_C(0x{target_addr:08x}), "
+                        f"{self.thumb_bit});")
                 self.lines.append("    return;")
             else:
                 self.branch_targets.add(target_addr)
@@ -547,7 +589,9 @@ class FunctionLifter:
                 self.called_funcs.add(target_addr)
                 self.lines.append(f"    func_{target_addr:08x}(cpu);")
             else:
-                self.lines.append(f"    dispatch_call(cpu, UINT32_C(0x{target_addr:08x}));")
+                self.lines.append(
+                    f"    dispatch_call_mode(cpu, UINT32_C(0x{target_addr:08x}), "
+                    f"{self.thumb_bit});")
             # Una llamada real tambien vacia el pipeline al volver -- el
             # flag de "proxima fetch es N" no debe sobrevivir el viaje
             # de ida y vuelta (puede haber corrido codigo IWRAM sin
@@ -555,7 +599,7 @@ class FunctionLifter:
             self.lines.append("    g_rom_next_fetch_is_n = 0u;")
         elif op.opcode == "CALLIND":
             addr_expr = e(0)
-            self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
+            self.lines.append(f"    dispatch_call_mode(cpu, {addr_expr}, {self._mode_expr()});")
             self.lines.append("    g_rom_next_fetch_is_n = 0u;")
         elif op.opcode == "BRANCHIND":
             # Heuristica de TRES casos (corregida varias veces, ver
@@ -621,7 +665,7 @@ class FunctionLifter:
                 self.lines.append("    return;")
             else:
                 addr_expr = e(0)
-                self.lines.append(f"    dispatch_call(cpu, {addr_expr});")
+                self.lines.append(f"    dispatch_call_mode(cpu, {addr_expr}, {self._mode_expr()});")
                 if not self._prepares_new_lr(insn_addr):
                     self.lines.append("    return;")
                 else:
@@ -707,6 +751,7 @@ class FunctionLifter:
                 self.lines.append("    g_cpu_cycles += cycle_rom_fetch_cost();")
             self._current_insn_thumb = 1 if insn.length == 2 else 0
             self._load_count_in_insn = 0
+            self._pc_mask_src = None
             for op in insn.ops:
                 self._translate_op(insn.address, op)
             # Punto de sincronizacion PERIODICO, independiente de labels

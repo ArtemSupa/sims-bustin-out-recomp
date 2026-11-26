@@ -38,24 +38,35 @@ static const DispatchEntry DISPATCH_TABLE[] = {
 
 static const int DISPATCH_TABLE_LEN = (int)(sizeof(DISPATCH_TABLE) / sizeof(DISPATCH_TABLE[0]));
 
-void dispatch_call(CpuState *cpu, uint32_t target) {
+void dispatch_call_mode(CpuState *cpu, uint32_t target, int thumb) {
+    (void)thumb;
     for (int i = 0; i < DISPATCH_TABLE_LEN; i++) {
-        if (DISPATCH_TABLE[i].address == target) {
+        if (DISPATCH_TABLE[i].address == (target & ~UINT32_C(1))) {
             DISPATCH_TABLE[i].func(cpu);
             return;
         }
     }
     fprintf(stderr,
-        "dispatch_call: direccion no resuelta: 0x%08X "
-        "(falta liftearla y/o registrarla en DISPATCH_TABLE; el "
-        "interprete de respaldo todavia no existe)\n",
+        "dispatch_call: direccion no resuelta: 0x%08X (falta liftearla y/o "
+        "registrarla en DISPATCH_TABLE).\n"
+        "  Esta implementacion -- la tabla chica mantenida a mano -- NO cae al "
+        "interprete de\n"
+        "  respaldo a proposito: la usan los ~120 tests de funcion individual, "
+        "que linkean\n"
+        "  un punado de funciones y un bus mock. El interprete vive en la tabla "
+        "COMPLETA\n"
+        "  (generated/dispatch_table.c, ver tools/lifter/gen_dispatch_table.py).\n",
         target);
     abort();
 }
 
+void dispatch_call(CpuState *cpu, uint32_t target) {
+    dispatch_call_mode(cpu, target, -1);
+}
+
 int dispatch_is_registered(uint32_t addr) {
     for (int i = 0; i < DISPATCH_TABLE_LEN; i++) {
-        if (DISPATCH_TABLE[i].address == addr) {
+        if (DISPATCH_TABLE[i].address == (addr & ~UINT32_C(1))) {
             return 1;
         }
     }

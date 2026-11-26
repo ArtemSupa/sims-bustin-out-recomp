@@ -15,6 +15,24 @@
  * CLAUDE.md: "Si la direccion no esta en la tabla, se registra en un log
  * y se cae a un interprete de respaldo").
  */
+/* `thumb` es el MODO de `target`: 1 = Thumb, 0 = ARM, -1 = desconocido.
+ * Hace falta explicito porque `target` viene ya enmascarado (sin el bit 0
+ * que el hardware usa para elegir el modo en un `bx`), y adivinarlo
+ * mirando los bytes del destino seria exactamente la clase de suposicion
+ * que ya costo cuatro bugs en este proyecto (ver docs/PROGRESS.md,
+ * "metadatos de funcion mal puestos"). Quien llama SI lo sabe: en un `bx`
+ * es el bit 0 del registro destino, y en un `b`/`bl` directo es el modo
+ * del llamador (ARMv4T no tiene `blx`, asi que una rama directa nunca
+ * cambia de modo) -- tools/lifter/codegen.py lo emite por eso.
+ *
+ * Con -1 (modo desconocido) no se puede interpretar: se aborta con un
+ * mensaje que lo dice, en vez de interpretar bytes ARM como Thumb. */
+void dispatch_call_mode(CpuState *cpu, uint32_t target, int thumb);
+
+/* Igual que dispatch_call_mode() con modo DESCONOCIDO. Sigue existiendo
+ * para los pocos llamadores escritos a mano (src/runtime/irq_service.c y
+ * los tests) que saltan a una direccion que ya esta en la tabla, donde el
+ * modo nunca se usa. */
 void dispatch_call(CpuState *cpu, uint32_t target);
 
 /* True si `addr` esta en la tabla de esta implementacion particular de

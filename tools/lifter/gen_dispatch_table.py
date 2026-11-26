@@ -51,6 +51,7 @@ HEADER = """/* AUTOGENERADO por tools/lifter/gen_dispatch_table.py -- NO EDITAR 
 #include "cpu.h"
 #include "dispatch.h"
 #include "dispatch_hook.h"
+#include "interp.h"
 
 """
 
@@ -65,26 +66,43 @@ static const DispatchEntry DISPATCH_TABLE[] = {{
 
 static const int DISPATCH_TABLE_LEN = (int)(sizeof(DISPATCH_TABLE) / sizeof(DISPATCH_TABLE[0]));
 
-void dispatch_call(CpuState *cpu, uint32_t target) {{
-    dispatch_run_presync_hook(cpu, target);
+void dispatch_call_mode(CpuState *cpu, uint32_t target, int thumb) {{
+    uint32_t addr = target & ~UINT32_C(1);
+    dispatch_run_presync_hook(cpu, addr);
     for (int i = 0; i < DISPATCH_TABLE_LEN; i++) {{
-        if (DISPATCH_TABLE[i].address == target) {{
+        if (DISPATCH_TABLE[i].address == addr) {{
             DISPATCH_TABLE[i].func(cpu);
             return;
         }}
     }}
-    fprintf(stderr,
-        "dispatch_call: direccion no resuelta: 0x%08X "
-        "(falta liftearla y volver a correr "
-        "tools/lifter/gen_dispatch_table.py; el interprete de respaldo "
-        "todavia no existe)\\n",
-        target);
-    abort();
+    /* No esta lifteada: se registra (CLAUDE.md: "se registra en un log")
+     * y se interpreta (CLAUDE.md: "y se cae a un interprete de
+     * respaldo"). Ver src/runtime/interp.h. */
+    if (thumb < 0) {{
+        fprintf(stderr,
+            "dispatch_call: direccion no resuelta: 0x%08X, y quien llamo no "
+            "dijo el modo\\n"
+            "  (ARM o Thumb). Sin eso el interprete de respaldo tendria que "
+            "adivinar como\\n"
+            "  decodificar los bytes -- se aborta en vez de arriesgar eso. "
+            "Usar\\n"
+            "  dispatch_call_mode() con el modo real, como hace el codigo "
+            "generado.\\n",
+            target);
+        abort();
+    }}
+    interp_log_unresolved(addr, thumb);
+    interp_run_function(cpu, addr, thumb);
+}}
+
+void dispatch_call(CpuState *cpu, uint32_t target) {{
+    dispatch_call_mode(cpu, target, -1);
 }}
 
 int dispatch_is_registered(uint32_t addr) {{
+    uint32_t masked = addr & ~UINT32_C(1);
     for (int i = 0; i < DISPATCH_TABLE_LEN; i++) {{
-        if (DISPATCH_TABLE[i].address == addr) {{
+        if (DISPATCH_TABLE[i].address == masked) {{
             return 1;
         }}
     }}

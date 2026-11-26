@@ -20,13 +20,22 @@ uint32_t g_last_dispatch_target = 0;
 int g_dispatch_call_count = 0;
 uint32_t g_dispatch_history[DISPATCH_HISTORY_MAX];
 
-void dispatch_call(CpuState *cpu, uint32_t target) {
+void dispatch_call_mode(CpuState *cpu, uint32_t target, int thumb) {
     (void)cpu;
+    (void)thumb;
+    /* Se registra la direccion ENMASCARADA (sin el bit de modo): lo que
+     * estos tests verifican es "intento saltar a la direccion correcta", y
+     * desde que existe dispatch_call_mode() el modo viaja aparte. */
+    target &= ~UINT32_C(1);
     g_last_dispatch_target = target;
     if (g_dispatch_call_count < DISPATCH_HISTORY_MAX) {
         g_dispatch_history[g_dispatch_call_count] = target;
     }
     g_dispatch_call_count++;
+}
+
+void dispatch_call(CpuState *cpu, uint32_t target) {
+    dispatch_call_mode(cpu, target, -1);
 }
 
 int dispatch_is_registered(uint32_t addr) {

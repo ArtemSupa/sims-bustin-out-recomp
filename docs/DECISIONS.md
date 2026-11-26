@@ -123,6 +123,78 @@ documentación del proyecto, no de una medición propia de esta sesión. Lo
 que sí está verificado por inspección es que la cadena del crash ya no
 puede ocurrir: `func_030009b0` no contiene ningún `dispatch_call`.
 
+## 2026-11-25 (continuacion 15) — Interprete de respaldo: un solo modelo de ciclos con dos implementaciones
+
+**Decision 1: construir el interprete de respaldo que el CLAUDE.md pide
+desde la Fase 3.** Hasta ahora `dispatch_call()` abortaba al no encontrar
+una direccion. Abortar fue correcto mientras no hubiera alternativa (seguir
+sin saber que instruccion viene corrompe el estado en silencio), pero el
+costo se volvio el cuello de botella real: cada destino nuevo detiene el
+juego hasta que alguien lo encuentre y liftee a mano. Alternativa
+descartada: seguir lifteando a mano indefinidamente — funciona, pero
+converge un nivel por ronda y cada ronda cuesta una sesion.
+
+**Decision 2: el modo ARM/Thumb viaja con la direccion
+(`dispatch_call_mode`), nunca se adivina.** El interprete necesita saber
+como decodificar los bytes del destino, y `dispatch_call()` recibia la
+direccion ya enmascarada. Alternativas descartadas: (a) mirar los bytes del
+destino y deducir el modo — es la clase exacta de suposicion que ya causo
+cuatro bugs en este proyecto; (b) leer `cpu->TB` — medido: el `bx` de ARM
+lo escribe, el de Thumb no (12 sitios si, 6 no), asi que no es confiable.
+Lo que SI es exacto: el bit 0 del registro origen del `bx` (que el p-code
+conserva aunque enmascare el pc), y para todo lo demas el modo de la
+funcion que contiene la instruccion, porque ARMv4T no tiene `blx` y una
+rama directa nunca cambia de modo. Se agrego el parametro `thumb` a
+`FunctionLifter`, alimentado por la columna `mode` de
+`symbols/functions.csv`. Se mantuvo `dispatch_call()` como envoltorio con
+modo "desconocido" (-1): con -1 el fallback aborta con un mensaje que lo
+dice, en vez de interpretar bytes ARM como si fueran Thumb. Efecto
+colateral bueno: los stubs de test registran la direccion ENMASCARADA, asi
+que ningun test existente cambio.
+
+**Decision 3 (la importante): el interprete ESPEJA el modelo de ciclos del
+lifter, incluso donde el del lifter esta mal.** El test diferencial
+encontro que el lifter no cobra los wait-states de ROM de las cargas del
+literal pool en Thumb (artefacto de como Ghidra representa esa
+instruccion; la forma ARM si los cobra — la omision es asimetrica entre
+modos). Fisicamente GBATEK es claro: esos ciclos se pagan. Alternativa
+descartada: hacer el interprete fisicamente correcto y documentar la
+diferencia. Se descarto porque el interprete existe para que el juego siga
+corriendo donde no hay codigo lifteado, y para eso tiene que correr a la
+MISMA velocidad que correria el codigo lifteado; dos modelos distintos
+harian que el pacing cambie de regimen justo en los tramos nuevos y sin
+verificar, en un proyecto cuyo problema abierto conocido es precisamente un
+desfase de frames acumulado. Un solo modelo con dos implementaciones
+identicas es una invariante mucho mas fuerte, y es la que el test
+diferencial verifica EXACTO (sin tolerancia). El hueco se MIDE sin cobrarlo
+(`g_interp_thumb_literal_extra`), que es el dato que la linea de
+calibracion necesita.
+
+**Decision 4: la lista de funciones del test diferencial la genera un
+script, no una persona.** Una lista curada a mano se convierte en "las que
+pasan", que es justo lo que el CLAUDE.md prohibe.
+`tools/lifter/gen_interp_diff_list.py` aplica un criterio mecanico y
+documentado, y ademas imprime cuantas descarta por cada razon — uno de esos
+contadores (36 funciones cuyo C generado no termina en un `return` real) es
+de paso un termometro de cuantos limites de funcion habria que revisar.
+
+**Verificacion en tres niveles** (detalle en docs/PROGRESS.md): instruccion
+por instruccion con encodings a mano; diferencial contra el C lifteado de
+51 funciones reales (registros, flags, memoria y ciclos, exacto); y de
+punta a punta con `tools/lifter/verify_interp_fallback.py`, que saca una
+funcion real del conjunto lifteado y comprueba que un boot de 900 frames da
+5400 volcados identicos byte a byte y el mismo reloj en los 774
+VBlankIntrWait.
+
+**Limitacion documentada:** el test diferencial solo puede comparar
+funciones que viven en ROM. Las de IWRAM (driver de audio, handler de IRQ)
+no: esos bytes solo existen despues de que el juego los copie al arrancar,
+y en un `bus_init()` limpio IWRAM esta en cero — el camino lifteado
+funciona igual (tiene la semantica compilada adentro, no hace fetch) pero
+el interprete leeria ceros como si fueran codigo. Encontrado por medicion,
+no por razonamiento previo: eran las 2 unicas fallas de estado de la
+primera corrida del test.
+
 ## 2026-11-25 (continuacion 14) — El caso del switch que falta es `08015fc6`, y el cuello de botella esta en `func_08027e7c`
 
 ### Que caso falta
