@@ -2,6 +2,101 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-26) — TODO SPRITE EN LA MITAD INFERIOR DE LA PANTALLA ERA INVISIBLE. Arreglado: la pantalla ahora es EXACTA contra hardware real
+
+Un `int8_t` de mas. La coordenada Y de un OBJ se leia con signo, cuando en
+el GBA es **sin signo (0-255) y envuelve en 256**. Para `y >= 128` el cast
+daba un negativo (y=144 → -112), el sprite se consideraba arriba de la
+pantalla y se descartaba **entero**.
+
+Resultado despues del arreglo, medido contra BizHawk con la misma secuencia
+de input: **nuestro frame 1396 contra el real 1399 da CERO pixeles de
+diferencia estructural, con un delta maximo de 1 por canal en toda la
+pantalla.** Un delta de 1 es el redondeo de la expansion 5→8 bits del core
+de BizHawk: nuestro render es exacto en BGR555.
+
+```
+                      dif. estructurales   delta maximo por canal
+  antes del arreglo           262                   222
+  despues                       0                     1
+```
+
+### Como se llego (y las dos hipotesis que hubo que descartar)
+
+El sintoma era el prompt "(A) Selec." que faltaba abajo a la derecha en la
+pantalla "Nombra al Sim".
+
+1. **Hipotesis de las ventanas: DESCARTADA por medicion.** La franja que
+   faltaba (y=138..158) coincidia exactamente con la que gobierna WIN1, y
+   `src/runtime/window.c` era el modulo mas nuevo -- parecia el sospechoso
+   obvio. Pero medido: en el frame 1399 el juego ya habia APAGADO las
+   ventanas (`DISPCNT=0x1f40`, bit14 en 0, desde el frame 1234), asi que la
+   ventana no estaba en juego. Ademas `WININ`/`WINOUT` coinciden con el
+   real.
+2. **Hipotesis de los registros de PPU: DESCARTADA por medicion.** Se
+   amplio `tools/trace/ppu_feature_probe.lua` con los 8 registros de
+   scroll (`BGxHOFS`/`BGxVOFS`, write-only, y un scroll distinto desplaza
+   una capa entera sin que se note en VRAM) y se comparo todo contra el
+   real: `DISPCNT`, `BG0CNT`..`BG3CNT`, `WININ`, `WINOUT`, `BLDCNT`
+   (0x00ff), `BLDY` (0) y los scrolls -- **todos identicos**. PALRAM
+   identica byte a byte, OAM 3 entradas de 128 (fase de animacion), VRAM
+   118 bytes de 98.304 todos en tiles de OBJ.
+
+Con todos los datos de entrada iguales y la salida distinta, el problema
+tenia que estar en el codigo de render. El paso que destrabo fue **dejar de
+razonar sobre conteos de pixeles y MIRAR**: recortando la zona y
+ampliandola x4 se ve que la "pildora" azul de fondo SI la dibujamos, y lo
+que falta es el contenido de ENCIMA -- o sea sprites. Enumerando los OBJ
+que caen en esa caja aparecen dos, en **y=142 e y=144**, los dos >= 128.
+
+### Por que sobrevivio tanto
+
+Para el caso que uno prueba primero -- un sprite asomando por ARRIBA de la
+pantalla (y=250) -- las dos interpretaciones dan el **mismo** resultado
+visible, porque -6 y "250 envolviendo" producen las mismas filas visibles.
+Solo difieren cuando el sprite cae de verdad en la mitad inferior. El test
+de regresion nuevo cubre los tres casos (y=144, y=128 y el wraparound de
+y=250), y se verifico que **falla con el codigo viejo** (2 de los 3 casos)
+y pasa con el arreglado -- el caso del wraparound pasa con los dos, que es
+justamente la razon de que el bug durara.
+
+### Herramientas e infraestructura de esta tanda
+
+- `traces/` en el disco D: (ignorado por git) para los volcados; el disco
+  del sistema esta al 100% y cada corrida de 1400 frames pesa ~700 MB.
+- `tools/trace/screen_to_png.py` (nuevo): nuestro framebuffer → PNG, para
+  MIRAR. `png_decode.py` ya existia pero va al reves (PNG → RGB8, para
+  hashes), y comparar hashes dice "difiere", no "que se ve".
+- `tools/trace/ppu_feature_probe.lua`: + los 8 registros de scroll.
+
+### Trampa de medicion, para no volver a caer
+
+Comparar framebuffers contra BizHawk da **~32% de pixeles distintos por
+defecto**, y asusta. El 82% de eso es un delta de 1 a 8 por canal que viene
+de la correccion de color del core de BizHawk, no nuestro. **Comparar
+primero PALRAM/VRAM/OAM (exactos o no), y filtrar los pixeles por delta
+> 32 para quedarse solo con lo estructural.** Ademas, siempre buscar el
+frame real que MEJOR calza antes de concluir: el desfase conocido de ~2-3
+frames convierte un render perfecto en "1951 pixeles distintos" si se
+comparan frames con el mismo numero.
+
+### Alcance del arreglo
+
+No es cosmetico ni local: afectaba a **cualquier** sprite dibujado en la
+mitad inferior de la pantalla, en todo el juego. Lo que se verifico es
+una pantalla; es razonable esperar que corrija cosas que ni sabiamos que
+faltaban.
+
+141/141 tests.
+
+### Proximo paso
+
+Que el usuario pruebe `sims_play.exe` con teclado fisico. Es lo unico que
+confirma el resultado de punta a punta, y en este proyecto ya hubo un caso
+de dar progreso por bueno sin esa confirmacion.
+
+---
+
 ## (2026-11-26) — Verificacion visual contra hardware real: la pantalla del nombre se dibuja, y la unica falta real esta acotada a una franja
 
 Con espacio de disco en `D:` (el disco del codigo fuente) se pudo hacer por

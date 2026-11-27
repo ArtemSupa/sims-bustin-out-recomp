@@ -63,6 +63,19 @@ local REGS = {
     { name = "BG2CNT",   addr = 0x0400000C, w = 16, ro = true  },
     { name = "BG3CNT",   addr = 0x0400000E, w = 16, ro = true  },
     -- Parametros afines de BG2 (modo 1/2). Write-only.
+    -- Scroll de cada capa. Agregados 2026-11-26: son WRITE-ONLY, y un
+    -- scroll distinto al real desplaza una capa entera (o la saca de
+    -- pantalla) sin que se note en VRAM, la paleta ni la OAM, que es
+    -- exactamente el sintoma que se estaba investigando.
+    { name = "BG0HOFS",  addr = 0x04000010, w = 16, ro = false },
+    { name = "BG0VOFS",  addr = 0x04000012, w = 16, ro = false },
+    { name = "BG1HOFS",  addr = 0x04000014, w = 16, ro = false },
+    { name = "BG1VOFS",  addr = 0x04000016, w = 16, ro = false },
+    { name = "BG2HOFS",  addr = 0x04000018, w = 16, ro = false },
+    { name = "BG2VOFS",  addr = 0x0400001A, w = 16, ro = false },
+    { name = "BG3HOFS",  addr = 0x0400001C, w = 16, ro = false },
+    { name = "BG3VOFS",  addr = 0x0400001E, w = 16, ro = false },
+
     { name = "BG2PA",    addr = 0x04000020, w = 16, ro = false },
     { name = "BG2PB",    addr = 0x04000022, w = 16, ro = false },
     { name = "BG2PC",    addr = 0x04000024, w = 16, ro = false },

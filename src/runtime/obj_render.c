@@ -75,9 +75,33 @@ void obj_render_sprite_ex(int obj_index,
     uint32_t width_px     = width_tiles  * 8u;
     uint32_t height_px    = height_tiles * 8u;
 
-    /* Y: 8 bits con signo real (wraparound para sprites parcialmente
-     * arriba de la pantalla). X: 9 bits con signo real (idem). */
-    int y  = (int)(int8_t)(attr0 & 0xFFu);
+    /* Y: 8 bits SIN SIGNO (0-255) que ENVUELVE en 256 -- no es un valor
+     * con signo. GBATEK/Tonc: "the y coordinate wraps around at 256",
+     * que es como un sprite puede asomar parcialmente por ARRIBA de la
+     * pantalla (y=250 con alto 16 ocupa las filas 250..255 y despues
+     * 0..9).
+     *
+     * Antes esto estaba como `(int8_t)`, y era un bug GRAVE y silencioso:
+     * para y >= 128 el cast da un negativo (y=144 -> -112), asi que el
+     * sprite se dibujaba arriba de la pantalla y se descartaba ENTERO.
+     * Efecto real: TODO sprite en la mitad inferior de la pantalla era
+     * invisible. Sobrevivio tanto porque en el caso que la gente mira
+     * primero -- un sprite asomando por arriba -- las dos
+     * interpretaciones dan el MISMO resultado visible; solo difieren
+     * cuando el sprite cae de verdad en la mitad de abajo.
+     *
+     * Encontrado comparando contra hardware real (2026-11-26): en la
+     * pantalla "Nombra al Sim" faltaba el prompt "(A) Selec." de abajo a
+     * la derecha. La OAM, la VRAM, la paleta y todos los registros de
+     * PPU coincidian exacto con el hardware; los dos sprites que faltaban
+     * estaban en y=142 e y=144, los dos >= 128.
+     *
+     * X: 9 bits, envuelve en 512. Convertir 256..511 a negativo es
+     * equivalente a envolver para lo que se ve (un sprite en x=500 de 32
+     * de ancho ocupa las columnas 500..511 y 0..19: con el valor negativo
+     * -12 se obtienen las mismas columnas visibles 0..19), asi que ese
+     * camino se deja como estaba. */
+    uint32_t y  = (uint32_t)(attr0 & 0xFFu);
     int x9 = (int)(attr1 & 0x1FFu);
     int x  = (x9 & 0x100) ? (x9 - 512) : x9;
 
@@ -108,9 +132,10 @@ void obj_render_sprite_ex(int obj_index,
                         uint32_t disp_py = flip_v ? (height_px - 1u - sprite_py) : sprite_py;
 
                         int sx = x + (int)disp_px;
-                        int sy = y + (int)disp_py;
+                        /* El `& 0xFF` ES el wraparound de la Y (ver arriba). */
+                        int sy = (int)((y + disp_py) & 0xFFu);
                         if (sx < 0 || sx >= GBA_SCREEN_WIDTH  ||
-                            sy < 0 || sy >= GBA_SCREEN_HEIGHT) continue;
+                            sy >= GBA_SCREEN_HEIGHT) continue;
 
                         uint16_t color = sample_obj_pixel(
                             tile_num, tx, ty, px, py,
@@ -161,8 +186,8 @@ void obj_render_sprite_ex(int obj_index,
         int box_cy = (int)(box_h / 2u);
 
         for (uint32_t row = 0; row < box_h; row++) {
-            int sy = y + (int)row;
-            if (sy < 0 || sy >= GBA_SCREEN_HEIGHT) continue;
+            int sy = (int)((y + row) & 0xFFu);
+            if (sy >= GBA_SCREEN_HEIGHT) continue;
 
             int dy = (int)row - box_cy;
 

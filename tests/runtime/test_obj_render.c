@@ -171,14 +171,60 @@ int main(void) {
     CHECK("composicion: sprite 0 visible", g_fb[30][30], 0x7001u);
     CHECK("composicion: sprite 1 visible", g_fb[30][40], 0x7002u);
 
+    /* --- La coordenada Y es SIN SIGNO (0-255) y envuelve en 256. ---
+     *
+     * Este es el caso que tapo un bug grave y silencioso durante toda la
+     * Fase 5: la Y se leia como `int8_t`, asi que cualquier sprite con
+     * y >= 128 pasaba a ser negativo (y=144 -> -112), se consideraba
+     * arriba de la pantalla y se descartaba ENTERO. Efecto real: TODO
+     * sprite en la mitad inferior de la pantalla era invisible.
+     *
+     * Sobrevivio tanto porque el caso que uno prueba primero -- un sprite
+     * asomando por ARRIBA -- da el MISMO resultado visible con las dos
+     * interpretaciones. Los casos de abajo son justo los que las
+     * distinguen. Se encontro comparando contra hardware real
+     * (2026-11-26: el prompt "(A) Selec." que faltaba en la pantalla del
+     * nombre, con OAM/VRAM/paleta/registros todos identicos al real). */
+    clear_all();
+    mem_write16(OBJ_PALETTE_BASE + 2u, 0x1234u);
+    set_tile_4bpp_pixel(0u, 0, 0, 1u);
+    set_oam(0, 144u, 100u, 0u);
+    obj_render_sprite(0, g_fb);
+    CHECK("Y sin signo: un sprite en y=144 se dibuja en la fila 144",
+          g_fb[144][100], 0x1234u);
+
+    clear_all();
+    mem_write16(OBJ_PALETTE_BASE + 2u, 0x1234u);
+    set_tile_4bpp_pixel(0u, 0, 0, 1u);
+    set_oam(0, 128u, 50u, 0u);
+    obj_render_sprite(0, g_fb);
+    CHECK("Y sin signo: y=128 (el limite del signo) se dibuja en la fila 128",
+          g_fb[128][50], 0x1234u);
+
+    /* El wraparound de verdad: un sprite de 16 de alto en y=250 ocupa las
+     * filas 250..255 (fuera de pantalla) y despues 0..9. La fila 8 del
+     * sprite tiene que caer en la fila 2 de la pantalla. Este es el caso
+     * que hacia parecer razonable la version con signo. */
+    clear_all();
+    mem_write16(OBJ_PALETTE_BASE + 2u, 0x1234u);
+    set_tile_4bpp_pixel(2u, 0, 0, 1u); /* tile 2 = segunda fila de un 16x16 en 1D */
+    mem_write16(OAM_BASE + 0u, 250u);
+    mem_write16(OAM_BASE + 2u, (uint16_t)(60u | (1u << ATTR1_SIZE_SHIFT)));
+    mem_write16(OAM_BASE + 4u, 0u);
+    mem_write16(REG_DISPCNT, DISPCNT_OBJ_MAP_1D);
+    obj_render_sprite(0, g_fb);
+    CHECK("Y envuelve en 256: la fila 8 de un sprite en y=250 cae en la fila 2",
+          g_fb[2][60], 0x1234u);
+
     bus_shutdown();
 
     if (g_failures == 0) {
         printf("OK: renderizador de sprites -- 4bpp/8bpp, transparencia "
                "real (sin pisar lo que ya estaba dibujado), flip H+V sobre "
                "el sprite completo, recorte real contra el borde de "
-               "pantalla, mapeo 1D vs 2D real, y composicion de varios "
-               "sprites\n");
+               "pantalla, mapeo 1D vs 2D real, composicion de varios "
+               "sprites, y la coordenada Y SIN SIGNO que envuelve en 256 "
+               "(y>=128 visible, y=250 envolviendo al tope)\n");
         return 0;
     }
     printf("%d test(s) fallaron\n", g_failures);
