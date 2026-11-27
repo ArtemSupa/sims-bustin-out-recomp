@@ -2,6 +2,93 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-26) — Verificacion visual contra hardware real: la pantalla del nombre se dibuja, y la unica falta real esta acotada a una franja
+
+Con espacio de disco en `D:` (el disco del codigo fuente) se pudo hacer por
+primera vez la comparacion completa contra hardware real de una pantalla
+avanzada: volcados por frame de los dos lados, framebuffer incluido.
+
+### Infraestructura
+
+- **`traces/`** (ignorado por git) como destino de los volcados. El disco
+  del sistema esta al 100%; una corrida de 1400 frames con
+  `BOOT_TRACE_OUT_DIR` pesa ~700 MB, y hacen falta dos (la nuestra y la de
+  BizHawk).
+- **`tools/trace/screen_to_png.py`** (nuevo): convierte los
+  `frameN_screen.bin` de nuestro runtime a PNG. El proyecto ya tenia
+  `png_decode.py`, que va en la direccion contraria (PNG de BizHawk →
+  RGB8) para comparar hashes -- pero comparar hashes dice "difiere", no
+  "que se ve". Varias veces la unica forma de entender un bug de render
+  fue abrir la imagen, y hasta ahora eso se hacia a mano.
+- SaveRAM de BizHawk movida a `_backup_contaminated/` antes de la corrida
+  de referencia (ver el riesgo ya documentado: BizHawk la persiste entre
+  corridas y contamina silenciosamente cualquier comparacion de arranque
+  limpio).
+
+### Correccion a la entrada anterior
+
+La escena 19 (`scene_palette_menu`) **no es la pantalla de
+personalizacion**: es la pantalla **"Nombra al Sim"**, el teclado en
+grilla. El nombre `palette_menu` de la decompilacion hermana se refiere a
+un menu en grilla ("paleta" de opciones), no a colores. Las entradas
+anteriores de hoy la llamaron "personalizacion"; es la del nombre.
+
+### Lo que se ve
+
+Nuestro frame 1399 y el real muestran la MISMA pantalla: barra de titulo
+con "Nombra al Sim", el campo con el nombre, el teclado A-Z + digitos
+completo, "Listo", y las figuras decorativas de los costados. El arreglo
+del bit BG2 se confirma visualmente.
+
+### Lo que falta, acotado con precision
+
+El real muestra ademas, abajo a la derecha, el prompt **"(A) Selec."**.
+Nosotros no lo dibujamos. Medido, no estimado:
+
+- **32,08% de los pixeles difieren**, pero **el 82% de esa diferencia es
+  de 1 a 8 por canal** -- un delta de color minimo y global. **PALRAM es
+  identica byte a byte** en los 4 frames comparados, asi que ese delta NO
+  es nuestro: es la conversion BGR555→RGB8 del core de BizHawk
+  (correccion de color), un artefacto de la comparacion. Conviene tenerlo
+  presente en cualquier comparacion futura de framebuffer.
+- Lo estructural son ~2.200 pixeles con delta grande, **concentrados en
+  las filas y=138..158**, y es PERSISTENTE (no parpadeo): en los frames
+  1260, 1300, 1340, 1370 y 1399 difieren siempre ~1.560 de los 1.890
+  pixeles de esa caja, con 19-20 colores del lado real contra 14 del
+  nuestro.
+
+### El dato decisivo: los datos estan, el compositor no los dibuja
+
+- **PALRAM: identica.**
+- **OAM: 3 entradas distintas de 128**, y las tres son intercambios de
+  numero de tile por fase de animacion (las letras del campo), no el
+  prompt que falta.
+- **VRAM: 118 bytes distintos de 98.304 (0,12%), TODOS dentro de los tiles
+  de OBJ** (`0x10800..0x10FFF`) -- otra vez los sprites animados.
+
+O sea: la memoria de video, la paleta y los sprites coinciden con el
+hardware real, y aun asi falta un bloque de pixeles en una franja
+concreta. **El contenido esta; no lo estamos componiendo.**
+
+La franja y=138..158 es justamente la que gobierna la ventana WIN1 (ver la
+entrada del 2026-11-25 sobre ventanas del PPU: `WINOUT=0x003c` oculta
+BG0/BG1 fuera de la ventana, y la franja medida entonces fue y=138..160).
+`DISPCNT` vale `0x5F40` en los dos lados -- los 4 BG, OBJ y WIN1
+habilitados -- asi que no es una capa apagada.
+
+### Proximo paso
+
+Comparar los registros de ventana (`WIN1H`/`WIN1V`/`WININ`/`WINOUT`) y el
+scroll de las capas contra hardware real en esa franja. Son write-only en
+hardware, asi que del lado real hace falta engancharlos con
+`tools/trace/ppu_feature_probe.lua` (que ya existe y se hizo para esto);
+del nuestro alcanza con `BOOT_WATCH_ADDRS`. La sospecha fuerte, por
+descarte, es `src/runtime/window.c`: es el modulo mas nuevo y el menos
+ejercitado, y es el unico que puede hacer desaparecer contenido que SI
+esta en VRAM.
+
+---
+
 ## (2026-11-26) — Las otras 4 funciones truncadas, corregidas y verificadas
 
 Cerrada la deuda que quedaba anotada de la entrada anterior: las 4

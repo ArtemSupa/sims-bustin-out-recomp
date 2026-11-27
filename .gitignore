@@ -10,6 +10,12 @@ generated/*
 build/
 out/
 
+# Volcados de traza (framebuffer + memoria por frame, BOOT_TRACE_OUT_DIR).
+# Son derivados de la ROM (CLAUDE.md principio 5) y pesan ~600 MB por
+# corrida de 1400 frames, asi que nunca se commitean. Van en el disco del
+# codigo fuente a proposito: el disco del sistema no tiene lugar.
+traces/
+
 # CMake
 CMakeFiles/
 CMakeCache.txt
