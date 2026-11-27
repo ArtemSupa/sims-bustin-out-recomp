@@ -2,6 +2,80 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-26) — Las otras 4 funciones truncadas, corregidas y verificadas
+
+Cerrada la deuda que quedaba anotada de la entrada anterior: las 4
+funciones que Ghidra cortaba en el primer salto indirecto, por la misma
+razon que `0x08027fd4` (el `bx rN` de un `switch` compilado).
+
+```
+0x0800201c  frame_decode_animation_commands    66 -> 388 bytes
+0x0802ad1c  frame_apply_movement_contact       90 -> 220 bytes
+0x0803a1a4  link_apply_received_events        128 -> 632 bytes
+0x0803a41c  transition_record_event            82 -> 244 bytes
+```
+
+`RANGE_OVERRIDES` en `tools/lifter/lift_all.py` y el tamanio corregido en
+`symbols/functions.csv`.
+
+### El final del rango es el de las INSTRUCCIONES, no el de la funcion
+
+Esto costo un intento y vale anotarlo, porque aplica a cualquier
+`RANGE_OVERRIDE` futuro. El primer intento uso `inicio + tamanio_total`,
+que es lo que calzaba exacto con el arranque de la funcion siguiente en
+los cuatro casos -- parecia el criterio limpio. Resultado medido: dos de
+los cuatro cuerpos terminaban en un **`push`** en vez de en un retorno.
+
+La razon es que entre la ultima instruccion y el arranque de la funcion
+siguiente hay un literal pool, y Ghidra tiene esa zona **sin analizar**
+(su propia funcion termina antes, truncada), asi que `ExportPcodeRange` la
+desensambla linealmente como si fuera codigo. Con el final puesto en la
+ultima instruccion los cuatro cuerpos cierran bien. `0x08027fd4` no lo
+sufrio porque ahi las dos medidas coinciden (no tiene literal pool al
+final).
+
+### Como se verificaron (sin confiar en la decompilacion hermana)
+
+1. **Ninguna rama condicional se escapa del rango.** El lifter levanta
+   `MalformedFunctionBoundaryError` si un `CBRANCH` salta afuera de los
+   limites; los cuatro liftean sin error. Es un chequeo estructural fuerte
+   y sale de nuestro propio p-code, no de la fuente externa.
+2. **Los cuatro cuerpos terminan en un retorno real** (es el chequeo que
+   atrapo el primer intento equivocado).
+3. **El rango no solapa a la funcion siguiente** ni le clipea bytes.
+4. **141/141 tests.**
+5. **El reloj de ciclos del arranque es IDENTICO** a la corrida anterior
+   en los 1184 VBlankIntrWait del camino español de 1400 frames.
+6. El informe de balance de pila sigue mostrando un solo desbalance, el
+   legitimo de `func_030034b0` (+84, punto de entrada secundario en IWRAM).
+7. `DISPCNT` sigue llegando a `0x5F40` (frame 1207): el logro de la entrada
+   anterior no se rompio.
+
+El punto 5 dice algo importante y conviene no exagerar el resultado: **estas
+4 funciones NO se ejercitan en el camino de input disponible hoy**. El
+arreglo es estructural y preventivo -- elimina cuatro bombas de la misma
+clase que la que acabo de costar seis niveles de investigacion -- pero no
+produjo ningun cambio observable todavia. La verificacion en runtime
+llegara cuando el juego las alcance, y el chequeo de balance de pila ya
+esta puesto para avisar si alguna sigue mal.
+
+### Lo que NO se toco, y por que
+
+Las tres entradas basura que el switch mal traducido habia generado en
+`symbols/functions.csv` siguen ahi: `0x0802822e`, `0x08015fc0`,
+`0x0802816c`. Parecia una limpieza obvia, pero medido: **`0x0802822e`
+recibe 2 llamadas C directas** desde otro codigo lifteado, o sea que no es
+solo el `default` del switch de `0x08027fd4` -- es una cola compartida a la
+que ademas se le entra con un `bl`. Borrarla cambiaria el comportamiento de
+esos dos llamadores. Queda para una tarea propia, con su propia medicion.
+
+Nota de entorno: generar volcados completos por frame (`BOOT_TRACE_OUT_DIR`)
+cuesta ~600 MB por corrida de 1400 frames, y dos corridas llenaron el disco
+(que ya venia al 99%). Para comparar dos builds alcanza con el reloj de
+ciclos por VBlank y el CSV de `BOOT_WATCH_ADDRS`, que son unos pocos KB.
+
+---
+
 ## (2026-11-26) — EL BIT BG2 SE ENCIENDE. La causa era que el lifter no entendia los `switch` compilados
 
 `DISPCNT` ahora llega a **`0x5F40`** en el frame 1206 — el mismo valor que

@@ -164,6 +164,28 @@ RANGE_OVERRIDES: dict[int, tuple[int, int]] = {
     # funcion siguiente, verificado contra nuestros propios bytes: el
     # cuerpo resultante cierra la pila en 0 y termina en un retorno real.
     0x08027fd4: (0x08027fd4, 0x08028234),
+    # Las otras 4 funciones que Ghidra corta en el PRIMER salto indirecto,
+    # por la misma razon que 0x08027fd4 (ver arriba): el `bx rN` de un
+    # `switch` compilado. Encontradas comparando nuestros limites contra
+    # la decompilacion hermana (docs/PROGRESS.md 2026-11-26), y el final
+    # de cada rango VERIFICADO contra nuestros propios datos con tres
+    # chequeos independientes: (1) cae exactamente donde empieza la
+    # funcion siguiente, sin solaparla; (2) el lifter no levanta
+    # MalformedFunctionBoundaryError, o sea que ninguna rama condicional
+    # del cuerpo salta afuera del rango; (3) el cuerpo resultante termina
+    # en un retorno real.
+    #
+    # El final es el de las INSTRUCCIONES, no el de la funcion completa:
+    # entre la ultima instruccion y el arranque de la funcion siguiente
+    # hay un literal pool, y como Ghidra tiene esa zona SIN ANALIZAR (su
+    # propia funcion termina antes, truncada), ExportPcodeRange la
+    # desensambla linealmente como si fuera codigo. Incluirla producia
+    # cuerpos que terminan en un `push` en vez de en un retorno --
+    # medido, fue el primer intento con estos cuatro rangos.
+    0x0800201c: (0x0800201c, 0x08002196),  # frame_decode_animation_commands
+    0x0802ad1c: (0x0802ad1c, 0x0802adf4),  # frame_apply_movement_contact
+    0x0803a1a4: (0x0803a1a4, 0x0803a40e),  # link_apply_received_events
+    0x0803a41c: (0x0803a41c, 0x0803a4fe),  # transition_record_event
     0x0802816c: (0x0802816c, 0x08028234),
 }
 
