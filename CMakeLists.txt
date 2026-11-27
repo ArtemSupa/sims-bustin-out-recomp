@@ -455,6 +455,23 @@ else()
 endif()
 add_test(NAME interp COMMAND test_interp)
 
+# Test del chequeo de balance de pila (src/runtime/stack_balance.c).
+# Verifica la parte que NO es obvia: distinguir al culpable de las
+# victimas en una cadena de llamadas. No necesita ni ROM ni bus: llama a
+# stack_balance_enter/leave igual que lo hace el codigo generado.
+add_executable(test_stack_balance
+    tests/runtime/test_stack_balance.c
+    src/runtime/stack_balance.c
+)
+target_include_directories(test_stack_balance PRIVATE src/runtime)
+target_compile_definitions(test_stack_balance PRIVATE RECOMP_STACK_BALANCE)
+if(MSVC)
+    target_compile_options(test_stack_balance PRIVATE /W4)
+else()
+    target_compile_options(test_stack_balance PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME stack_balance COMMAND test_stack_balance)
+
 add_executable(test_input
     tests/runtime/test_input.c
     src/runtime/bus.c
@@ -550,9 +567,19 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
     add_library(generated_funcs STATIC
         "${DISPATCH_TABLE_FILE}"
         "${CMAKE_SOURCE_DIR}/src/runtime/interp.c"
+        "${CMAKE_SOURCE_DIR}/src/runtime/stack_balance.c"
         ${ALL_GENERATED_FUNCS}
     )
     target_include_directories(generated_funcs PRIVATE src/runtime)
+    # RECOMP_STACK_BALANCE activa el chequeo de balance de pila que el
+    # codigo generado ya llama en cada retorno (ver
+    # src/runtime/stack_balance.h). Se define SOLO aca, en la biblioteca
+    # que usan test_boot/test_dispatch_table/test_interp_diff/sims_play:
+    # los ~120 tests de funcion individual compilan los generated/*.c por
+    # su cuenta, sin esta definicion, y ahi las llamadas quedan inertes.
+    # PUBLIC y no PRIVATE porque los consumidores tambien incluyen el
+    # header (para leer el informe) y tienen que ver la MISMA version.
+    target_compile_definitions(generated_funcs PUBLIC RECOMP_STACK_BALANCE)
 
     add_executable(test_dispatch_table
         tests/runtime/test_dispatch_table.c

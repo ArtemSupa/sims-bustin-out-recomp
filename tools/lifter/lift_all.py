@@ -152,6 +152,18 @@ RANGE_OVERRIDES: dict[int, tuple[int, int]] = {
 
     # Mismo patron, bloque distinto: 0x0802816c ramifica hacia adelante
     # a la cola compartida de 0x0802822e.
+    # 0x08027fd4 `frame_scene_object_tick`: Ghidra corta su cuerpo en el
+    # PRIMER salto indirecto (68 de 608 bytes), asi que el epilogo -- que
+    # devuelve los 12 bytes del `push {r3,r4,r5}` con el que salva r8-r10
+    # -- nunca se lifteaba. Resultado: perdia 12 bytes de pila por
+    # llamada, lo que corrompia `r5` (callee-saved) con un `lr` y trababa
+    # el loop principal del juego. Encontrado por
+    # src/runtime/stack_balance.h en UNA corrida, despues de que la
+    # investigacion a mano habia tardado seis niveles en llegar ahi (ver
+    # docs/PROGRESS.md 2026-11-26). El final del rango es donde empieza la
+    # funcion siguiente, verificado contra nuestros propios bytes: el
+    # cuerpo resultante cierra la pila en 0 y termina en un retorno real.
+    0x08027fd4: (0x08027fd4, 0x08028234),
     0x0802816c: (0x0802816c, 0x08028234),
 }
 

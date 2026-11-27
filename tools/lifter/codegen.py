@@ -665,10 +665,53 @@ class FunctionLifter:
                 self.lines.append("    return;")
             else:
                 addr_expr = e(0)
-                self.lines.append(f"    dispatch_call_mode(cpu, {addr_expr}, {self._mode_expr()});")
                 if not self._prepares_new_lr(insn_addr):
+                    # Caso 3-bis -- SWITCH COMPILADO, no un tail-jump.
+                    #
+                    # Un `switch` de C compilado para Thumb termina en un
+                    # `bx rN` cuyo destino sale de una tabla de direcciones
+                    # y cae SIEMPRE dentro de la MISMA funcion (los casos y
+                    # el `default`, que normalmente es el epilogo
+                    # compartido). Tratarlo como un salto que se va de la
+                    # funcion es incorrecto de dos maneras: el flujo nunca
+                    # vuelve al epilogo, asi que la funcion RETORNA SIN
+                    # RESTAURAR LA PILA, y los destinos se piden como si
+                    # fueran funciones nuevas.
+                    #
+                    # Eso no es teorico: es la causa raiz del bloqueador de
+                    # la pantalla de personalizacion (ver docs/PROGRESS.md
+                    # 2026-11-26). `frame_scene_object_tick` (0x08027fd4)
+                    # tiene un switch de 59 casos; su `bx r0` se emitia
+                    # como "llamar afuera y retornar", perdiendo los 12
+                    # bytes del `push {r4,r5,lr}` en cada llamada. Esos 12
+                    # bytes corrompian `r5` -- callee-saved -- con un `lr`,
+                    # y con eso el loop principal del juego leia
+                    # `vblank_count` desde ROM, obtenia 0 y no podia salir
+                    # nunca de su espera de VBlank.
+                    #
+                    # El arreglo no necesita resolver la tabla: si el
+                    # destino es la direccion de CUALQUIER instruccion de
+                    # esta funcion, es un salto interno y se traduce como
+                    # `goto`. Si no lo es, se conserva exactamente el
+                    # comportamiento anterior (tail-jump real: despachar y
+                    # retornar), que es el caso de `FUN_0803a41c`
+                    # despachando a 13 handlers que viven en otras
+                    # funciones.
+                    internal = sorted(self.insn_addrs - {insn_addr})
+                    if internal:
+                        self.lines.append(f"    switch ({addr_expr}) {{")
+                        for target in internal:
+                            self.branch_targets.add(target)
+                            self.lines.append(
+                                f"    case UINT32_C(0x{target:08x}): goto L_{target:08x};")
+                        self.lines.append("    default: break;")
+                        self.lines.append("    }")
+                    self.lines.append(
+                        f"    dispatch_call_mode(cpu, {addr_expr}, {self._mode_expr()});")
                     self.lines.append("    return;")
                 else:
+                    self.lines.append(
+                        f"    dispatch_call_mode(cpu, {addr_expr}, {self._mode_expr()});")
                     self.lines.append("    g_rom_next_fetch_is_n = 0u;")
         elif op.opcode == "CALLOTHER":
             userop = ins[0].key
@@ -785,6 +828,7 @@ class FunctionLifter:
         out.append('#include "dispatch.h"')
         out.append('#include "bios.h"')
         out.append('#include "cycle_hook.h"')
+        out.append('#include "stack_balance.h"')
         if self.presync_addrs:
             out.append('#include "dispatch_hook.h"')
         out.append("")
@@ -796,6 +840,17 @@ class FunctionLifter:
             out.append(f"void func_{addr:08x}(CpuState *cpu);")
         out.append("")
         out.append(f"void func_{self.func_addr:08x}(CpuState *cpu) {{")
+        # Chequeo de balance de pila (ver src/runtime/stack_balance.h): se
+        # anota el `sp` de entrada y se compara en CADA camino de retorno.
+        # Las fugas de pila son la clase de bug que mas veces freno este
+        # proyecto, y siempre se encontraron retrocediendo desde un sintoma
+        # lejano -- la ultima estaba a SEIS niveles de distancia del
+        # sintoma visible. En los targets que no linkean stack_balance.c
+        # (los ~120 tests de funcion individual) el header deja estas dos
+        # llamadas en nada, asi que no cambian de comportamiento.
+        out.append("    const uint32_t sp_entry__ = stack_balance_enter(cpu->sp);")
+        leave = (f"    stack_balance_leave(UINT32_C(0x{self.func_addr:08x}), "
+                 f"sp_entry__, cpu->sp);")
 
         if self.entry_addr != self.instructions[0].address:
             # La ejecucion real arranca mas adelante que el inicio del
@@ -817,8 +872,13 @@ class FunctionLifter:
                 out.append("    cycle_tick(cpu);")
             if insn.address in self.presync_addrs:
                 out.append(f"    dispatch_run_presync_hook(cpu, UINT32_C(0x{self.func_addr:08x}));")
-            out.extend(per_insn_text[insn.address])
+            for line in per_insn_text[insn.address]:
+                if line == "    return;":
+                    out.append(leave)
+                out.append(line)
 
+        # Caida por el final del cuerpo: tambien es un retorno.
+        out.append(leave)
         out.append("}")
         out.append("")
         return "\n".join(out)

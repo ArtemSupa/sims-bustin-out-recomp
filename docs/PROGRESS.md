@@ -2,6 +2,146 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-26) — EL BIT BG2 SE ENCIENDE. La causa era que el lifter no entendia los `switch` compilados
+
+`DISPCNT` ahora llega a **`0x5F40`** en el frame 1206 — el mismo valor que
+medimos en hardware real. Antes se quedaba en `0x5B40`, sin el bit BG2.
+
+### La herramienta
+
+**`src/runtime/stack_balance.{h,c}`** — chequeo de balance de pila: toda
+funcion lifteada tiene que retornar con `sp` valiendo lo mismo que al
+entrar. El codigo generado llama a `stack_balance_enter()` al entrar y a
+`stack_balance_leave()` en CADA camino de retorno (incluida la caida por
+el final del cuerpo); lo emite `tools/lifter/codegen.py`.
+
+Lo que hace que sirva de verdad es que **distingue al culpable de las
+victimas**. Si A llama a B y B pierde 12 bytes, A tambien retorna
+desbalanceada, y su llamador tambien, y asi hasta arriba: un chequeo
+ingenuo reporta la cadena entera y no dice cual es la causa. Aca se lleva
+la profundidad de llamada y se marca si algun callee ya quedo
+desbalanceado durante ESTA invocacion; solo se reporta como CULPABLE la
+funcion cuyo desbalance no se explica por un callee. El resto queda como
+arrastre, sin ruido.
+
+No aborta nunca, por una razon concreta: los puntos de entrada
+SECUNDARIOS (una direccion lifteada que entra a media funcion, salteando
+el prologo) ejecutan el epilogo sin haber hecho el `push`
+correspondiente, asi que legitimamente devuelven `sp` mas alto. Informa y
+deja que la persona lea la lista. Mismo criterio que `cycle_check_stack()`.
+
+Se activa solo donde hace falta (`RECOMP_STACK_BALANCE`, definido en la
+biblioteca `generated_funcs` del CMakeLists): los ~120 tests de funcion
+individual compilan los `generated/*.c` por su cuenta, el header les deja
+las dos llamadas en nada, y mantienen su comportamiento exacto de antes.
+
+`tests/runtime/test_stack_balance.c` verifica la parte no obvia: que el
+camino balanceado no genere ruido, y que en una cadena solo la funcion
+cuyo propio cuerpo no cierra quede acusada -- con arrastre de uno y de dos
+niveles, con el caso inverso (un llamador que pierde pila teniendo
+callees sanos SI es culpable), con repeticion y con dos deltas distintos.
+
+### Lo que encontro, en la PRIMERA corrida
+
+```
+func_030034b0  sp +84   punto de entrada secundario en IWRAM (legitimo)
+func_0802822e  sp +12
+func_08015fc0  sp +4
+func_08027fd4  sp -12   <-- la causa
+func_0802816c  sp +12
+```
+
+Los 12 bytes de `func_08027fd4` son exactamente la magnitud que la
+investigacion a mano habia medido el dia anterior con gdb, despues de
+bajar seis niveles desde el sintoma visible. La herramienta lo dio en una
+corrida.
+
+### La causa raiz: el lifter no entendia los `switch` compilados
+
+`0x08027fd4` es `frame_scene_object_tick`, y su `bx r0` de `0x08027FFE` NO
+es una llamada indirecta ni un tail-call: es un **`switch` de 59 casos**
+cuyos destinos estan todos DENTRO de la misma funcion (confirmado contra
+el `transfer_records` de la decompilacion hermana: `kind:
+"bounded_switch"`, tabla de 236 bytes en `0x08028004`, `default_target:
+0x0802822E`).
+
+El heuristico de `BRANCHIND` lo clasificaba como "tail-jump que nunca
+vuelve" y emitia `dispatch_call_mode(...); return;`. Eso esta mal de dos
+maneras: el flujo nunca llega al epilogo, asi que **la funcion retorna sin
+restaurar la pila** (los 12 bytes del `push {r4,r5,lr}`), y los destinos
+se piden como si fueran funciones nuevas -- de ahi venian las entradas
+basura `func_0802822e`, `func_08015fc0` y `func_0802816c`, que eran
+etiquetas interiores y el `default` de un switch, no funciones.
+
+**El arreglo no necesita resolver la tabla.** Si el destino del `bx` es la
+direccion de CUALQUIER instruccion de esta funcion, es un salto interno y
+se traduce como `goto`; si no lo es, se conserva exactamente el
+comportamiento anterior. Se emite un `switch` de C sobre el destino con un
+`case` por instruccion de la funcion, y un `default` que cae al despacho
+de siempre. Eso preserva el tail-jump REAL de `FUN_0803a41c` (que despacha
+a 13 handlers que viven en otras funciones) sin tocarlo.
+
+Hacia falta tambien corregir el limite de `0x08027fd4`: Ghidra cortaba su
+cuerpo en el primer salto indirecto (68 de 608 bytes), asi que los casos
+del switch no estaban en el cuerpo para poder saltar a ellos. Los dos
+cambios son complementarios. El final del rango (`0x08028234`, donde
+empieza la funcion siguiente) se verifico contra nuestros propios bytes:
+el cuerpo resultante cierra la pila en 0 y termina en un retorno real.
+
+### La cadena completa, cerrada
+
+El switch mal traducido perdia 12 bytes de pila por llamada → con la pila
+corrida, el `pop {r4,r5,r6,r7}` leia desplazado y **`r5` -- que es
+callee-saved -- recibia un `lr`** → el loop principal del juego hace
+`r2 = [r5]` para leer `g_irq_context`, asi que leia de ROM y obtenia
+`vblank_count = 0` → `elapsed` quedaba en 0, siempre menor que el periodo
+de 2, y su `do/while` **no podia salir nunca** → dejaba de correr todo el
+update de frame (`g_frame_allocation_epoch` clavado en 486) →
+`scene_palette_menu_phase_0` dejaba de avanzar su contador en 28 → nunca
+llegaba a 15, que es donde hace `display_enable_background(2)` → **BG2
+nunca se encendia**. Seis niveles.
+
+### Despues del arreglo (medido)
+
+- De los 5 desbalances quedo **uno**: `func_030034b0` (+84), el punto de
+  entrada secundario en IWRAM, que es legitimo. Los 4 de ROM eran todos
+  sintomas del mismo switch.
+- El contador de fase recorre 31 → 0 completo y la fase avanza a 1.
+- `g_frame_allocation_epoch` sigue subiendo (0x1E4 → 0x286 en 1500
+  frames): el update de frame ya no se traba.
+- **`DISPCNT` = `0x5F40`** desde el frame 1206, igual que el hardware real.
+
+141/141 tests.
+
+### Deuda que queda anotada
+
+Las otras 4 funciones que la auditoria contra la decompilacion hermana
+marco como truncadas en el primer `bx` siguen sin `RANGE_OVERRIDE`. No
+aparecieron en el informe de balance porque este camino de input no las
+ejercita, pero son la misma clase de bug esperando. Los rangos ya estan
+identificados (verificar contra nuestros bytes antes de aceptarlos, como
+se hizo con `0x08027fd4`):
+
+```
+0x0803a1a4: (0x0803a1a4, 0x0803a40e)   link_apply_received_events       446b
+0x0800201c: (0x0800201c, 0x08002196)   frame_decode_animation_commands  306b
+0x0803a41c: (0x0803a41c, 0x0803a4fe)   transition_record_event          150b
+0x0802ad1c: (0x0802ad1c, 0x0802adf4)   frame_apply_movement_contact     186b
+```
+
+Tambien quedan en `symbols/functions.csv` las entradas basura que el
+switch generaba (`0802822e`, `08015fc0`, `0802816c`): ya no hacen falta y
+conviene sacarlas, pero hay que confirmar primero que nada mas las use.
+
+### Proximo paso
+
+Que el usuario pruebe `sims_play.exe` con teclado fisico en la pantalla de
+personalizacion: es lo unico que confirma que la pantalla se ve completa.
+El framebuffer y `DISPCNT` ya coinciden con el hardware real, pero eso no
+reemplaza verlo.
+
+---
+
 ## (2026-11-26) — EL BIT BG2 RESUELTO HASTA LA CAUSA: una fuga de 12 bytes de pila corrompe `r5` y traba el loop principal
 
 Dos cosas pasaron esta sesion. La primera cambia el ritmo del proyecto; la

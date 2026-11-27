@@ -36,6 +36,7 @@
 #include "scheduler.h"
 #include "dispatch_hook.h"
 #include "cycle_hook.h"
+#include "stack_balance.h"
 #include "ppu.h"
 #include "compositor.h"
 #include "input.h"
@@ -329,6 +330,17 @@ int main(void) {
            "cuales %d fueron VBlankIntrWait real del juego) sin abortar -- "
            "ver arriba el detalle por VBlankIntrWait\n",
            g_hw_frames_done, g_frames_done);
+    /* Informe de balance de pila (ver src/runtime/stack_balance.h). El
+     * aviso por funcion CULPABLE ya salio por stderr en el momento en que
+     * se detecto; esto deja el cuadro completo -- incluido el arrastre --
+     * en un archivo ordenado, para `BOOT_STACK_REPORT=<ruta>`. */
+    const char *stack_report = getenv("BOOT_STACK_REPORT");
+    if (stack_report && stack_report[0]) {
+        stack_balance_write_report(stack_report);
+    }
+    printf("balance de pila: %llu retorno(s) desbalanceado(s) en %d funcion(es) "
+           "distintas\n", (unsigned long long)stack_balance_total_events(),
+           stack_balance_count());
     bus_shutdown();
     return 0;
 }
