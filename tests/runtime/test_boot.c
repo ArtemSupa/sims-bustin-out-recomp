@@ -110,6 +110,89 @@ static void load_input_csv(const char *path) {
  * de comportamiento para el chequeo rápido de `ctest -R boot`). */
 static const char *g_trace_out_dir = NULL;
 
+/* ------------------------------------------------------------------ */
+/* Sonda de direcciones por frame (BOOT_WATCH_ADDRS)                   */
+/* ------------------------------------------------------------------ */
+/* Vuelca el valor de unas pocas direcciones de memoria UNA VEZ POR
+ * FRAME a un CSV. Existe porque la forma de investigar que funciona en
+ * este proyecto es "medir el mismo dato en los dos lados y buscar el
+ * primer frame donde difieren" (asi se resolvio la animacion de paleta),
+ * y hasta ahora el lado NUESTRO de esa medicion se hacia leyendo los
+ * volcados completos de BOOT_TRACE_OUT_DIR -- 600 MB de archivos para
+ * mirar dos bytes.
+ *
+ * El formato de salida es EXACTAMENTE el mismo que produce
+ * tools/trace/iwram_watch.lua del lado de BizHawk, para que comparar sea
+ * un `diff` y no un script.
+ *
+ * Formato de la variable: "nombre@hex:tam,nombre@hex:tam,..."
+ * donde `tam` es 1, 2 o 4 bytes. Ejemplo (los dos indices de escena, ver
+ * docs/HARDWARE.md):
+ *   BOOT_WATCH_ADDRS="escena@03004350:1,fase@03004360:1"
+ */
+#define WATCH_MAX 16
+
+typedef struct {
+    char     name[32];
+    uint32_t addr;
+    uint32_t size;
+} WatchEntry;
+
+static WatchEntry g_watch[WATCH_MAX];
+static int        g_watch_count = 0;
+static FILE      *g_watch_file = NULL;
+
+static void watch_parse(const char *spec) {
+    const char *p = spec;
+    while (*p && g_watch_count < WATCH_MAX) {
+        const char *at = strchr(p, '@');
+        if (!at) { break; }
+        size_t namelen = (size_t)(at - p);
+        if (namelen >= sizeof(g_watch[0].name)) { namelen = sizeof(g_watch[0].name) - 1; }
+        memcpy(g_watch[g_watch_count].name, p, namelen);
+        g_watch[g_watch_count].name[namelen] = '\0';
+        char *end = NULL;
+        g_watch[g_watch_count].addr = (uint32_t)strtoul(at + 1, &end, 16);
+        uint32_t size = 1;
+        if (end && *end == ':') {
+            size = (uint32_t)strtoul(end + 1, &end, 10);
+        }
+        if (size != 1 && size != 2 && size != 4) { size = 1; }
+        g_watch[g_watch_count].size = size;
+        g_watch_count++;
+        if (!end || !*end) { break; }
+        p = (*end == ',') ? end + 1 : end;
+    }
+}
+
+static void watch_open(const char *spec) {
+    watch_parse(spec);
+    if (g_watch_count == 0) { return; }
+    const char *out = getenv("BOOT_WATCH_OUT");
+    g_watch_file = out ? fopen(out, "w") : stdout;
+    if (!g_watch_file) { g_watch_file = stdout; }
+    fprintf(g_watch_file, "frame");
+    for (int i = 0; i < g_watch_count; i++) {
+        fprintf(g_watch_file, ",%s", g_watch[i].name);
+    }
+    fprintf(g_watch_file, "\n");
+}
+
+static void watch_sample(int frame) {
+    if (!g_watch_file) { return; }
+    fprintf(g_watch_file, "%d", frame);
+    for (int i = 0; i < g_watch_count; i++) {
+        uint32_t v;
+        switch (g_watch[i].size) {
+        case 2:  v = mem_read16(g_watch[i].addr); break;
+        case 4:  v = mem_read32(g_watch[i].addr); break;
+        default: v = mem_read8(g_watch[i].addr); break;
+        }
+        fprintf(g_watch_file, ",0x%0*X", (int)(g_watch[i].size * 2), v);
+    }
+    fprintf(g_watch_file, "\n");
+}
+
 static void dump_region(int frame, const char *name, uint32_t addr, uint32_t size) {
     char path[600];
     snprintf(path, sizeof(path), "%s/frame%d_%s.bin", g_trace_out_dir, frame, name);
@@ -188,6 +271,7 @@ static void on_natural_frame(CpuState *cpu) {
         input_set_keys(mask);
         input_check_irq();
     }
+    watch_sample(frame_idx);
     if (g_trace_out_dir) {
         dump_region(frame_idx, "ewram", UINT32_C(0x02000000), UINT32_C(0x00040000));
         dump_region(frame_idx, "iwram", UINT32_C(0x03000000), UINT32_C(0x00008000));
@@ -206,6 +290,10 @@ int main(void) {
     const char *frame_limit_env = getenv("BOOT_FRAME_LIMIT");
     if (frame_limit_env) {
         g_frame_limit = atoi(frame_limit_env);
+    }
+    const char *watch_env = getenv("BOOT_WATCH_ADDRS");
+    if (watch_env && watch_env[0]) {
+        watch_open(watch_env);
     }
     const char *input_csv_env = getenv("BOOT_INPUT_CSV");
     if (input_csv_env) {

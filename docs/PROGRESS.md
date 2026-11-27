@@ -2,6 +2,152 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-26) — EL BIT BG2 RESUELTO HASTA LA CAUSA: una fuga de 12 bytes de pila corrompe `r5` y traba el loop principal
+
+Dos cosas pasaron esta sesion. La primera cambia el ritmo del proyecto; la
+segunda cierra casi toda la cadena causal del bloqueador.
+
+### 1. Existe una decompilacion MATCHING de esta misma ROM
+
+`DaBrown95/tsbodp` (MIT sobre sus aportes) apunta a SHA-1
+`fb5662172fadebf4577f6f6f163741fc041c11e6` — **el mismo hash exacto** que
+`docs/HARDWARE.md` ya tenia registrado. Verificado de primera mano:
+16.777.216 bytes, game code `ASIE`, "(USA, Europe) (En,Fr,De,Es,It,Nl)".
+Publica `config/rev0/rom-map.json` con **2.566 funciones**: nombre, modo
+ARM/Thumb, limites (`body_rom_start`/`body_rom_end`,
+`decoded_instruction_bytes`, `referenced_literal_bytes`),
+`boundary_confidence` y la evidencia de cada una; mas `ram-map.json` (el
+codigo que el juego copia a IWRAM al arrancar) y `build.json` (direcciones
+de datos globales).
+
+**Reserva que corresponde** (mismo criterio que ya se anoto para otros
+repos hermanos): ese proyecto tambien es generado por IA, asi que no se le
+da autoridad por si mismo. Pero aca la autoridad **es verificable**:
+reconstruye la ROM byte a byte contra un SHA1 que comprobamos nosotros, y
+cualquier limite que se importe se puede re-verificar contra nuestros
+propios bytes. Se usa **con verificacion**, nunca a ciegas. Su codigo C no
+entra a este repo (el nuestro se genera de la ROM); se usan nombres,
+direcciones y limites como entrada de analisis.
+
+**Auditoria de nuestros limites contra los suyos** (499 funciones de ROM):
+
+- **0 diferencias de modo ARM/Thumb.** La curacion manual quedo limpia —
+  tranquilizador, porque esa es la clase de bug que ya causo cuatro fallas.
+- 470 de 477 comparables **coinciden exacto**. Las 428 "diferencias" de
+  tamanio que aparecieron en la primera pasada eran de **definicion** (si el
+  literal pool cuenta o no): 49 calzan con su `size` total y 421 con su
+  `decoded_instruction_bytes`. No eran bugs.
+- **7 desacuerdos reales**, y 6 son exactamente las 6 funciones de nuestro
+  build que tienen un despacho indirecto: nuestro cuerpo **se corta en el
+  primer `bx`**. Solo `0x08015f68` tiene `RANGE_OVERRIDE`; las otras 5
+  siguen truncadas:
+  `0x08027fd4` (68 vs 326), `0x0803a1a4` (128 vs 446),
+  `0x0800201c` (66 vs 306), `0x0803a41c` (82 vs 150),
+  `0x0802ad1c` (90 vs 186). La septima es `0x0801f680` `irq_vblank`
+  (454 vs 342 instr + 120 literales).
+- **2.072 de sus filas de codigo no estan en nuestro CSV** (1.045 con >= 64
+  bytes de instrucciones). Tenemos 534; hay ~4x disponible.
+
+Dato que **contradice** nuestra `docs/HARDWARE.md`: segun su
+`target.json`, el compilador es `agbcc (gcc 2.9-arm-000512)` para la mayor
+parte del codigo y **GCC 3.0.2 para la libreria de audio Krawall** — no
+Sappy/M4A, que es lo que la Fase 1 habia cerrado como confirmado. Hay que
+re-chequearlo; es relevante para la linea historica de "voz 8".
+
+### 2. La cadena causal del bit BG2, de punta a punta
+
+Herramienta nueva: **`BOOT_WATCH_ADDRS`** en `tests/runtime/test_boot.c`
+— vuelca el valor de hasta 16 direcciones UNA VEZ POR FRAME a un CSV
+(`BOOT_WATCH_OUT`), con el mismo formato que va a producir el probe de
+BizHawk. Existe porque la forma de investigar que funciona en este
+proyecto es "medir el mismo dato en los dos lados y buscar el primer frame
+donde difieren", y hasta ahora el lado nuestro de esa medicion requeria
+leer los volcados completos de `BOOT_TRACE_OUT_DIR`: 600 MB de archivos
+para mirar dos bytes.
+
+Lo que la medicion mostro, nivel por nivel (todo en una sesion, donde
+antes cada nivel costaba una ronda):
+
+1. **La condicion que buscabamos NO era un switch.** Su fuente lo dice
+   directo: `scene_run_step_callback()` (= nuestro `func_08027e7c`) es
+   `g_scene_phase_callbacks[g_scene_request.unknown_00].step`, y
+   `scene_palette_menu_step` (= `0x08015f68`) hace `switch
+   (g_scene_request.unknown_10)`. Son **dos indices**, los dos en IWRAM y
+   directamente observables: `g_scene_request` esta en **`0x03004350`**
+   (struct de 6 words: `unknown_00` en +0, `unknown_10` en +0x10), y la
+   tabla de callbacks en **`0x0805797c`**. Tambien queda explicado el
+   "`0x0804ccf0` ejecuta cero veces" que habia quedado sin entender: es
+   `_call_via_r0`, un veneer de 4 bytes del compilador.
+
+2. **Por que falta el bit BG2.** `scene_palette_menu_phase_0` es una
+   maquina de estados por contador: en `timer == 31` prepara la entrada, en
+   `timer == 30` configura ventanas y hace `display_enable_background(1)` y
+   `(0)`, y **en `timer == 15` hace `display_enable_background(2)`** — el
+   bit que falta. Nuestro contador va 31 → 30 → 29 → **28 y se congela**.
+   Nunca llega a 15. El "caso del switch que no corre" era en realidad el
+   callback que deja de ser llamado.
+
+3. **Que se congela.** `g_frame_allocation_epoch` (`0x03004344`), que sube
+   al principio de CADA llamada a `scene_step_request_handoff`, se clava en
+   **486** en el frame 1177 y no vuelve a subir en 320+ frames. (Ese 486 es
+   exactamente el numero que habiamos medido para `func_08027e7c` — cierra.)
+   O sea: deja de correr TODO el update de frame, mientras las
+   interrupciones de VBlank siguen normales. Eso explica el "se queda
+   pegado" que reporto el usuario: la pantalla queda, el juego no crashea.
+
+4. **Donde se traba.** El loop principal (`startup_game_entry`, nuestro
+   `func_08025c0c`) es:
+   `handoff(); do { wait_vblank(); elapsed = abs(vblank_count -
+   previous_vblank_count); } while (elapsed < g_transition_frame_period);`
+   Medido: `vblank_count` SIGUE subiendo cada frame y
+   `previous_vblank_count` quedo clavado, asi que `elapsed` vale 3, 4,
+   5... contra un periodo de 2 — el `do/while` **deberia salir**.
+   Hipotesis descartada POR MEDICION: el puntero `g_irq_context`
+   (`0x03004280`) esta intacto en `0x030042D0` todo el tiempo.
+
+5. **La causa.** Con gdb, en el salto de vuelta del loop:
+   `r0 (periodo)=2`, `r4=0x0300430C` (correcto),
+   pero **`r3 (vblank_count leido) = 0`** y **`r5 = 0x08001179`**. `r5`
+   deberia valer `0x03004280`; `0x08001179` es una direccion de retorno
+   Thumb dentro de `frame_request_refresh` (`0x08001168`). O sea: **alguien
+   piso `r5`, que es callee-saved, con un `lr`**. Entonces
+   `r2 = [r5]` lee de ROM, `vblank_count` sale 0, `elapsed` queda en 0, y
+   el loop no puede salir nunca.
+
+6. **De donde viene.** `frame_request_refresh` llama a `frame_schedule`
+   (`0x08000618`). Medido con gdb a la entrada y a la salida de esa
+   llamada: **`sp` queda 12 bytes mas abajo** (`0x03007DD0` →
+   `0x03007DC4`). Doce bytes es exactamente el `push {r3,r4,r5}` /
+   `pop {r3,r4,r5}` que ese codigo usa para salvar r8–r10 (en Thumb-1 no se
+   puede hacer `pop {r8}`). Con la pila corrida 12 bytes, el
+   `pop {r4,r5,r6,r7}` lee desplazado y **`r5` recibe el `lr`**.
+
+   **Pero la fuga NO esta en `func_08000618`:** se verificaron sus 7
+   modificaciones de `sp` una por una (−20, −12, −4, +4, +12, +16, +4 = 0,
+   balanceado), tiene un solo `return`, y la unica etiqueta de su epilogo
+   (`L_08000880`) cae ANTES del restore completo, asi que no hay camino que
+   lo saltee. Ademas su tamanio (648) coincide exacto con el de la
+   decompilacion hermana. La fuga viene de un CALLEE, y no ocurre en todas
+   las llamadas (si fuera en todas, con ~486 llamadas `sp` habria derivado
+   ~5,8 KB; derivo 304 bytes en total, que es profundidad de anidamiento
+   normal).
+
+### Proximo paso
+
+Encontrar cual de los callees de `frame_schedule` pierde 12 bytes de pila
+pide una **herramienta, no otra corrida a mano**: un chequeo de balance de
+`sp` a traves de cada llamada lifteada, que reporte la primera funcion que
+no cierra. Es la misma clase de defensa que ya pago sola dos veces en este
+proyecto (`cycle_check_stack`, que encontro el underflow del menu en una
+corrida en vez de tres rondas de watchpoints). Candidatos directos a
+revisar primero, porque sus limites ya estan confirmados como truncados por
+la auditoria de arriba: `0x08002c98` y `0x080023e8` estan entre los
+callees, y las 5 funciones truncadas siguen sin `RANGE_OVERRIDE`.
+
+140/140 tests.
+
+---
+
 ## (2026-11-25) — INTERPRETE DE RESPALDO: la pieza que el CLAUDE.md pedia desde la Fase 3
 
 La cadena pantalla → DISPCNT → bloque sombra → switch → cabecera →
