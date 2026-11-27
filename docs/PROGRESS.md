@@ -2,6 +2,79 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-26) — HITO: tres pantallas interactivas completas, confirmado por el usuario con teclado fisico
+
+Reporte del usuario, despues del arreglo de la coordenada Y de los
+sprites: **pudo poner el nombre, pasar a la pantalla de personalizar el
+Sim y personalizarlo sin problemas, pasar a la pantalla de personalidad y
+configurarla sin problemas, y al confirmar esa pantalla CRASHEO.**
+
+Es con diferencia lo mas lejos que llego el proyecto. Hasta hoy el record
+era llegar a la pantalla del nombre y que cualquier tecla rompiera.
+
+### Lo que esto cierra
+
+El arreglo de la Y de los sprites (entrada anterior) no era cosmetico:
+tres pantallas enteras de menu pasaron de inusables a usables. Es
+coherente con el alcance del bug -- todo sprite en la mitad inferior de la
+pantalla era invisible, y los menus de este juego ponen ahi los prompts y
+buena parte de la interfaz.
+
+### Lo que falta: el crash al confirmar la pantalla de personalidad
+
+Primer intento de reproducirlo con la secuencia determinista que ya
+existia (`to_pers_input_es.csv`, 4000 frames): **no crashea**, pero
+tampoco llega -- el indice de escena se queda en 19 desde el frame 1155
+hasta el final. Esa secuencia fue armada para la pantalla del nombre y no
+la pasa.
+
+Util para orientarse: la tabla de escenas (`g_scene_phase_callbacks`,
+`0x0805797c`, 12 bytes por entrada) leida de la ROM y cruzada con los
+nombres de la decompilacion hermana da el mapa de pantallas, y el indice
+vivo esta en `0x03004350`. El camino que recorre nuestra corrida es:
+
+```
+  f    0  escena  0  scene_phase_0_empty
+  f   26  escena 12  scene_text_bank_step        (seleccion de idioma)
+  f  191  escena  3  scene_timed_notice_step     (logo de EA)
+  f  405  escena  4  scene_two_page_step
+  f  789  escena  5  scene_default_menu_step     (menu principal)
+  f 1155  escena 19  scene_palette_menu_step     (nombre del Sim)
+```
+
+### Herramienta nueva: grabar la partida del usuario
+
+Armar a ciegas la secuencia de input para navegar tres pantallas de menu
+cuesta decenas de corridas de prueba y error. Y el dato ya existe: el
+usuario YA reprodujo el crash. Lo que faltaba era capturarlo.
+
+- **`SIMS_RECORD_INPUT=<ruta.csv>`** en el build jugable
+  (`src/platform/sdl_platform.c`): graba los botones frame por frame en el
+  MISMO formato que consumen `tools/trace/inputs/*.csv`, `BOOT_INPUT_CSV`
+  de `test_boot` y el arnes de BizHawk. Asi una sola partida del usuario
+  queda como repro determinista para siempre, y ademas se puede alimentar
+  igual a BizHawk para comparar contra hardware real.
+  Hace `fflush` por fila a proposito: la partida que interesa grabar es
+  justamente la que termina en un crash, y un buffer sin vaciar se pierde
+  entero cuando el proceso muere.
+- **`tools/jugar_y_grabar.bat`**: lanza el build jugable con la grabacion
+  encendida y redirige stderr a `traces/partida.log`. Con doble clic, el
+  motivo de un crash se perdia -- ahora queda en un archivo.
+
+Verificado que graba (cabecera escrita, aviso por stderr) antes de pedirle
+nada al usuario.
+
+141/141 tests.
+
+### Proximo paso
+
+Que el usuario rejuegue hasta el crash con `tools\jugar_y_grabar.bat`. Con
+`traces/partida.csv` en mano, el crash pasa a ser reproducible en
+`test_boot` (con el chequeo de balance de pila y el log del interprete
+activos) y comparable contra BizHawk con la misma secuencia.
+
+---
+
 ## (2026-11-26) — TODO SPRITE EN LA MITAD INFERIOR DE LA PANTALLA ERA INVISIBLE. Arreglado: la pantalla ahora es EXACTA contra hardware real
 
 Un `int8_t` de mas. La coordenada Y de un OBJ se leia con signo, cuando en

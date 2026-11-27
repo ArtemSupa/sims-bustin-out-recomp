@@ -21,11 +21,61 @@ static SDL_Texture *g_texture = NULL;
 static uint64_t g_perf_freq = 0;
 static uint64_t g_next_frame_perf = 0;
 
+/* ------------------------------------------------------------------ */
+/* Grabacion de input (SIMS_RECORD_INPUT=<ruta.csv>)                   */
+/* ------------------------------------------------------------------ */
+/* Convierte una partida real en una secuencia de input REPRODUCIBLE, en
+ * el mismo formato que consumen los CSV de tools/trace/inputs/, el arnes
+ * de BizHawk y BOOT_INPUT_CSV de tests/runtime/test_boot.c.
+ *
+ * Por que existe: este proyecto depende de que el usuario pruebe con
+ * teclado fisico -- es la unica confirmacion que vale -- pero hasta ahora
+ * lo que el usuario encontraba no se podia reproducir. Las secuencias de
+ * input se armaban a ciegas, a fuerza de prueba y error, y navegar tres
+ * pantallas de menu asi cuesta decenas de corridas. Con esto, una sola
+ * partida del usuario queda como repro determinista para siempre, y
+ * ademas se puede alimentar IGUAL a BizHawk para comparar contra
+ * hardware real.
+ *
+ * Solo se escribe una fila cuando hay alguna tecla apretada: el formato
+ * trata la ausencia de fila como "ningun boton ese frame". */
+static FILE *g_record_file = NULL;
+static uint32_t g_record_frame = 0;
+
+static void record_open(void) {
+    const char *path = getenv("SIMS_RECORD_INPUT");
+    if (!path || !path[0]) { return; }
+    g_record_file = fopen(path, "w");
+    if (!g_record_file) {
+        fprintf(stderr, "No se pudo abrir %s para grabar el input\n", path);
+        return;
+    }
+    fprintf(g_record_file, "frame,Up,Down,Left,Right,A,B,L,R,Select,Start\n");
+    fflush(g_record_file);
+    fprintf(stderr, "Grabando el input en %s\n", path);
+}
+
+static void record_frame(uint16_t mask) {
+    uint32_t frame = g_record_frame++;
+    if (!g_record_file || mask == 0u) { return; }
+    fprintf(g_record_file, "%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", frame,
+            (mask & KEY_UP)     ? 1 : 0, (mask & KEY_DOWN)  ? 1 : 0,
+            (mask & KEY_LEFT)   ? 1 : 0, (mask & KEY_RIGHT) ? 1 : 0,
+            (mask & KEY_A)      ? 1 : 0, (mask & KEY_B)     ? 1 : 0,
+            (mask & KEY_L)      ? 1 : 0, (mask & KEY_R)     ? 1 : 0,
+            (mask & KEY_SELECT) ? 1 : 0, (mask & KEY_START) ? 1 : 0);
+    /* fflush por fila a proposito: lo que mas interesa grabar es
+     * justamente la partida que termina en un crash, y un buffer sin
+     * vaciar se pierde entero cuando el proceso muere. */
+    fflush(g_record_file);
+}
+
 void platform_init(const char *window_title) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         fprintf(stderr, "platform_init: SDL_Init fallo: %s\n", SDL_GetError());
         exit(1);
     }
+    record_open();
     g_window = SDL_CreateWindow(window_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         GBA_SCREEN_WIDTH * SCALE, GBA_SCREEN_HEIGHT * SCALE, SDL_WINDOW_SHOWN);
     if (!g_window) {
@@ -121,7 +171,9 @@ void platform_present_and_poll(CpuState *cpu) {
     SDL_RenderCopy(g_renderer, g_texture, NULL, NULL);
     SDL_RenderPresent(g_renderer);
 
-    input_set_keys(read_keys_from_keyboard());
+    uint16_t keys = read_keys_from_keyboard();
+    record_frame(keys);
+    input_set_keys(keys);
     input_check_irq();
 
     /* Ritmo real: dormir hasta el proximo tick de 59.7275 Hz de pared,
