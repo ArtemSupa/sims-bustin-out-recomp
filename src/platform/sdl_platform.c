@@ -96,6 +96,32 @@ static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
 }
 
 static void audio_open(void) {
+    /* APAGADO POR DEFECTO (SIMS_AUDIO=1 lo enciende).
+     *
+     * Conectar la salida ya funciona -- el runtime produce muestras a la
+     * frecuencia correcta y centradas en el DAC -- pero lo que se OYE
+     * todavia no es el juego: el usuario lo describio como "pitidos,
+     * interferencias, silencios, nada de los sonidos y la musica"
+     * (2026-12-08). O sea que el contenido de las muestras esta mal,
+     * no el transporte. Hasta entenderlo, mudo es mejor que ruido.
+     *
+     * Por donde seguir, en orden de sospecha:
+     *   1. El mezclador toma `current_sample` como el byte crudo del
+     *      FIFO, que es una muestra CON SIGNO de 8 bits (GBATEK). Si se
+     *      lo esta tratando como sin signo, cada onda sale partida en
+     *      dos mitades -- eso suena exactamente a pitidos y zumbido.
+     *      Es el primer lugar donde mirar.
+     *   2. El ritmo: una muestra por desborde de timer asume que el
+     *      timer de audio desborda con la precision real. Si el
+     *      scheduler los agrupa, salen rafagas y huecos (los
+     *      "silencios" e "interferencias").
+     *   3. Comparar el WAV de `BOOT_AUDIO_WAV` contra una grabacion de
+     *      BizHawk con el MISMO input: es la unica forma de saber si
+     *      las muestras son las correctas, y ya existe todo para
+     *      hacerlo. */
+    if (!getenv("SIMS_AUDIO") || getenv("SIMS_AUDIO")[0] != '1') {
+        return;
+    }
     SDL_AudioSpec want;
     SDL_zero(want);
     want.freq = AUDIO_HZ;
