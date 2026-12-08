@@ -13,15 +13,18 @@
  * de ningun loop de ejecucion), VBlankIntrWait (0x05, primera pieza de
  * la Fase 5 -- via un hook registrable, ver bios.h/scheduler.c, para no
  * forzar esa dependencia sobre los tests que no la necesitan), y
- * RLUnCompVram (0x15, agregada al jugar de verdad con `sims_play` --
- * la transición tras confirmar el idioma en el menú la llama de
- * verdad, ver `swi_rluncomp_vram()` mas abajo). DEFERIDAS a proposito,
- * documentadas en docs/DECISIONS.md: Halt/Stop/IntrWait generico
- * (0x02-0x04, sin ningun llamador real confirmado en esta ROM, a
- * diferencia de VBlankIntrWait), ObjAffineSet (necesita la tabla de
- * seno real de la BIOS, que no se shippea), LZ77UnCompVram (mismo
- * algoritmo de descompresion que RLUnCompVram pero LZ77, sin ningun
- * llamador confirmado todavia mas alla del wrapper trivial).
+ * RLUnCompVram (0x15) y, agregadas al jugar de verdad con `sims_play`
+ * sobre una partida GRABADA del usuario (ver docs/PROGRESS.md
+ * 2026-12-07), LZ77UnCompWram (0x11) y RLUnCompWram (0x14) -- las dos
+ * las llama la transición al salir de la pantalla de personalidad del
+ * Sim. DEFERIDAS a proposito, documentadas en docs/DECISIONS.md:
+ * Halt/Stop/IntrWait generico (0x02-0x04, sin ningun llamador real
+ * confirmado en esta ROM, a diferencia de VBlankIntrWait),
+ * ObjAffineSet (necesita la tabla de seno real de la BIOS, que no se
+ * shippea), y LZ77UnCompVram (0x12, el mismo LZ77 que 0x11 pero
+ * acumulando de a 16 bits; sin llamador confirmado todavia mas alla
+ * del wrapper trivial -- cuando aparezca, es parametrizar
+ * `swi_lz77_uncomp_wram()` igual que se hizo con RLUnComp).
  *
  * Numeros sin HLE: abortan con un mensaje claro en vez de seguir como
  * si nada (mismo criterio que dispatch_call() para direcciones no
@@ -127,8 +130,8 @@ static void swi_cpuset_common(CpuState *cpu, int is_fast) {
     }
 }
 
-/* swi 0x15 (RLUnCompVram), GBATEK "RLUnCompVram": r0=puntero a un
- * header de 32 bits seguido de los datos comprimidos, r1=destino.
+/* swi 0x14 (RLUnCompWram) y swi 0x15 (RLUnCompVram), GBATEK: r0=puntero
+ * a un header de 32 bits seguido de los datos comprimidos, r1=destino.
  * Header: bits4-7=tipo (3=run-length, no se valida: ningun llamador
  * real de esta ROM usa otro), bits8-31=tamaño real (bytes) de los
  * datos YA descomprimidos.
@@ -139,16 +142,20 @@ static void swi_cpuset_common(CpuState *cpu, int is_fast) {
  *   bit7=1 (comprimido): bits0-6+3 repeticiones de UN solo byte
  *     siguiente.
  *
- * La variante "Vram" (a diferencia de "Wram", swi 0x14, sin llamador
- * real todavia y por eso sin HLE) solo puede escribir en unidades de
- * 16 bits (GBATEK: VRAM no soporta escritura de un solo byte de forma
- * fiable) -- la BIOS real acumula 2 bytes de salida y recien ahi hace
- * un mem_write16 real. Primer llamador real confirmado en esta ROM:
- * la transición tras confirmar el idioma en el menú (ver
- * docs/DECISIONS.md), motivo por el que se implementa recién ahora
- * (antes sin llamador real, ver comentario de cabecera de este
- * archivo). */
-static void swi_rluncomp_vram(CpuState *cpu) {
+ * Las dos variantes comparten el decodificador entero y se diferencian
+ * SOLO en como escriben, que es la diferencia real del hardware:
+ *   - "Vram" (0x15) solo puede escribir en unidades de 16 bits (GBATEK:
+ *     VRAM no soporta escritura fiable de un solo byte), asi que la BIOS
+ *     real acumula 2 bytes de salida y recien ahi hace un mem_write16.
+ *   - "Wram" (0x14) escribe byte por byte, sin acumular.
+ *
+ * Llamadores reales confirmados, los dos encontrados jugando de verdad
+ * (ningun numero se implementa "por las dudas", ver la cabecera de este
+ * archivo): 0x15 en la transicion tras confirmar el idioma en el menu
+ * (docs/DECISIONS.md 2026-11-23), y 0x14 al salir de la pantalla de
+ * personalidad del Sim, con una partida grabada del usuario
+ * (docs/PROGRESS.md 2026-12-07). */
+static void swi_rluncomp_common(CpuState *cpu, int to_vram) {
     uint32_t src = cpu->r0;
     uint32_t dst = cpu->r1;
     uint32_t header = mem_read32(src);
@@ -167,6 +174,13 @@ static void swi_rluncomp_vram(CpuState *cpu) {
 
         for (uint32_t i = 0; i < run_len && written < size; i++) {
             uint8_t out_byte = compressed ? literal_byte : mem_read8(src++);
+            if (!to_vram) {
+                /* Variante Wram (swi 0x14): el destino acepta escritura
+                 * de un solo byte, asi que no hace falta acumular. */
+                mem_write8(dst++, out_byte);
+                written++;
+                continue;
+            }
             if (!has_pending_byte) {
                 pending_halfword = out_byte;
                 has_pending_byte = 1;
@@ -180,7 +194,7 @@ static void swi_rluncomp_vram(CpuState *cpu) {
             written++;
         }
     }
-    if (has_pending_byte) {
+    if (to_vram && has_pending_byte) {
         /* Tamaño impar: la mitad alta queda en 0 -- no hay ningún dato
          * real que debiera ir ahí (ver GBATEK, no documenta este caso
          * con precisión; es el comportamiento razonable, no una
@@ -188,6 +202,160 @@ static void swi_rluncomp_vram(CpuState *cpu) {
          * más allá del stream real). */
         mem_write16(dst, pending_halfword);
     }
+}
+
+/* swi 0x11 (LZ77UnCompWram), GBATEK "LZ77UnCompReadNormalWrite8bit":
+ * r0 = puntero a un header de 32 bits seguido de los datos comprimidos,
+ * r1 = destino. Header: bits4-7 = tipo (1 = LZ77), bits8-31 = tamaño
+ * real de los datos YA descomprimidos, en bytes.
+ *
+ * Formato real: un byte de FLAGS seguido de 8 bloques; cada bit del
+ * byte de flags describe un bloque, del bit 7 al bit 0 (MSB primero).
+ *   bit = 0 -> bloque literal: 1 byte, copiado tal cual.
+ *   bit = 1 -> bloque comprimido: 2 bytes que codifican una
+ *              retro-referencia:
+ *                byte0 = (largo - 3) << 4 | disp_alto
+ *                byte1 = disp_bajo
+ *                disp  = (disp_alto << 8) | disp_bajo
+ *                largo = (byte0 >> 4) + 3
+ *              y se copian `largo` bytes desde `destino - disp - 1`.
+ *
+ * El copiado de la retro-referencia es byte POR byte, leyendo del
+ * destino a medida que se escribe: no es un detalle de implementacion
+ * sino parte del formato -- cuando `disp + 1 < largo` la referencia se
+ * SOLAPA consigo misma, y asi es como LZ77 expresa una repeticion (por
+ * ejemplo disp=0 repite el ultimo byte `largo` veces). Copiarlo con un
+ * memcpy de una sola pasada daria datos distintos.
+ *
+ * La variante "Wram" (esta) escribe de a un byte. La variante "Vram"
+ * (swi 0x12) tiene que acumular de a 16 bits porque VRAM no soporta
+ * escritura fiable de un solo byte -- sigue sin llamador real conocido
+ * en esta ROM, asi que no se implementa, mismo criterio que el resto de
+ * este archivo.
+ *
+ * Primer llamador real confirmado: la transicion al salir de la
+ * pantalla de personalidad del Sim, encontrada con una partida grabada
+ * del usuario (ver docs/PROGRESS.md 2026-12-07). */
+static void swi_lz77_uncomp_common(CpuState *cpu, int to_vram) {
+    uint32_t src = cpu->r0;
+    uint32_t dst = cpu->r1;      /* proxima posicion LOGICA de salida */
+    uint32_t header = mem_read32(src);
+    uint32_t size = header >> 8; /* tamaño real descomprimido, en bytes */
+    src += 4;
+
+    /* Variante Vram: la salida se acumula de a 2 bytes. `pending_addr`
+     * es la direccion del byte bajo que todavia no se escribio. */
+    uint32_t pending_addr = 0;
+    uint8_t  pending_byte = 0;
+    int      has_pending = 0;
+
+    /* La retro-referencia lee del DESTINO, y puede apuntar a un byte que
+     * en la variante Vram todavia esta en el acumulador sin volcar (el
+     * caso disp=0 es exactamente "repetir el byte anterior"). Leerlo de
+     * memoria daria un valor viejo, asi que hay que devolver el
+     * pendiente. */
+    #define LZ77_READ_BACK(addr)         ((to_vram && has_pending && (addr) == pending_addr)             ? pending_byte : mem_read8(addr))
+
+    uint32_t written = 0;
+    while (written < size) {
+        uint8_t flags = mem_read8(src++);
+        for (int bit = 7; bit >= 0 && written < size; bit--) {
+            uint32_t len;
+            uint32_t disp = 0;
+            int compressed = (flags & (1u << bit)) != 0;
+            if (compressed) {
+                uint8_t b0 = mem_read8(src++);
+                uint8_t b1 = mem_read8(src++);
+                disp = (uint32_t)((b0 & 0x0Fu) << 8) | b1;
+                len  = (uint32_t)(b0 >> 4) + 3u;
+            } else {
+                len = 1u;
+            }
+            for (uint32_t i = 0; i < len && written < size; i++) {
+                uint8_t out_byte = compressed ? LZ77_READ_BACK(dst - disp - 1u)
+                                              : mem_read8(src++);
+                if (!to_vram) {
+                    mem_write8(dst, out_byte);
+                } else if (!has_pending) {
+                    pending_addr = dst;
+                    pending_byte = out_byte;
+                    has_pending = 1;
+                } else {
+                    mem_write16(pending_addr,
+                                (uint16_t)(pending_byte | ((uint16_t)out_byte << 8)));
+                    has_pending = 0;
+                }
+                dst++;
+                written++;
+            }
+        }
+    }
+    if (to_vram && has_pending) {
+        /* Tamaño impar: la mitad alta queda en 0 -- mismo criterio que
+         * RLUnCompVram, nunca se inventa un byte leyendo mas alla del
+         * stream real. */
+        mem_write16(pending_addr, pending_byte);
+    }
+    #undef LZ77_READ_BACK
+}
+
+/* swi 0x09 (ArcTan) y swi 0x0A (ArcTan2), GBATEK "ArcTan"/"ArcTan2".
+ *
+ * ArcTan2: r0 = X (16 bits con signo), r1 = Y (16 bits con signo) ->
+ * r0 = angulo en 0x0000..0xFFFF para 0 <= theta < 2*PI (o sea 0x4000 =
+ * 90 grados, 0x8000 = 180, 0xC000 = 270).
+ *
+ * El polinomio de abajo NO es una aproximacion inventada: es el
+ * algoritmo REAL de la BIOS de Nintendo, publicado en GBATEK y
+ * reproducido igual en las reimplementaciones abiertas (Cult-of-GBA/
+ * BIOS, la misma fuente que ya se uso para el costo de `Div`). Importa
+ * que sea el mismo y no "uno bueno": el juego usa el resultado para
+ * posicionar cosas en pantalla, asi que un angulo distinto por un LSB
+ * se ve como un pixel corrido respecto del hardware real.
+ *
+ * `x` entra en punto fijo 1.14. */
+static int32_t bios_arctan(int32_t x) {
+    int32_t a = -((x * x) >> 14);
+    int32_t b = ((0x00A9 * a) >> 14) + 0x0390;
+    b = ((b * a) >> 14) + 0x091C;
+    b = ((b * a) >> 14) + 0x0FB6;
+    b = ((b * a) >> 14) + 0x16AA;
+    b = ((b * a) >> 14) + 0x2081;
+    b = ((b * a) >> 14) + 0x3651;
+    b = ((b * a) >> 14) + 0xA2F9;
+    return (x * b) >> 16;
+}
+
+/* Los cuatro cuadrantes, tal cual los resuelve la BIOS real: elige
+ * dividir por el eje mas grande para que el argumento de ArcTan quede
+ * siempre en [-1,1], y despues corrige el cuadrante con un offset. */
+static void swi_arctan2(CpuState *cpu) {
+    int32_t x = (int32_t)(int16_t)(uint16_t)cpu->r0;
+    int32_t y = (int32_t)(int16_t)(uint16_t)cpu->r1;
+    uint32_t result;
+
+    if (y == 0) {
+        result = (x < 0) ? 0x8000u : 0x0000u;
+    } else if (x == 0) {
+        result = (y < 0) ? 0xC000u : 0x4000u;
+    } else if (y >= 0) {
+        if (x >= 0) {
+            result = (x >= y) ? (uint32_t)bios_arctan((y << 14) / x)
+                              : (uint32_t)(0x4000 - bios_arctan((x << 14) / y));
+        } else {
+            result = (-x >= y) ? (uint32_t)(bios_arctan((y << 14) / x) + 0x8000)
+                               : (uint32_t)(0x4000 - bios_arctan((x << 14) / y));
+        }
+    } else {
+        if (x <= 0) {
+            result = (-x > -y) ? (uint32_t)(bios_arctan((y << 14) / x) + 0x8000)
+                               : (uint32_t)(0xC000 - bios_arctan((x << 14) / y));
+        } else {
+            result = (x >= -y) ? (uint32_t)(bios_arctan((y << 14) / x) + 0x10000)
+                               : (uint32_t)(0xC000 - bios_arctan((x << 14) / y));
+        }
+    }
+    cpu->r0 = result & 0xFFFFu;
 }
 
 static BiosVBlankWaitHook g_vblank_wait_hook = NULL;
@@ -207,8 +375,20 @@ void bios_swi(CpuState *cpu, uint32_t number) {
         case 0x0C:
             swi_cpuset_common(cpu, 1);
             return;
+        case 0x0A:
+            swi_arctan2(cpu);
+            return;
+        case 0x11:
+            swi_lz77_uncomp_common(cpu, 0);
+            return;
+        case 0x12:
+            swi_lz77_uncomp_common(cpu, 1);
+            return;
+        case 0x14:
+            swi_rluncomp_common(cpu, 0);
+            return;
         case 0x15:
-            swi_rluncomp_vram(cpu);
+            swi_rluncomp_common(cpu, 1);
             return;
         case 0x05:
             /* VBlankIntrWait: unico llamador real confirmado de toda la

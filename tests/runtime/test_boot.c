@@ -110,6 +110,7 @@ static void load_input_csv(const char *path) {
  * seteada, este test corre exactamente igual que antes (ningún cambio
  * de comportamiento para el chequeo rápido de `ctest -R boot`). */
 static const char *g_trace_out_dir = NULL;
+static int g_trace_every = 1;
 
 /* ------------------------------------------------------------------ */
 /* Sonda de direcciones por frame (BOOT_WATCH_ADDRS)                   */
@@ -273,6 +274,14 @@ static void on_natural_frame(CpuState *cpu) {
         input_check_irq();
     }
     watch_sample(frame_idx);
+    /* BOOT_TRACE_EVERY: volcar 1 de cada N frames. Un volcado completo
+     * son ~500 KB por frame (EWRAM+IWRAM+VRAM+paleta+OAM+framebuffer),
+     * asi que una corrida larga llena cientos de GB sin necesidad --
+     * casi siempre lo que se quiere mirar son unos pocos frames. */
+    if (g_trace_out_dir && g_trace_every > 1 && (frame_idx % g_trace_every) != 0) {
+        if (g_hw_frames_done >= g_frame_limit) { longjmp(g_escape, 1); }
+        return;
+    }
     if (g_trace_out_dir) {
         dump_region(frame_idx, "ewram", UINT32_C(0x02000000), UINT32_C(0x00040000));
         dump_region(frame_idx, "iwram", UINT32_C(0x03000000), UINT32_C(0x00008000));
@@ -291,6 +300,11 @@ int main(void) {
     const char *frame_limit_env = getenv("BOOT_FRAME_LIMIT");
     if (frame_limit_env) {
         g_frame_limit = atoi(frame_limit_env);
+    }
+    const char *trace_every_env = getenv("BOOT_TRACE_EVERY");
+    if (trace_every_env) {
+        g_trace_every = atoi(trace_every_env);
+        if (g_trace_every < 1) { g_trace_every = 1; }
     }
     const char *watch_env = getenv("BOOT_WATCH_ADDRS");
     if (watch_env && watch_env[0]) {

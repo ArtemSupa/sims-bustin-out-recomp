@@ -2,6 +2,107 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-07) — EL JUEGO LLEGA A LA JUGABILIDAD REAL: creacion de personaje completa, carta de intro, y la pantalla de juego con HUD
+
+Con la partida grabada del usuario como entrada, el arnes determinista
+atraviesa **toda** la creacion del personaje y entra al juego:
+
+```
+f    0  escena  0   (vacia)
+f   26  escena 12   seleccion de idioma
+f  351  escena  3   logo de EA
+f  565  escena  4   pantalla de titulo        fases 0,1,2,0,1,2,3
+f  949  escena  5   menu principal            fases 0,1
+f 1127  escena 19   menu en grilla            fases 0,1,2,6,3,8,9,4,10,11,5,12
+                    (nombre -> personalizar -> personalidad)
+f 2167  escena 25   carta de bienvenida       fases 0,1,2,3,4
+f 2776  escena  1   scene_primary_step        <-- JUEGO
+```
+
+Verificado con capturas del framebuffer, no por inferencia:
+
+- **f2200** muestra la carta en español, con el nombre que puso el
+  usuario: *"¡Estás en SimValley, AAA! ... Tío Palurdete"*.
+- **f3200** muestra la pantalla de juego: el Sim parado en un camino, el
+  HUD completo (retrato, barras de necesidades, iconos de accion) y el
+  reloj con hora y dinero.
+
+Corrida de 6000 frames: **sin abortar**, estable en la escena 1, 49
+funciones cubiertas por el interprete, y el unico desbalance de pila sigue
+siendo el legitimo de `func_030034b0` (+84, punto de entrada secundario en
+IWRAM).
+
+### Como se llego: el ciclo cerrado de grabar-reproducir-arreglar
+
+La grabacion del usuario (`tools\jugar_y_grabar.bat`) convirtio cada
+crash en un repro determinista, y a partir de ahi cada iteracion fue
+mecanica: correr, leer la ultima linea de stderr, arreglar, repetir.
+Cuatro vueltas, todas la misma clase de cosa -- **funciones de la BIOS que
+no teniamos**:
+
+```
+0x11  LZ77UnCompWram    -> implementada
+0x14  RLUnCompWram      -> implementada (parametrizando la de 0x15)
+0x12  LZ77UnCompVram    -> implementada (parametrizando la de 0x11)
+0x0A  ArcTan2           -> implementada
+```
+
+Ninguna es una adivinanza: las cuatro estan documentadas en GBATEK con su
+algoritmo exacto, y las dos de descompresion comparten decodificador con
+las variantes que ya existian, diferenciandose SOLO en como escriben --
+que es la diferencia real del hardware (VRAM no acepta escritura fiable de
+un byte, asi que esa variante acumula de a 16 bits).
+
+Dos detalles que valian la pena hacer bien:
+
+- **La retro-referencia de LZ77 lee del DESTINO mientras se escribe.** No
+  es un detalle de implementacion: cuando `disp + 1 < largo` la referencia
+  se solapa consigo misma, y asi es como el formato expresa una
+  repeticion. En la variante Vram puede apuntar a un byte que todavia esta
+  en el acumulador sin volcar, asi que hay que devolver el pendiente en
+  vez de leer memoria vieja.
+- **`ArcTan2` usa el polinomio REAL de la BIOS de Nintendo** (GBATEK, y
+  reproducido igual en las reimplementaciones abiertas), no una
+  aproximacion propia. El juego usa el angulo para posicionar cosas en
+  pantalla: un LSB de diferencia se ve como un pixel corrido respecto del
+  hardware real.
+
+Se mantuvo la disciplina del archivo: solo se implementa lo que tiene
+llamador real confirmado. `Halt`/`Stop`/`IntrWait` generico y
+`ObjAffineSet` siguen sin HLE porque siguen sin aparecer.
+
+### Herramienta nueva
+
+`BOOT_TRACE_EVERY=N` en `test_boot`: vuelca 1 de cada N frames. Un volcado
+completo son ~500 KB por frame, asi que una corrida de 4000 frames son
+~2 GB cuando lo que se quiere mirar son tres pantallas.
+
+### Lo que esto NO cierra
+
+- La escena 1 se alcanza y se mantiene estable 3200 frames, pero la
+  grabacion del usuario termina en el frame 2532: **nadie probo todavia
+  jugar DENTRO de la escena 1**. Que se vea el HUD no significa que
+  responda.
+- Quedan 49 funciones que corren interpretadas. Funcionan, pero cada una
+  es una funcion real sin liftear: hay que agregarlas a
+  `symbols/functions.csv` (el log de `RECOMP_INTERP_LOG` las lista en
+  formato pegable). OJO: `0x08015FDE/FF6/FFC/6002` NO son funciones, son
+  etiquetas interiores de un `switch` -- esas necesitan resolucion de la
+  tabla de saltos, no sembrarse.
+- `interp: 0x03007160 (arm)` aparece una vez y no se investigo. Esa
+  direccion esta en IWRAM alta, cerca de la pila; puede ser una rutina
+  copiada legitima o algo raro. Anotado.
+
+141/141 tests.
+
+### Proximo paso
+
+Que el usuario juegue DENTRO de la escena 1 y vea si responde. Es la
+primera vez que hay algo que jugar de verdad, y la grabacion queda
+encendida: si aparece un crash, ya viene reproducible.
+
+---
+
 ## (2026-11-26) — CRASH DE LA PANTALLA DE PERSONALIDAD RESUELTO: `mov pc` no es `bx`
 
 El crash que el usuario encontro al confirmar la pantalla de personalidad
