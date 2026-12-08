@@ -46,4 +46,11 @@ void dispatch_call(CpuState *cpu, uint32_t target);
  */
 int dispatch_is_registered(uint32_t addr);
 
+/* 1 si esa direccion se OMITE de la tabla a proposito porque el juego
+ * reescribe sus propias instrucciones ahi, y por lo tanto corre
+ * interpretada (ver SELF_MODIFYING en tools/lifter/gen_dispatch_table.py).
+ * Solo la define la tabla COMPLETA generada; los tests de funcion
+ * individual, que usan la tabla chica a mano, no la necesitan. */
+int dispatch_is_self_modifying(uint32_t addr);
+
 #endif /* RECOMP_DISPATCH_H */

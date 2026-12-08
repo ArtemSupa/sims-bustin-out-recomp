@@ -66,9 +66,15 @@ static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
                     (uint32_t)(len / (int)(2 * sizeof(int16_t))));
 }
 
+static uint64_t g_frame_count = 0;
+static uint64_t g_frames_late = 0;
+
 static void audio_report_stats(void) {
     const char *env = getenv("SIMS_AUDIO_STATS");
     if (!env || env[0] != '1' || g_audio.out == 0) { return; }
+    fprintf(stderr,
+            "audio[frame %llu]: %llu frames que el host no llego a tiempo\n",
+            (unsigned long long)g_frame_count, (unsigned long long)g_frames_late);
     fprintf(stderr,
             "audio: %llu cuadros a la placa; deriva: %llu repetidos / %llu "
             "salteados; %llu sostenidos sin datos; %llu re-cebados; %llu "
@@ -137,6 +143,23 @@ static void audio_open(void) {
     audio_ring_init(&g_audio,
                     (uint32_t)((long)AUDIO_HZ * latency_ms / 1000),
                     (uint32_t)have.samples);
+
+    /* Que concedio la placa, SIEMPRE a la vista. No es ruido de debug:
+     * si `freq` no es la que se pidio, SDL esta resampleando por su
+     * cuenta y metiendo su propio buffering, y entonces el bloque que
+     * llega al callback ya no es el que dice `samples`. Eso invalida el
+     * calculo del colchon, y es la clase de cosa que de otro modo se
+     * investiga a ciegas preguntandole al usuario como suena. */
+    fprintf(stderr, "audio: %s -- pedido %d Hz/%d canales/%d cuadros por bloque; "
+                    "concedido %d Hz/%d canales/%d cuadros; colchon %u cuadros (%.0f ms)\n",
+            SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?",
+            want.freq, want.channels, want.samples,
+            have.freq, have.channels, have.samples,
+            g_audio.target, (double)g_audio.target * 1000.0 / AUDIO_HZ);
+    if (have.freq != want.freq || have.channels != want.channels) {
+        fprintf(stderr, "audio: OJO, la placa no concedio lo pedido -- SDL esta "
+                        "convirtiendo por su cuenta\n");
+    }
 
     audio_set_sample_hook(audio_sample_from_emulator);
     /* Se despausa YA, pero el anillo no deja consumir hasta que el
@@ -318,6 +341,16 @@ void platform_present_and_poll(CpuState *cpu) {
          * "ponerse al dia" saltando frames, solo resincronizar el
          * proximo objetivo al ahora real para no acumular atraso. */
         g_next_frame_perf = now;
+        g_frames_late++;
+    }
+
+    /* Informe PERIODICO, no solo al salir: una partida se cierra con la X
+     * de la ventana y el cierre ordenado puede no llegar a correr, asi
+     * que un informe final solo no sirve de nada. Cada ~10 segundos
+     * alcanza para ver si el problema es el colchon, la deriva o el
+     * contenido, sin inundar el log. */
+    if (++g_frame_count % 600u == 0u) {
+        audio_report_stats();
     }
 }
 

@@ -793,6 +793,80 @@ static void test_cycle_clock_advances(void) {
           (uint32_t)(g_interp_insns - insns_before), 4u);
 }
 
+/* ================================================================== */
+/* Codigo AUTOMODIFICANTE                                              */
+/* ================================================================== */
+/* Esta es la razon por la que el interprete no es solo una red de
+ * seguridad para direcciones sin liftear: es el UNICO camino fiel cuando
+ * el juego reescribe sus propias instrucciones. Una funcion C generada
+ * congela para siempre una de las dos versiones del codigo; el
+ * interprete lee cada instruccion de la memoria viva, igual que el
+ * hardware.
+ *
+ * El caso real que lo obligo (2026-12-08): el handler del IRQ de Timer1
+ * del motor de sonido escribe un `bx lr` encima de 0x0300004c para
+ * desactivar su propia cola de un solo uso, que es justo la que programa
+ * el periodo definitivo del reloj de muestreo. Nuestra version lifteada
+ * tenia ese `bx lr` ya horneado (el proyecto de Ghidra se sembro desde un
+ * volcado de IWRAM tomado DESPUES del auto-parche), asi que esa cola
+ * nunca corria y la ultima parte de cada buffer de audio no se
+ * reproducia: un salto en la onda 15 veces por segundo. Ver
+ * docs/DECISIONS.md y SELF_MODIFYING en tools/lifter/gen_dispatch_table.py.
+ *
+ * El caso de abajo reproduce ESA forma exacta -- un one-shot que se
+ * apaga solo -- en chiquito. */
+static void test_self_modifying(void) {
+    /* Rutina en CODE_BASE:
+     *
+     *   +0x00  mov r0, #1          <- la segunda corrida lo pisa con `bx lr`
+     *   +0x04  mov r1, #2
+     *   +0x08  str r2, [r3]        <- se auto-parchea: escribe `bx lr` en +0x00
+     *   +0x0c  bx lr
+     *
+     * Primera corrida: pasa por todo, deja r0=1 y r1=2, y se desactiva.
+     * Segunda corrida: el `bx lr` recien escrito esta en +0x00, asi que
+     * vuelve de inmediato sin tocar r0 ni r1. Si el interprete leyera el
+     * codigo de una copia cacheada, la segunda corrida volveria a dar
+     * r0=1 y r1=2 y el test fallaria. */
+    const uint32_t BXLR = UINT32_C(0xE12FFF1E);
+    mem_write32(CODE_BASE + 0x0u, UINT32_C(0xE3A00001)); /* mov r0,#1  */
+    mem_write32(CODE_BASE + 0x4u, UINT32_C(0xE3A01002)); /* mov r1,#2  */
+    mem_write32(CODE_BASE + 0x8u, UINT32_C(0xE5832000)); /* str r2,[r3]*/
+    mem_write32(CODE_BASE + 0xCu, BXLR);
+
+    CpuState cpu = fresh();
+    cpu.r2 = BXLR;            /* lo que se va a escribir  */
+    cpu.r3 = CODE_BASE;       /* donde: la primera instruccion de la rutina */
+    cpu.lr = RET_SENTINEL;
+    interp_run_function(&cpu, CODE_BASE, 0);
+
+    CHECK("automodificante, 1ra corrida: ejecuto el cuerpo (r0)", cpu.r0, 1u);
+    CHECK("automodificante, 1ra corrida: ejecuto el cuerpo (r1)", cpu.r1, 2u);
+    CHECK("automodificante: el auto-parche quedo escrito en memoria",
+          mem_read32(CODE_BASE), BXLR);
+
+    CpuState otra = fresh();
+    otra.r2 = BXLR;
+    otra.r3 = CODE_BASE;
+    otra.lr = RET_SENTINEL;
+    interp_run_function(&otra, CODE_BASE, 0);
+
+    CHECK("automodificante, 2da corrida: ya no ejecuta el cuerpo (r0)", otra.r0, 0u);
+    CHECK("automodificante, 2da corrida: ya no ejecuta el cuerpo (r1)", otra.r1, 0u);
+
+    /* Y al reves: restaurando la instruccion original, el cuerpo vuelve a
+     * correr. Esto cierra la puerta a que el caso pase por un efecto de
+     * una sola vez en el interprete en vez de por leer la memoria. */
+    mem_write32(CODE_BASE + 0x0u, UINT32_C(0xE3A00001));
+    CpuState tercera = fresh();
+    tercera.r2 = BXLR;
+    tercera.r3 = CODE_BASE;
+    tercera.lr = RET_SENTINEL;
+    interp_run_function(&tercera, CODE_BASE, 0);
+    CHECK("automodificante: restaurando el codigo, el cuerpo vuelve a correr",
+          tercera.r0, 1u);
+}
+
 int main(void) {
     if (bus_init(ROM_PATH) != 0) {
         printf("FAIL: no se pudo abrir la ROM en %s\n", ROM_PATH);
@@ -811,6 +885,7 @@ int main(void) {
     test_return_idioms();
     test_mode_switch();
     test_cycle_clock_advances();
+    test_self_modifying();
 
     bus_shutdown();
 
@@ -819,8 +894,10 @@ int main(void) {
                "los 19 formatos Thumb, los casos borde del shifter (LSR#0, "
                "ASR#0, RRX, shift por registro >=32), el carry invertido de "
                "la resta, r15 leido como pc+8/pc+4 alineado, el `bl` de dos "
-               "halfwords, los tres idioms de retorno reales y el cambio de "
-               "modo ARM<->Thumb por el bit 0\n");
+               "halfwords, los tres idioms de retorno reales, el cambio de "
+               "modo ARM<->Thumb por el bit 0, y CODIGO AUTOMODIFICANTE (un "
+               "one-shot que se apaga solo, la forma exacta del handler de "
+               "audio real)\n");
         return 0;
     }
     printf("%d test(s) fallaron\n", g_failures);

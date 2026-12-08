@@ -2,6 +2,107 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — Código automodificante: el handler de audio corre INTERPRETADO a propósito
+
+El usuario, despues del arreglo del ritmo: *"lo probe con el bat y sigue
+igual"*. Y tenia razon: el arreglo del buffer circular era real, pero no era
+la causa de lo que se oia.
+
+### Lo que se descarto midiendo, antes de teorizar
+
+1. **El emulador llega holgado**: 1600 frames en 8,6 s = 185 fps, tres veces
+   el tiempo real. No es falta de CPU.
+2. **SDL concede exactamente lo pedido**: 16384 Hz, 2 canales, bloques de
+   512. No hay resampleo oculto metiendo su propio buffering. (Esto quedo
+   como diagnostico permanente en `audio_open`: si algun dia no coincide, se
+   ve en la primera linea del log en vez de investigarse a ciegas.)
+3. **El buffer circular anda bien**: 45 segundos de juego real medidos con
+   `SIMS_AUDIO_STATS=1` dieron 0 re-cebados, 0 descartados y 81 correcciones
+   de deriva en 662.528 cuadros (0,012%). Los 11.776 cuadros sostenidos son
+   todos del cebado inicial y no crecen.
+
+### La causa real
+
+Medido: entre dos rebobinados del buffer de mezcla se consumian **1074-1076
+muestras, no 1104**. El buffer mide 1104 bytes por canal, asi que la **cola
+de cada buffer no se leia nunca**: un salto en la onda cada 67 ms, unas 15
+veces por segundo.
+
+El periodo lo fija `TM1CNT_L`. El juego lo escribe dos veces: `0xFBCD`
+(1075 cuentas) en `kraInit`, y despues `0xFBB0` (1104, el largo exacto del
+buffer). **Nuestro build solo hacia la primera.**
+
+Preguntandole a BizHawk quien escribe ese registro: `0x03000058` y
+`0x03000068`, en IWRAM, con el mismo llamador que el handler del IRQ de
+Timer1. Pero nuestro despachador **nunca** salta a esa zona (medido: la
+unica direccion de `0x030000xx` a la que despachamos es `0x03000004`).
+
+La explicacion esta en la ROM. El word que se copia a IWRAM `0x0300004C` es
+`e59f0034` = `ldr r0,[pc,#0x34]`, **no** el `bx lr` que hay ahi en runtime:
+
+```
+0300004C  ldr r0,[pc,#0x34]    ; r0 = 0x04000104 (TM1CNT_L)   <- ORIGINAL
+03000050  ldr r1,[r0]
+...
+03000068  str r1,[r0]          ; programa el periodo definitivo (0xFBB0)
+0300006C  ldr r1,[pc,#0x4]     ; r1 = 0xe12fff1e  ("bx lr")
+03000070  sub r0,pc,#0x2c      ; r0 = 0x0300004C
+03000074  str r1,[r0]          ; SE AUTO-PARCHEA
+03000078  bx lr
+```
+
+Es un **one-shot que se apaga solo**: la primera vez que entra el IRQ de
+Timer1, la ejecucion cae mas alla de `0x0300004C`, programa el periodo real
+y escribe un `bx lr` encima de `0x0300004C` para no volver a hacerlo.
+
+Nuestro proyecto de Ghidra se sembro desde un volcado de IWRAM tomado
+**despues** de ese auto-parche, asi que la funcion lifteada tenia el
+`return` ahi y la cola no existia para nosotros.
+
+### La decision
+
+Una recompilacion estatica **no puede** representar esto: la funcion C
+congela una de las dos versiones del codigo, cualquiera que se elija. Pero
+el interprete de respaldo (`src/runtime/interp.c`) si puede, porque lee cada
+instruccion de la memoria viva a traves del bus, igual que el hardware.
+
+Asi que `0x03000004` se **omite de la tabla de despacho a proposito** y
+corre interpretada. Mecanismo nuevo y documentado: `SELF_MODIFYING` en
+`tools/lifter/gen_dispatch_table.py`, una tabla direccion -> motivo, del
+mismo estilo que `RANGE_OVERRIDES` del lifter.
+
+No es una limitacion que se tolera: es el mecanismo correcto, y es
+exactamente para esto que CLAUDE.md pedia un interprete de respaldo desde la
+Fase 3. El costo es despreciable (una rutina de 20 instrucciones, 15 veces
+por segundo).
+
+**Medido despues: el origen avanza exactamente 1104 bytes en cada
+rebobinado, siempre.** Y `TM1CNT_L` recibe su `0xFBB0`.
+
+Alternativas descartadas:
+
+- **Emular el auto-parche dentro del codigo generado** (un `if` que lea
+  `mem_read32(0x0300004c)` y decida). Seria fiel, pero exige meter en el
+  lifter un concepto de "instruccion que vive en memoria escribible" para un
+  solo sitio conocido; el interprete ya resuelve el caso general gratis.
+- **Re-sembrar Ghidra desde la imagen original de la ROM** para que la
+  funcion lifteada incluya la cola. Haria correr el one-shot en CADA IRQ en
+  vez de una sola vez, que no es lo que hace el hardware, y encima pide
+  tocar el proyecto de Ghidra, que esta anotado como operacion destructiva.
+
+### Lo que lo vigila de ahora en mas
+
+- `tests/runtime/test_dispatch_table.c` verifica el invariante de verdad:
+  toda direccion de `symbols/functions.csv` esta **en la tabla O declarada
+  automodificante**, nunca las dos cosas, y chequea puntualmente que
+  `0x03000004` siga fuera de la tabla. Antes el test exigia que estuviera
+  registrada, y se limitaba a contar.
+- `tests/runtime/test_interp.c` tiene un caso nuevo con la forma exacta del
+  patron real: un one-shot que se escribe un `bx lr` encima. Verificado que
+  **falla** si se le pone al interprete una cache de instrucciones, que es
+  justo lo que hace de hecho una recompilacion estatica.
+
+
 ## 2026-12-08 — El ritmo del audio sale de sdl_platform.c a un archivo propio, para poder probarlo
 
 Con el audio ya sonando, el usuario reporto: *"si bien ahora la musica y

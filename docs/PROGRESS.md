@@ -2,6 +2,102 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — CODIGO AUTOMODIFICANTE: la cola de cada buffer de audio no se leia nunca
+
+El usuario: *"lo probe con el bat y sigue igual"*. Tenia razon. El arreglo
+del buffer circular (entrada anterior) era real pero no era la causa de lo
+que se oia.
+
+### Tres cosas descartadas MIDIENDO antes de teorizar
+
+1. **El emulador llega holgado:** 1600 frames en 8,6 s = 185 fps, tres veces
+   el tiempo real. No es falta de CPU.
+2. **SDL concede exactamente lo pedido:** 16384 Hz, 2 canales, bloques de
+   512. No hay resampleo oculto. Quedo como diagnostico permanente en la
+   primera linea del log.
+3. **El buffer circular anda bien:** 45 s de juego real con
+   `SIMS_AUDIO_STATS=1` dieron 0 re-cebados, 0 descartados, y 81
+   correcciones de deriva en 662.528 cuadros (0,012%).
+
+### La causa real
+
+Entre dos rebobinados del buffer de mezcla se consumian **1074-1076
+muestras, no 1104**. El buffer mide 1104 bytes por canal: la **cola de cada
+buffer no se leia nunca**. Un salto en la onda cada 67 ms, 15 veces por
+segundo.
+
+El periodo lo fija `TM1CNT_L`, que el juego escribe DOS veces: `0xFBCD`
+(1075) en `kraInit` y despues `0xFBB0` (1104, el largo exacto del buffer).
+Nuestro build solo hacia la primera.
+
+Y el motivo es bueno: el word que la ROM copia a IWRAM `0x0300004C` es
+`ldr r0,[pc,#0x34]`, **no** el `bx lr` que hay ahi en runtime. El handler
+del IRQ de Timer1 sigue mas alla de `0x0300004C`, programa el periodo real,
+y **se escribe un `bx lr` encima para desactivarse**: un one-shot que se
+apaga solo. Nuestro Ghidra se sembro desde un volcado de IWRAM tomado
+DESPUES del auto-parche, asi que para nosotros esa cola no existia.
+
+### La decision
+
+Una recompilacion estatica no puede representar esto: la funcion C congela
+una de las dos versiones del codigo, cualquiera que se elija. El interprete
+si puede, porque lee cada instruccion de la memoria viva.
+
+Asi que `0x03000004` se **omite de la tabla de despacho a proposito** y
+corre interpretada. Mecanismo nuevo: `SELF_MODIFYING` en
+`tools/lifter/gen_dispatch_table.py` (direccion -> motivo), del mismo estilo
+que `RANGE_OVERRIDES`. **No es una limitacion que se tolera: es para esto
+que CLAUDE.md pedia un interprete de respaldo desde la Fase 3.**
+
+**Medido despues: el origen avanza exactamente 1104 bytes en cada
+rebobinado, siempre** (antes alternaba 1072/1088).
+
+### Lo que lo vigila
+
+- `test_dispatch_table` verifica el invariante de verdad: toda direccion del
+  CSV esta en la tabla O declarada automodificante, nunca las dos.
+- `test_interp` tiene la forma exacta del patron real (un one-shot que se
+  escribe `bx lr` encima), y se verifico que **falla** si se le pone al
+  interprete una cache de instrucciones.
+
+142/142 tests.
+
+### Leccion del dia, que mordio tres veces
+
+**Una metrica agregada puede verse sana con una senal patologica, o apuntar
+al lugar equivocado por como se promedia.** Los "724 cruces por cero/seg"
+eran el zumbido del artefacto; el "~16109 Hz" de `test_boot` sale de dividir
+por frames sin audio; y "85,9% de muestras con senal" se veia bien mientras
+se perdia la cola de cada buffer. Lo que sirvio las tres veces fue mirar
+**una cantidad con un valor esperado exacto**: bytes entre rebobinados =
+1104.
+
+Y la tecnica que resolvio los dos bugs grandes del dia: **preguntarle a
+BizHawk QUIEN escribe un registro** (`emu.getregisters()` dentro del
+callback de `event.onmemorywrite`; en ARM R15 lee como PC+8). Dos veces
+senalo la funcion culpable en una sola corrida.
+
+### Proximos pasos
+
+1. **Que el usuario lo escuche de nuevo.** El bat ya exporta
+   `SIMS_AUDIO_STATS=1`, asi que `traces\partida.log` va a traer la linea de
+   diagnostico cada ~10 segundos.
+2. Si siguen los artefactos: muchos "sostenidos"/"re-cebados" = colchon
+   chico (`SIMS_AUDIO_LATENCY=120`); muchos "repetidos"/"salteados" = deriva
+   del reloj de la placa; ninguno de los dos = contenido.
+3. **Nuevo en el balance de pila:** aparecieron `0x08015FDE/FF6/FFC/6002`
+   con +4 bytes (65 retornos). Son las entradas espurias del CSV ya
+   documentadas (NO son funciones, son etiquetas interiores de un `switch`)
+   y ahora se alcanzan mas seguido porque el camino de audio avanza
+   distinto. Vale limpiarlas.
+4. Alpha blending: medido `BLDCNT=0x1042` (BG1 + sprites al 50/50).
+5. La escala absoluta del volumen por canal sigue sin verificar contra audio
+   real capturado.
+6. Los 4 canales PSG siguen sin implementar; ~127 funciones interpretadas.
+
+---
+
+
 ## (2026-12-08) — RITMO DEL AUDIO: el anillo arrancaba vacio, asi que cada bloque se vaciaba a mitad de camino
 
 El usuario probo el audio ya arreglado: *"si bien ahora la musica y sonidos

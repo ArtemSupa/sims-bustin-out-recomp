@@ -32,6 +32,17 @@ if not exist "build\sims_play.exe" (
 set SIMS_RECORD_INPUT=traces\partida.csv
 set RECOMP_INTERP_LOG=traces\partida_interp.log
 
+REM Estadisticas de audio en el log, cada ~10 segundos. No es ruido: sin
+REM esto, un "la musica no suena limpia" no se puede diagnosticar y hay
+REM que adivinar. La linea dice si el problema es el colchon (cuadros
+REM "sostenidos" o "re-cebados"), la deriva del reloj de la placa
+REM ("repetidos"/"salteados") o el contenido (ninguno de los dos).
+set SIMS_AUDIO_STATS=1
+
+REM Otros diales, por si hace falta (ver src/platform/audio_ring.h):
+REM   set SIMS_AUDIO=0              apaga el audio
+REM   set SIMS_AUDIO_LATENCY=120    colchon mas grande, si el sistema hace hipos
+
 echo Grabando en traces\partida.csv  (log en traces\partida.log)
 echo.
 build\sims_play.exe 2> traces\partida.log
