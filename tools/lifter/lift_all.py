@@ -53,6 +53,35 @@ GENERATED_DIR = ROOT / "generated"
 # hace que la funcion C generada siga entrando por la direccion real
 # aunque el rango exportado arranque antes).
 RANGE_OVERRIDES: dict[int, tuple[int, int]] = {
+    # FUN_03000004 (la rutina de REINICIO del DMA de sonido de Krawall,
+    # 2026-12-08): su cuerpo real son 76 bytes de ARM, 0x03000004 a
+    # 0x0300004c (`bx lr`), y hace exactamente esto -- incrementar un
+    # contador en [0x0300007c], apagar y volver a prender DMA1CNT_H, y
+    # lo mismo con DMA2CNT_H si esta habilitado. Ese apagar-y-prender es
+    # el UNICO mecanismo que tiene el motor de sonido para rebobinar la
+    # direccion de origen al principio de su buffer de mezcla: el
+    # controlador real copia SAD a un registro interno justo cuando se
+    # habilita el canal (GBATEK), asi que sin el re-encendido el origen
+    # trepa linealmente por la EWRAM para siempre.
+    #
+    # El problema: habia una entrada ESPURIA en symbols/functions.csv,
+    # `03000024,THUMB,44`, que arranca a mitad de esta funcion ARM (en
+    # el `orr r1,r1,#0x8000` que esta justo ENTRE el apagar y el
+    # prender) y encima con el modo equivocado. Como Function.getBody()
+    # de Ghidra no deja que dos funciones se solapen, el cuerpo de
+    # FUN_03000004 quedaba cortado en 0x03000023: se emitia el `strh`
+    # que APAGA el canal y la funcion C terminaba ahi. Medido: 1 solo
+    # encendido y 398 apagados de DMA1CNT_H en 1600 frames, contra
+    # ~400 pares apagar/prender en hardware real (BizHawk,
+    # tools/trace/sound_dma_probe.lua). Resultado audible: el 94% de
+    # las muestras en silencio y el resto basura leida de EWRAM
+    # arbitraria -- los "pitidos e interferencias" que reporto el
+    # usuario.
+    #
+    # La entrada espuria ya se saco del CSV; el rango de aca es lo que
+    # hace falta ADEMAS, porque la funcion sigue definida en el proyecto
+    # de Ghidra (mismo mecanismo que el resto de esta tabla).
+    0x03000004: (0x03000004, 0x03000050),
     0x08000334: (0x08000334, 0x080003fc),
     0x080003ac: (0x080003ac, 0x080003fc),
     0x080003c8: (0x080003c8, 0x080003fc),

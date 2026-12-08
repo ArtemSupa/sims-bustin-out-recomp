@@ -2,6 +2,122 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — El audio sonaba a pitidos porque una función lifteada estaba cortada por la mitad
+
+**Resultado en una línea:** el motor de sonido rebobina su buffer apagando y
+volviendo a prender el DMA; la función de IWRAM que hace eso estaba lifteada
+con el cuerpo **truncado justo entre el "apagar" y el "prender"**, así que
+el DMA se apagaba y nunca volvía.
+
+### El síntoma y la primera medición
+
+El usuario, tras probarlo: *"se escucha horrible, unos pitidos,
+interferencias, silencios, nada de los sonidos y la musica del juego"*.
+
+La hipótesis que había quedado anotada como principal (que el mezclador
+tratara como sin signo el byte del FIFO, que es una muestra **con signo**)
+se descartó **leyendo el código**: `fifo_pop()` ya castea a `int8_t` y
+`current_sample` ya es `int8_t`. El signo estaba bien.
+
+La medición útil salió del propio `test_boot`: **solo el 5,7% de las
+muestras tenía señal**. El 94,3% estaba exactamente en el bias. Y el WAV
+mostró la estructura exacta del pitido: **8 muestras con señal, 16 en cero,
+repetido** — período de 24 muestras a 16384 Hz = **682 Hz**. Eso explicaba
+de una los "724 cruces por cero por segundo" que se habían medido el día
+anterior y se habían tomado como señal de que había una onda de verdad: no
+era música, era el zumbido del artefacto.
+
+### La causa
+
+Volcando los bytes que entraban al FIFO con su dirección de origen, apareció
+lo que importaba: **el origen del DMA nunca volvía al principio del buffer**.
+Trepaba linealmente (`0x02000450`, `0x02000460`, … `0x02000e30`) y, pasados
+los 1104 bytes del buffer, leía lo que hubiera después en la EWRAM.
+
+En hardware real (`tools/trace/sound_dma_probe.lua`, nuevo) el motor
+**reinicia el DMA cada ~4 frames**: apaga y vuelve a prender `DMA1CNT_H` y
+`DMA2CNT_H`. Ese re-encendido es el **único** mecanismo de rebobinado que
+existe: el controlador copia SAD a un registro interno justo al habilitarse
+el canal (GBATEK, *"the internal source/destination registers are loaded
+when the DMA is enabled"*). En nuestro build: **1 encendido y 398 apagados**
+de `DMA1CNT_H` en 1600 frames.
+
+Preguntándole a BizHawk **quién** escribe ese registro (`emu.getregisters()`
+dentro del callback de escritura) salió `0x03000020` y `0x03000028`, dos
+`strh` con un `orr r1,#0x8000` en el medio. O sea `FUN_03000004`, ARM, 76
+bytes. Y la función C generada **terminaba en el primer `strh`**.
+
+El motivo: `symbols/functions.csv` tenía una entrada **espuria**,
+`03000024,THUMB,44`, que arrancaba a mitad de esa función ARM — justo en el
+`orr` que está entre el apagar y el prender — y encima con el modo
+equivocado. `Function.getBody()` de Ghidra no admite que dos funciones se
+solapen, así que el cuerpo de `FUN_03000004` quedaba cortado en
+`0x03000023`.
+
+**Es la misma clase de bug que ya frenó este proyecto cuatro veces:
+metadatos de función mal puestos.** Van cinco.
+
+### Decisión
+
+1. Sacar la entrada espuria de `symbols/functions.csv` (nadie la llamaba
+   directo; solo estaba en la tabla de despacho).
+2. Agregar `0x03000004: (0x03000004, 0x03000050)` a `RANGE_OVERRIDES` de
+   `lift_all.py`, porque la función sigue definida en el proyecto de Ghidra.
+   Mismo mecanismo que las otras 25 entradas de esa tabla.
+
+Alternativa descartada: borrar la función en el proyecto de Ghidra. Es
+destructivo y ya está anotado como tal; `RANGE_OVERRIDES` existe justo para
+no tener que tocarlo.
+
+**Medido después: 5,7% → 81,1% de muestras con señal.** El zumbido de 682 Hz
+desapareció (las corridas en cero pasaron a distribuirse como en audio real:
+mayormente de 1 muestra, los cruces por cero).
+
+## 2026-12-08 — La dirección de origen del DMA es una copia INTERNA, no el registro SAD
+
+**Segundo bug, independiente del anterior y también necesario.** `dma.c`
+hacía persistir el origen entre recargas del FIFO escribiendo la dirección
+avanzada **de vuelta en el registro SAD**. La intención era correcta (sin
+persistencia no se terminaría de reproducir ningún buffer de más de 16
+bytes), la implementación no: el hardware real nunca toca SAD, avanza una
+copia interna que carga desde SAD **al habilitarse el canal**.
+
+Con el bug, el valor que había escrito el juego se perdía, así que incluso
+con el reinicio funcionando el rebobinado habría leído una dirección ya
+pisada por nosotros. Los dos arreglos hacían falta.
+
+Ningún test lo atrapaba, y vale entender por qué: el escenario que ya
+existía verificaba que el SAD **avanzara** entre recargas, y eso era cierto
+en los dos casos. Se agregaron dos comprobaciones que sí discriminan — que
+el registro SAD quede **intacto**, y que re-habilitar el canal **rebobine**
+al principio del buffer — y se verificó que fallan con el código viejo
+puesto de nuevo.
+
+## 2026-12-08 — El mezclador ahora es ESTÉREO de verdad (era mono sumando los dos canales)
+
+Con el audio arreglado apareció un recorte nuevo: el rango de salida se iba
+a `0x018..0x3FC` (los topes del DAC son `0x000` y `0x3FF`).
+
+Causa medida: este juego manda el **canal A solo a la izquierda** y el
+**canal B solo a la derecha** (`SOUNDCNT_H=0x9a0c`, bits 9 y 12). O sea usa
+A y B como los dos lados de una mezcla estéreo, no como dos voces que se
+suman. El mezclador los sumaba en un único valor mono — eso da el doble de
+amplitud que cualquiera de los lados reales, y recortaba contra los dos
+extremos en cuanto los dos canales tuvieron audio.
+
+`audio_mix_output_lr()` ahora produce los dos valores de 10 bits por
+separado, sumando a cada lado solo los canales ruteados hacia ese lado
+(GBATEK). `audio_mix_output()` queda como la bajada a mono —el promedio de
+los dos lados— y la capa de SDL y el WAV de `test_boot` salen en estéreo.
+**Medido: cero muestras recortadas, rango de vuelta a `0x100..0x2FE`.**
+
+Lo que **no** se cambió, a propósito: la escala absoluta del volumen por
+canal. La relación 100%/50% es la documentada (2:1); cuánto vale cada una en
+el DAC no está verificado contra audio real capturado, y sin el recorte ya
+no hay evidencia que lo decida. Queda anotado en `audio.h` en vez de
+tocarlo a ojo.
+
+
 ## 2026-11-25 — "Voz 8": causa raíz encontrada. Era un flag de modo ARM/Thumb mal puesto, no el modelo de ciclos
 
 **Resultado en una línea:** `symbols/functions.csv` declaraba

@@ -258,7 +258,7 @@ del mixer (`0x03000c48`) en profundidad queda para cuando se recompile
 esa función en la Fase 3 — para la Fase 1 alcanza con tener identificada
 la arquitectura completa.
 
-### Marca del motor: CONFIRMADO — Sappy/M4A (MusicPlayer2000/MP2K)
+### Marca del motor: Sappy/M4A (MusicPlayer2000/MP2K) — **conclusión de Fase 1, REABIERTA el 2026-12-08, ver abajo**
 
 **Resuelto leyendo el desensamblado real del mixer (`0x03000c48`) con
 `ExportDisassembly.java`.** Aunque no hay un string "SAPPY"/"M4A" embebido
@@ -286,6 +286,50 @@ Ningún motor "custom" reproduciría casualmente los 4 detalles de
 implementación a la vez (32 canales, SWI `Div` para el tono, acumulador de
 posición + tabla, pipeline VBlank→mixer→DMA-Timer1). **Cierra el pendiente
 permanente de Fase 1.**
+
+### REABIERTO (2026-12-08): el mecanismo medido NO es el de Sappy/M4A
+
+Arreglando el audio hizo falta entender el streaming de verdad, y lo que se
+midió **contradice una parte de la conclusión de arriba**. Los hechos, todos
+medidos en hardware real con `tools/trace/sound_dma_probe.lua` (BizHawk):
+
+| Qué | Valor medido |
+|---|---|
+| Buffer de mezcla | `0x02000000` (canal A) y `0x02000450` (canal B) |
+| Largo por canal | `0x450` = 1104 bytes, en dos mitades de 552 |
+| Setup, una vez | `DMA1SAD=0x02000000 → FIFO_A`, `DMA2SAD=0x02000450 → FIFO_B`, los dos con `CNT_H=0xb640` |
+| Reloj de muestreo | TM0 reload `0xFC00` → 1024 ciclos → **16384 Hz** |
+| Swap de buffer | TM1 en modo count-up con IRQ (`TM1CNT_H=0xC4`), reload `0xFBB0` = 1104 cuentas |
+| Ruteo | `SOUNDCNT_H=0x9a0c`: canal A **solo a la izquierda** (bit9), canal B **solo a la derecha** (bit12), los dos al 100% |
+| Reinicio del DMA | cada ~4 frames, apagar+prender `DMA1CNT_H` y `DMA2CNT_H`, desde `0x03000004` (IWRAM, ARM) |
+
+Lo **discriminante** es el último punto, y no es sutil: los reinicios caen en
+scanlines que van **corriendo** frame a frame — L69, L75, L80, L86, L91,
+L97… unas 5-6 líneas de corrimiento por período. Un swap de buffer disparado
+desde VBlank cae SIEMPRE en la misma línea. Este corre libre, o sea lo
+dispara el **IRQ del Timer1**, cuyo reload es exactamente el largo del
+buffer en muestras (1104).
+
+Sappy/M4A (MP2K) no hace eso: su `m4aSoundVSync` reinicia los DMA **desde el
+handler de VBlank**, y su frecuencia sale de una tabla fija que **no incluye
+16384 Hz**. Un swap por IRQ de timer, a una frecuencia potencia de dos, con
+A/B como los dos lados de un estéreo, es la forma de **Krawall** (la
+librería de audio de Sebastian Kienzl), que es justo lo que dice de forma
+independiente `tsbodp` (decompilación matching de esta misma ROM: *"GCC
+3.0.2 for the Krawall audio library"*).
+
+Qué queda en pie y qué no:
+
+- **En pie**: todo el pipeline de hardware (secuenciador → mixer por
+  software → DMA1/DMA2 → FIFO por timer). Eso está medido y no cambia.
+- **Cae**: que el *mecanismo* sea el de MP2K. La huella estructural del
+  mixer (32 canales, `swi Div` para el tono, acumulador en punto fijo +
+  tabla) la cumplen varios replayers de GBA, Krawall incluido — era
+  evidencia más débil de lo que parecía, y sobreestimarla llevó a dar por
+  cerrado un pendiente que no lo estaba.
+- **Sin resolver**: la marca exacta. La evidencia hoy apunta a Krawall, por
+  dos vías independientes. No afecta nada del runtime: lo que el runtime
+  tiene que emular es el hardware, no la librería.
 
 ## Compilador original
 

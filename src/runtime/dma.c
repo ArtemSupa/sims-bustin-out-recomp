@@ -19,6 +19,40 @@ static const DmaChannel CHANNELS[4] = {
     {REG_DMA3SAD, REG_DMA3DAD, REG_DMA3CNT_L, REG_DMA3CNT_H, 0xFFFFu, 0x10000u, IRQ_DMA3},
 };
 
+/* Direccion de origen INTERNA del canal (GBATEK, "DMA Transfers": "The
+ * internal source/destination registers are loaded when the DMA is
+ * enabled"). El controlador real NO trabaja sobre el registro SAD: lo
+ * COPIA a un registro interno al habilitarse el canal y a partir de ahi
+ * avanza esa copia. El SAD en memoria no lo toca NUNCA, asi que el valor
+ * que escribio el juego sigue intacto para el siguiente encendido.
+ *
+ * Esto importa de verdad en el streaming de audio. El motor de sonido
+ * apaga y vuelve a encender DMA1/DMA2 en cada VBlank justamente para que
+ * el origen vuelva al principio de su buffer de mezcla: ese es el unico
+ * mecanismo que tiene para "rebobinar". Si en vez de una copia interna se
+ * escribe la direccion avanzada DE VUELTA en SAD (como se hacia antes),
+ * el valor del juego se pierde y el origen sigue trepando para siempre
+ * por la EWRAM, leyendo lo que haya despues del buffer -- medido
+ * 2026-12-08: el origen del canal B llego a 0x02000e30 cuando su buffer
+ * empieza en 0x02000450, y lo que sonaba era basura con 94% de silencio.
+ *
+ * `latched` arranca en 0 y se pone en 1 en el flanco 0->1 del bit de
+ * enable; al escribir el enable en 0 vuelve a 0, para que el proximo
+ * encendido relea SAD. */
+static uint32_t g_dma_internal_src[4];
+static int g_dma_src_latched[4];
+
+static void latch_src_on_enable(int i, uint16_t cnt_h) {
+    if (!(cnt_h & DMA_CNTH_ENABLE)) {
+        g_dma_src_latched[i] = 0;
+        return;
+    }
+    if (!g_dma_src_latched[i]) {
+        g_dma_src_latched[i] = 1;
+        g_dma_internal_src[i] = mem_read32(CHANNELS[i].sad);
+    }
+}
+
 /* Finalizacion DIFERIDA de una transferencia disparada por CPU
  * (`charge_cpu_cycles`=1 en run_transfer() -- timing inmediato, via
  * dma_notify_cnt_write()). Hallazgo real 2026-10-24 (ver
@@ -258,10 +292,13 @@ static void run_transfer(const DmaChannel *ch, uint16_t cnt_h, int charge_cpu_cy
              * falso en la practica, pero se deja el chequeo por si
              * algun dia algo real lo dispara distinto. */
             if (charge_cpu_cycles) { g_cpu_cycles += fifo_special_cost; }
-            audio_fifo_dma_append(channel, src, AUDIO_FIFO_REFILL_WORDS);
+            uint32_t fifo_src = g_dma_src_latched[chan_index] ? g_dma_internal_src[chan_index] : src;
+            audio_fifo_dma_append(channel, fifo_src, AUDIO_FIFO_REFILL_WORDS);
             int32_t src_ctrl2bit = (int32_t)((cnt_h >> DMA_CNTH_SRC_CTRL_SHIFT) & 0x3u);
             int32_t src_step = addr_step(src_ctrl2bit, 4);
-            mem_write32(ch->sad, (uint32_t)((int64_t)src + (int64_t)src_step * (int64_t)AUDIO_FIFO_REFILL_WORDS));
+            g_dma_internal_src[chan_index] =
+                (uint32_t)((int64_t)fifo_src + (int64_t)src_step * (int64_t)AUDIO_FIFO_REFILL_WORDS);
+            g_dma_src_latched[chan_index] = 1;
         } else {
             /* Fuera del modo "Especial" (ej. un llenado inicial completo
              * por DMA inmediata antes de arrancar el streaming real): se
@@ -328,6 +365,7 @@ void dma_notify_cnt_write(uint32_t written_addr) {
             continue;
         }
         uint16_t cnt_h = mem_read16(ch->cnt_h);
+        latch_src_on_enable(i, cnt_h);
         if (!(cnt_h & DMA_CNTH_ENABLE)) {
             return;
         }
@@ -357,6 +395,7 @@ void dma_trigger_timing(uint32_t timing) {
         if (ch_timing != timing) {
             continue;
         }
+        latch_src_on_enable(i, cnt_h); /* por si el enable se prendio por un camino que no notifica */
         /* Disparo de HARDWARE (VBlank/HBlank, llamado por ppu.c desde
          * adentro de advance_one_line()) -- no cobrar, ver comentario
          * en run_transfer(). */
@@ -374,6 +413,7 @@ void dma_trigger_channel_if_matching(int channel_index, uint32_t timing) {
     if (ch_timing != timing) {
         return;
     }
+    latch_src_on_enable(channel_index, cnt_h);
     /* Disparo de HARDWARE (timer overflow, llamado por audio.c desde
      * adentro de advance_one_line()) -- no cobrar, ver comentario en
      * run_transfer(). */

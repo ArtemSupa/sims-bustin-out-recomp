@@ -139,17 +139,17 @@ static void wav_open(const char *path) {
     fwrite("WAVEfmt ", 1, 8, g_audio_wav);
     wav_write_u32(g_audio_wav, 16);
     wav_write_u16(g_audio_wav, 1);              /* PCM */
-    wav_write_u16(g_audio_wav, 1);              /* mono */
+    wav_write_u16(g_audio_wav, 2);              /* estereo, como el DAC real */
     wav_write_u32(g_audio_wav, 16384);          /* Hz reales del juego */
-    wav_write_u32(g_audio_wav, 16384 * 2);      /* bytes por segundo */
-    wav_write_u16(g_audio_wav, 2);              /* alineacion de bloque */
+    wav_write_u32(g_audio_wav, 16384 * 4);      /* bytes por segundo */
+    wav_write_u16(g_audio_wav, 4);              /* alineacion de bloque */
     wav_write_u16(g_audio_wav, 16);             /* bits por muestra */
     fwrite("data", 1, 4, g_audio_wav); wav_write_u32(g_audio_wav, 0);
 }
 
 static void wav_close(void) {
     if (!g_audio_wav) { return; }
-    uint32_t data_bytes = g_audio_wav_samples * 2u;
+    uint32_t data_bytes = g_audio_wav_samples * 4u; /* 2 canales x 16 bits */
     fseek(g_audio_wav, 4, SEEK_SET);  wav_write_u32(g_audio_wav, 36u + data_bytes);
     fseek(g_audio_wav, 40, SEEK_SET); wav_write_u32(g_audio_wav, data_bytes);
     fclose(g_audio_wav);
@@ -159,20 +159,25 @@ static void wav_close(void) {
 static uint64_t g_audio_samples = 0;
 static uint64_t g_audio_nonsilent = 0;
 static uint16_t g_audio_min = 0xFFFF, g_audio_max = 0;
-static void count_audio_sample(uint16_t sample) {
+static void count_audio_sample(uint16_t left, uint16_t right) {
     g_audio_samples++;
     /* 0x200 es el punto medio del DAC (silencio). Contar cuantas
      * muestras se apartan de ahi distingue "hay sonido" de "el
      * dispositivo abre pero sale silencio", que es una confusion facil
-     * y cara de cometer. */
-    if (sample != 0x200u) { g_audio_nonsilent++; }
-    if (sample < g_audio_min) { g_audio_min = sample; }
-    if (sample > g_audio_max) { g_audio_max = sample; }
+     * y cara de cometer. Se cuenta un cuadro como con senal si CUALQUIERA
+     * de los dos lados se aparta: este juego usa el canal A solo a la
+     * izquierda y el B solo a la derecha, asi que un lado puede estar en
+     * silencio mientras el otro suena. */
+    if (left != 0x200u || right != 0x200u) { g_audio_nonsilent++; }
+    uint16_t lo = (left < right) ? left : right;
+    uint16_t hi = (left > right) ? left : right;
+    if (lo < g_audio_min) { g_audio_min = lo; }
+    if (hi > g_audio_max) { g_audio_max = hi; }
     if (g_audio_wav) {
         /* Misma conversion que usa la capa de SDL: el DAC da 10 bits sin
-         * signo centrados en 0x200. */
-        int16_t pcm = (int16_t)(((int32_t)sample - 0x200) * 64);
-        wav_write_u16(g_audio_wav, (uint16_t)pcm);
+         * signo centrados en 0x200, un valor por lado. */
+        wav_write_u16(g_audio_wav, (uint16_t)(int16_t)(((int32_t)left - 0x200) * 64));
+        wav_write_u16(g_audio_wav, (uint16_t)(int16_t)(((int32_t)right - 0x200) * 64));
         g_audio_wav_samples++;
     }
 }

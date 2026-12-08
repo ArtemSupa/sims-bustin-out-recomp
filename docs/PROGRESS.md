@@ -2,6 +2,136 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — EL AUDIO SUENA: una funcion lifteada estaba cortada justo entre "apagar el DMA" y "volver a prenderlo"
+
+El usuario habia probado el audio recien conectado y reporto: *"se escucha
+horrible, unos pitidos, interferencias, silencios, nada de los sonidos y la
+musica del juego"*. Lo dejamos apagado y esta sesion arranco por ahi.
+
+### Lo primero fue descartar la hipotesis que teniamos anotada
+
+Estaba anotado como sospecha nº1 que el mezclador tratara como **sin signo**
+el byte del FIFO, que es una muestra **con signo**. Se descarto **leyendo el
+codigo**: `fifo_pop()` ya castea a `int8_t` y `current_sample` ya es
+`int8_t`. Dos minutos, cero corridas.
+
+### La medicion que sirvio
+
+`test_boot` ya reportaba el dato y no lo habiamos mirado: **solo el 5,7% de
+las muestras tenia senal**. El resto estaba exactamente en el bias. Y el WAV
+daba la estructura exacta del pitido:
+
+```
+corridas CON senal mas comunes: 8  (x1486)
+corridas EN CERO mas comunes:   16 (x1160)
+```
+
+8 con senal + 16 en cero = periodo de 24 muestras a 16384 Hz = **682 Hz**.
+Eso explica de una los "724 cruces por cero por segundo" que se habian
+medido el dia anterior y se habian leido como "hay una onda de verdad": no
+era musica, era el zumbido del artefacto. **Leccion: una metrica agregada
+(RMS, cruces por cero) puede verse sana con una senal completamente
+patologica; mirar la ESTRUCTURA temporal, no solo los promedios.**
+
+### La causa
+
+Volcando los bytes que entraban al FIFO junto con su direccion de origen:
+**el origen del DMA nunca volvia al principio del buffer**. Trepaba
+linealmente y, pasados los 1104 bytes del buffer de mezcla, leia lo que
+hubiera despues en la EWRAM.
+
+Sonda nueva, `tools/trace/sound_dma_probe.lua`, contra hardware real: el
+motor **reinicia el DMA cada ~4 frames** (apaga y prende `DMA1CNT_H` y
+`DMA2CNT_H`). Ese re-encendido es el UNICO rebobinado que existe -- el
+controlador copia SAD a un registro interno justo al habilitar el canal.
+Nuestro build: **1 encendido y 398 apagados** en 1600 frames.
+
+Preguntandole a BizHawk **quien** escribe ese registro (`emu.getregisters()`
+dentro del callback de escritura) salio `FUN_03000004` (IWRAM, ARM, 76
+bytes). Y nuestra funcion C **terminaba en el primer `strh`**, el que
+APAGA.
+
+El culpable: una entrada **espuria** en `symbols/functions.csv`,
+`03000024,THUMB,44`, que arrancaba a mitad de esa funcion ARM -- justo en el
+`orr r1,#0x8000` que esta ENTRE el apagar y el prender -- y con el modo
+equivocado. Ghidra no admite funciones solapadas, asi que el cuerpo quedaba
+cortado ahi.
+
+**Misma clase de bug que ya freno este proyecto cuatro veces: metadatos de
+funcion mal puestos. Van cinco.** Ante cualquier sintoma raro, sospechar
+PRIMERO de los limites y el modo de las funciones.
+
+### Un segundo bug, independiente, que tambien hacia falta arreglar
+
+`dma.c` hacia persistir el origen entre recargas escribiendo la direccion
+avanzada **de vuelta en el registro SAD**. El hardware real nunca toca SAD:
+avanza una copia **interna** que carga desde SAD al habilitarse el canal
+(GBATEK). Con el bug, el valor del juego se perdia, asi que incluso con el
+reinicio funcionando el rebobinado habria leido una direccion ya pisada por
+nosotros.
+
+El test que ya existia no lo atrapaba porque verificaba que el SAD
+**avanzara**, y eso era cierto en los dos casos. Se agregaron dos
+comprobaciones que si discriminan (que el SAD quede intacto, y que
+re-habilitar rebobine) **y se verifico que fallan con el codigo viejo puesto
+de nuevo** -- un test de regresion que no se vio fallar no vale nada.
+
+### Y un tercero: el mezclador era mono y sumaba los dos canales
+
+Con lo anterior arreglado aparecio recorte: el rango de salida se iba a
+`0x018..0x3FC` (los topes del DAC son `0x000` y `0x3FF`). Medido,
+`SOUNDCNT_H=0x9a0c`: este juego manda el **canal A solo a la izquierda** y
+el **canal B solo a la derecha**. Son los dos lados de un estereo, no dos
+voces que se suman -- y sumarlos da el doble de amplitud que cualquiera de
+los lados reales. Ahora `audio_mix_output_lr()` saca los dos lados por
+separado, y SDL y el WAV salen en estereo. **Cero muestras recortadas.**
+
+### Resultado
+
+```
+antes:   5,7% de muestras con senal, rango 0x100..0x2FE, zumbido de 682 Hz
+despues: 81,3% de muestras con senal, rango 0x100..0x2FE, 0 recortadas,
+         1725 cruces por cero/seg, picos a media escala
+```
+
+141/141 tests. **El audio volvio a estar PRENDIDO por defecto**
+(`SIMS_AUDIO=0` lo apaga).
+
+**Lo que NO esta verificado: que suenen las notas e instrumentos correctos.**
+Eso lo tiene que confirmar el usuario escuchando. El WAV para escuchar sin
+jugar se genera con:
+
+```
+BOOT_FRAME_LIMIT=1600 BOOT_INPUT_CSV=traces/partida.csv   BOOT_AUDIO_WAV=audio.wav build/test_boot.exe
+```
+
+### Subproducto: la marca del motor de sonido quedo REABIERTA
+
+Entender el streaming dio evidencia que **contradice** la conclusion de
+Fase 1 (Sappy/M4A). Los reinicios del DMA caen en scanlines que van
+**corriendo** frame a frame (L69, L75, L80, L86, L91...): un swap disparado
+desde VBlank caeria siempre en la misma linea, asi que lo dispara el **IRQ
+del Timer1**, cuyo reload es exactamente el largo del buffer en muestras.
+Sappy/M4A reinicia desde VBlank y su frecuencia sale de una tabla fija que
+**no incluye 16384 Hz**. Eso apunta a **Krawall**, que es lo que dice de
+forma independiente `tsbodp`. Detalle y tabla de valores medidos en
+`docs/HARDWARE.md`. No afecta al runtime (emulamos el hardware, no la
+libreria).
+
+### Proximos pasos
+
+1. **Que el usuario lo escuche.** Es lo unico que falta para cerrar audio.
+2. Alpha blending: medido `BLDCNT=0x1042` (BG1 + sprites al 50/50).
+3. Fuga de pila de `0x030034B0` (+84, 22 veces en esta corrida): es el punto
+   de entrada secundario ya documentado (entra a media funcion salteando el
+   prologo), pero ahora se llama mucho mas seguido porque el camino de audio
+   avanza de verdad -- vale confirmar que sigue siendo legitimo.
+4. Los 4 canales PSG siguen sin implementar (sin evidencia de uso).
+5. ~127 funciones corriendo interpretadas que convendria liftear.
+
+---
+
+
 ## (2026-12-08) — HAY AUDIO: nadie lo estaba reproduciendo, y le faltaba el bias del DAC
 
 El usuario confirmo que, despues del arreglo del flip, jugo varios minutos

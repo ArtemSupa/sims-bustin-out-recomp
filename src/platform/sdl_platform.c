@@ -49,23 +49,26 @@ static uint64_t g_next_frame_perf = 0;
 #define AUDIO_RING_SIZE 16384u  /* potencia de 2: el modulo es un AND */
 #define AUDIO_RING_MASK (AUDIO_RING_SIZE - 1u)
 
-static int16_t g_audio_ring[AUDIO_RING_SIZE];
+/* Dos muestras por posicion: el GBA es estereo de verdad (ver
+ * audio_mix_output_lr en src/runtime/audio.h). Los indices cuentan
+ * CUADROS estereo, no muestras sueltas. */
+static int16_t g_audio_ring[AUDIO_RING_SIZE][2];
 static volatile uint32_t g_audio_write = 0; /* lo mueve el hilo del emulador */
 static volatile uint32_t g_audio_read  = 0; /* lo mueve el hilo de SDL */
 static SDL_AudioDeviceID g_audio_device = 0;
-static int16_t g_audio_last = 0;
+static int16_t g_audio_last[2] = {0, 0};
 
 /* Frecuencia pedida: la real medida del juego. Si el dispositivo no la
  * soporta, SDL convierte por su cuenta (no se pasa
  * ALLOW_FREQUENCY_CHANGE justamente para que lo haga el). */
 #define AUDIO_HZ 16384
 
-static void audio_sample_from_emulator(uint16_t sample) {
-    /* `audio_mix_output()` devuelve el valor de 10 bits SIN signo del DAC
+static void audio_sample_from_emulator(uint16_t left, uint16_t right) {
+    /* Los dos lados vienen como el valor de 10 bits SIN signo del DAC
      * real (0..0x3FF, con 0x200 como punto medio por SOUNDBIAS). Se
-     * centra en cero y se escala a 16 bits con signo. */
-    int32_t centered = (int32_t)sample - 0x200;
-    int16_t pcm = (int16_t)(centered * 64);
+     * centran en cero y se escalan a 16 bits con signo. */
+    int16_t pcm_l = (int16_t)(((int32_t)left - 0x200) * 64);
+    int16_t pcm_r = (int16_t)(((int32_t)right - 0x200) * 64);
 
     uint32_t w = g_audio_write;
     uint32_t next = (w + 1u) & AUDIO_RING_MASK;
@@ -75,58 +78,55 @@ static void audio_sample_from_emulator(uint16_t sample) {
          * hilo del juego. */
         g_audio_read = (g_audio_read + 1u) & AUDIO_RING_MASK;
     }
-    g_audio_ring[w] = pcm;
+    g_audio_ring[w][0] = pcm_l;
+    g_audio_ring[w][1] = pcm_r;
     g_audio_write = next;
 }
 
 static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
     (void)userdata;
     int16_t *out = (int16_t *)stream;
-    int count = len / (int)sizeof(int16_t);
-    for (int i = 0; i < count; i++) {
+    int frames = len / (int)(2 * sizeof(int16_t));
+    for (int i = 0; i < frames; i++) {
         uint32_t r = g_audio_read;
-        if (r == g_audio_write) {
-            out[i] = g_audio_last; /* sin datos: sostener, no chasquear */
-            continue;
+        if (r != g_audio_write) {
+            g_audio_last[0] = g_audio_ring[r][0];
+            g_audio_last[1] = g_audio_ring[r][1];
+            g_audio_read = (r + 1u) & AUDIO_RING_MASK;
         }
-        g_audio_last = g_audio_ring[r];
-        out[i] = g_audio_last;
-        g_audio_read = (r + 1u) & AUDIO_RING_MASK;
+        /* Sin datos: sostener el ultimo cuadro, no chasquear con un cero. */
+        out[i * 2 + 0] = g_audio_last[0];
+        out[i * 2 + 1] = g_audio_last[1];
     }
 }
 
 static void audio_open(void) {
-    /* APAGADO POR DEFECTO (SIMS_AUDIO=1 lo enciende).
+    /* PRENDIDO por defecto; `SIMS_AUDIO=0` lo apaga.
      *
-     * Conectar la salida ya funciona -- el runtime produce muestras a la
-     * frecuencia correcta y centradas en el DAC -- pero lo que se OYE
-     * todavia no es el juego: el usuario lo describio como "pitidos,
-     * interferencias, silencios, nada de los sonidos y la musica"
-     * (2026-12-08). O sea que el contenido de las muestras esta mal,
-     * no el transporte. Hasta entenderlo, mudo es mejor que ruido.
+     * Estuvo apagado entre el 2026-12-08 y el arreglo de esa misma
+     * fecha, porque lo que se oia era "pitidos, interferencias,
+     * silencios" en vez del juego. La causa estaba medida y era real, y
+     * no tenia nada que ver con la mezcla: la rutina de IWRAM que el
+     * motor de sonido usa para REBOBINAR el DMA al principio de su
+     * buffer (0x03000004) estaba lifteada con el cuerpo truncado justo
+     * despues del `strh` que APAGA el canal, por una entrada espuria en
+     * symbols/functions.csv que arrancaba a mitad de ella. Nunca se
+     * volvia a prender, el origen del DMA trepaba por la EWRAM, y el 94%
+     * de las muestras salian en silencio. Ver docs/DECISIONS.md.
      *
-     * Por donde seguir, en orden de sospecha:
-     *   1. El mezclador toma `current_sample` como el byte crudo del
-     *      FIFO, que es una muestra CON SIGNO de 8 bits (GBATEK). Si se
-     *      lo esta tratando como sin signo, cada onda sale partida en
-     *      dos mitades -- eso suena exactamente a pitidos y zumbido.
-     *      Es el primer lugar donde mirar.
-     *   2. El ritmo: una muestra por desborde de timer asume que el
-     *      timer de audio desborda con la precision real. Si el
-     *      scheduler los agrupa, salen rafagas y huecos (los
-     *      "silencios" e "interferencias").
-     *   3. Comparar el WAV de `BOOT_AUDIO_WAV` contra una grabacion de
-     *      BizHawk con el MISMO input: es la unica forma de saber si
-     *      las muestras son las correctas, y ya existe todo para
-     *      hacerlo. */
-    if (!getenv("SIMS_AUDIO") || getenv("SIMS_AUDIO")[0] != '1') {
+     * Lo que SI queda sin verificar contra audio real capturado es la
+     * escala absoluta del volumen por canal (la relacion 100%/50% es la
+     * documentada, 2:1; cuanto vale cada una en el DAC, no). Afecta cuan
+     * fuerte suena, no la forma de onda. */
+    const char *env = getenv("SIMS_AUDIO");
+    if (env && env[0] == '0') {
         return;
     }
     SDL_AudioSpec want;
     SDL_zero(want);
     want.freq = AUDIO_HZ;
     want.format = AUDIO_S16SYS;
-    want.channels = 1; /* el mezclador del runtime es mono todavia */
+    want.channels = 2; /* el GBA es estereo de verdad, ver audio_mix_output_lr */
     want.samples = 1024;
     want.callback = audio_callback;
 
