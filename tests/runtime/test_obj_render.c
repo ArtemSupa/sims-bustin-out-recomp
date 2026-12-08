@@ -95,20 +95,78 @@ int main(void) {
     obj_render_sprite(0, g_fb);
     CHECK("sprite deshabilitado: no toca el framebuffer", g_fb[20][10], 0xAAAAu);
 
-    /* --- Escenario 3: flip H+V real sobre un sprite de 16x16 (2x2 tiles). --- */
+    /* --- Escenario 3: flip, sobre un sprite de 16x16 (2x2 tiles). ---
+     *
+     * Los bits se escriben con su VALOR LITERAL, no con las constantes
+     * del header, y H y V se prueban POR SEPARADO. Las dos cosas son a
+     * proposito y no son pedanteria: la version anterior de este test
+     * usaba `ATTR1_HFLIP | ATTR1_VFLIP` y comprobaba solo la esquina
+     * opuesta en diagonal. Con eso, los dos bits podian estar en la
+     * posicion EQUIVOCADA y el test pasaba igual -- que es exactamente lo
+     * que paso: estuvieron en bit9/bit10 (que en realidad son parte del
+     * indice de parametros afines) en vez de bit12/bit13, y el resultado
+     * fue que NINGUN sprite del juego se volteo nunca. Un test que usa la
+     * misma constante que el codigo no puede detectar que la constante
+     * este mal; por eso aca va el numero crudo, tomado de GBATEK.
+     *
+     * GBATEK "OBJ Attribute 1": bit12 = flip horizontal, bit13 = flip
+     * vertical (solo cuando el sprite NO es afin). */
+    #define OAM_ATTR1_HFLIP_BIT UINT16_C(0x1000) /* bit12, de GBATEK */
+    #define OAM_ATTR1_VFLIP_BIT UINT16_C(0x2000) /* bit13, de GBATEK */
+    #define OAM_ATTR1_SIZE1_16  UINT16_C(0x4000) /* size=1 -> 16x16 */
+
+    /* Solo flip HORIZONTAL: el pixel (0,0) del sprite tiene que aparecer
+     * en la esquina superior-DERECHA, y la fila de arriba NO se mueve. */
     clear_all();
     mem_write16(OBJ_PALETTE_BASE + 2u * 2u, 0x2222u);
-    /* marca el pixel (0,0) del tile(0,0) -- la esquina superior-izquierda
-     * REAL del sprite completo (mapeo 2D, DISPCNT bit6=0 por defecto). */
-    set_tile_4bpp_pixel(0u, 0, 0, 2u);
-    set_oam(0, 0u /*Y*/, 0u /*X*/,
-            0u /*tile0*/);
-    mem_write16(OAM_BASE + 2u, (uint16_t)(0u | ATTR1_HFLIP | ATTR1_VFLIP | (1u << ATTR1_SIZE_SHIFT))); /* size1=16x16 */
+    set_tile_4bpp_pixel(0u, 0, 0, 2u); /* pixel(0,0) del sprite completo */
+    set_oam(0, 0u, 0u, 0u);
+    mem_write16(OAM_BASE + 2u, (uint16_t)(OAM_ATTR1_HFLIP_BIT | OAM_ATTR1_SIZE1_16));
     obj_render_sprite(0, g_fb);
-    CHECK("flip H+V: la esquina INFERIOR-DERECHA del sprite de 16x16 muestra el pixel real",
-          g_fb[15][15], 0x2222u);
-    CHECK("flip H+V: la esquina superior-izquierda queda transparente",
+    CHECK("flip H solo: el pixel(0,0) va a la esquina superior-DERECHA",
+          g_fb[0][15], 0x2222u);
+    CHECK("flip H solo: NO se mueve en vertical (la esquina inferior queda libre)",
+          g_fb[15][15], 0xAAAAu);
+    CHECK("flip H solo: la esquina superior-izquierda queda transparente",
           g_fb[0][0], 0xAAAAu);
+
+    /* Solo flip VERTICAL: el mismo pixel va a la esquina INFERIOR-izquierda. */
+    clear_all();
+    mem_write16(OBJ_PALETTE_BASE + 2u * 2u, 0x2222u);
+    set_tile_4bpp_pixel(0u, 0, 0, 2u);
+    set_oam(0, 0u, 0u, 0u);
+    mem_write16(OAM_BASE + 2u, (uint16_t)(OAM_ATTR1_VFLIP_BIT | OAM_ATTR1_SIZE1_16));
+    obj_render_sprite(0, g_fb);
+    CHECK("flip V solo: el pixel(0,0) va a la esquina INFERIOR-izquierda",
+          g_fb[15][0], 0x2222u);
+    CHECK("flip V solo: NO se mueve en horizontal",
+          g_fb[15][15], 0xAAAAu);
+
+    /* Los dos juntos: esquina opuesta en diagonal. */
+    clear_all();
+    mem_write16(OBJ_PALETTE_BASE + 2u * 2u, 0x2222u);
+    set_tile_4bpp_pixel(0u, 0, 0, 2u);
+    set_oam(0, 0u, 0u, 0u);
+    mem_write16(OAM_BASE + 2u,
+                (uint16_t)(OAM_ATTR1_HFLIP_BIT | OAM_ATTR1_VFLIP_BIT | OAM_ATTR1_SIZE1_16));
+    obj_render_sprite(0, g_fb);
+    CHECK("flip H+V: el pixel(0,0) va a la esquina inferior-derecha",
+          g_fb[15][15], 0x2222u);
+
+    /* Guarda de regresion: los bits 9 y 10 son parte del indice de
+     * parametros AFINES, no flips. Poniendolos en un sprite NO afin no
+     * tiene que mover nada. Este es el caso que habria cazado el bug. */
+    clear_all();
+    mem_write16(OBJ_PALETTE_BASE + 2u * 2u, 0x2222u);
+    set_tile_4bpp_pixel(0u, 0, 0, 2u);
+    set_oam(0, 0u, 0u, 0u);
+    mem_write16(OAM_BASE + 2u, (uint16_t)(UINT16_C(0x0200) | UINT16_C(0x0400)
+                                          | OAM_ATTR1_SIZE1_16));
+    obj_render_sprite(0, g_fb);
+    CHECK("los bits 9 y 10 NO son flips: el pixel(0,0) se queda arriba-izquierda",
+          g_fb[0][0], 0x2222u);
+    CHECK("los bits 9 y 10 NO son flips: la esquina opuesta queda transparente",
+          g_fb[15][15], 0xAAAAu);
 
     /* --- Escenario 4: sprite 8bpp. --- */
     clear_all();

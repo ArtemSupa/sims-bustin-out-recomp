@@ -2,6 +2,98 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-07) — NINGUN SPRITE SE VOLTEO NUNCA: los bits de flip estaban en la posicion equivocada
+
+El usuario jugo un buen rato sin un solo crash y reporto errores graficos
+con el personaje: *"cuando el personaje camina a la izquierda se ve medio
+crasheado el sprite, el de mi personaje y el del tio Palurdete"*.
+
+Causa: en `src/runtime/obj_render.h`, el flip horizontal estaba definido
+como el **bit 9** y el vertical como el **bit 10**. GBATEK ("OBJ Attribute
+1") dice **bit 12** y **bit 13**; los bits 9-13 son el indice de
+parametros AFINES, y de ahi salio la confusion. Efecto real: **ningun
+sprite del juego se volteo nunca**, en toda la historia del proyecto.
+
+Un personaje caminando a la izquierda se arma con varias piezas de OAM,
+todas con flip horizontal. Sin voltear, cada pieza dibuja su contenido sin
+espejar y el personaje sale partido en tiras con un hueco en el medio --
+exactamente lo que el usuario describio.
+
+### Por que el test no lo detecto, y como se arreglo eso
+
+`tests/runtime/test_obj_render.c` tenia un caso de flip... que usaba
+**las mismas constantes que el codigo** (`ATTR1_HFLIP | ATTR1_VFLIP`) y
+probaba los dos flips **juntos**, comprobando solo la esquina opuesta en
+diagonal. Con los dos bits en la posicion equivocada, el codigo igual los
+veia activos y el test pasaba. **Un test que usa la misma constante que el
+codigo no puede detectar que la constante este mal.**
+
+El test nuevo usa los valores de bit LITERALES tomados de GBATEK, prueba H
+y V por separado, y agrega una guarda de regresion explicita: poner los
+bits 9 y 10 en un sprite NO afin no tiene que mover nada. Verificado que
+el test nuevo falla 6 veces con el codigo viejo.
+
+### La herramienta que lo encontro: aislar el renderizador
+
+Comparar framebuffers contra BizHawk frame-por-frame no servia: medido,
+con la partida del usuario las dos corridas divergen antes del frame 1000
+(basta el desfase de animacion conocido), y despues el personaje ni esta
+en el mismo lugar.
+
+`tools/trace/render_real_state.c` rompe esa dependencia: carga en nuestro
+bus la VRAM, la paleta, la OAM y los registros de PPU que el hardware real
+tenia en un frame concreto (los registros los reconstruye
+`ppu_state_at.py` desde la sonda, unica forma de conocer los write-only),
+corre `compositor_render_frame()` sobre ESE estado y escribe el resultado.
+Si el renderizador es correcto, tiene que dar la captura real -- sin
+importar en que punto del juego este cada corrida.
+
+Con eso, el diagnostico fue directo y cuantitativo. Para el objeto 6 del
+personaje (16x32, tile 81, flip H) en el frame real 7500, prediciendo los
+pixeles con las reglas del hardware:
+
+```
+                                      antes      despues
+  pixeles del sprite correctos      68 (26%)   257 (100%)
+```
+
+Y el paso que lo cerro fue probar la prediccion **sin** flip: calzaba con
+nuestra salida al **100%**, o sea que no estabamos volteando nada. Eso
+convirtio "el sprite se ve raro" en "el bit de flip no llega".
+
+### Lo que NO cierra: falta el alpha blending
+
+La diferencia de pantalla completa contra el real bajo de 18018 a 17196
+pixeles estructurales. Lo que queda es casi todo el terreno, y la causa
+esta medida: en ese frame `BLDCNT = 0x1042`, o sea **efecto 1 (alpha
+blending)** con target1 = BG1, target2 = OBJ y EVA=EVB=8 (mezcla 50/50).
+El juego mezcla la capa de vegetacion con los sprites, y nosotros no
+implementamos alpha (esta documentado como diferido en
+`src/runtime/blend.h`: el compositor descarta el color de la capa de
+abajo, asi que implementarlo es un cambio de estructura, no una formula
+mas).
+
+Visualmente el efecto es sutil -- las dos imagenes parecen pasto -- pero
+numericamente cubre media pantalla. El usuario no lo reporto; queda como
+el proximo item claro de fidelidad grafica, ahora con la configuracion
+exacta medida en vez de "en algun momento hara falta".
+
+### Otro hallazgo de la misma sesion
+
+El chequeo de balance de pila ahora incluye al interprete, y eso destapo
+tres fugas REALES en funciones interpretadas: `0x0801257C` (-40),
+`0x080125C4` (-40) y `0x0801266C` (-68). Antes la culpa le caia a un
+veneer `_call_via_rN` de 4 bytes. Sin investigar todavia.
+
+141/141 tests.
+
+### Proximo paso
+
+Que el usuario vuelva a jugar y confirme que el personaje se ve bien
+caminando a la izquierda. Despues, alpha blending.
+
+---
+
 ## (2026-12-07) — EL JUEGO LLEGA A LA JUGABILIDAD REAL: creacion de personaje completa, carta de intro, y la pantalla de juego con HUD
 
 Con la partida grabada del usuario como entrada, el arnes determinista

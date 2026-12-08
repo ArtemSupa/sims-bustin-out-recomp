@@ -26,8 +26,26 @@
 #define ATTR0_SHAPE_MASK         UINT16_C(0x0003)
 
 /* Attribute 1. */
-#define ATTR1_HFLIP           UINT16_C(0x0200) /* bit9 (solo si NO es afín) */
-#define ATTR1_VFLIP           UINT16_C(0x0400) /* bit10 (solo si NO es afín) */
+/* GBATEK "OBJ Attribute 1": el flip horizontal es el bit 12 y el
+ * vertical el bit 13 (ambos solo si NO es afín).
+ *
+ * Estuvieron mal (bit9 y bit10) desde que se escribió este archivo, y el
+ * efecto fue que NINGÚN sprite del juego se volteó NUNCA: todo personaje
+ * caminando hacia la izquierda se veía partido, porque sus piezas se
+ * dibujaban con el contenido sin espejar. Lo reportó el usuario jugando
+ * ("cuando el personaje camina a la izquierda se ve medio crasheado") y
+ * se confirmó renderizando el estado de video del hardware real con
+ * nuestro compositor (ver tools/trace/render_real_state.c): la
+ * predicción SIN flip calzaba con nuestra salida al 100%.
+ *
+ * Por qué sobrevivió tanto: los bits 9-13 son el índice de parámetros
+ * afines (ATTR1_ROTPARAM_* acá abajo), y de ahí salió la confusión. Y el
+ * test de flip no lo detectaba porque usaba ESTAS MISMAS constantes y
+ * probaba H y V juntos -- con los dos bits equivocados puestos, el
+ * código igual los veía activos. Ahora el test usa los valores de bit
+ * literales y prueba cada flip por separado. */
+#define ATTR1_HFLIP           UINT16_C(0x1000) /* bit12 (solo si NO es afín) */
+#define ATTR1_VFLIP           UINT16_C(0x2000) /* bit13 (solo si NO es afín) */
 #define ATTR1_ROTPARAM_SHIFT  9u               /* bits9-13 (solo si ES afín): índice del bloque de 4 params PA-PD */
 #define ATTR1_ROTPARAM_MASK   UINT16_C(0x001F)
 #define ATTR1_SIZE_SHIFT      14u
