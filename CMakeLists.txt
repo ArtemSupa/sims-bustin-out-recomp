@@ -472,6 +472,36 @@ else()
 endif()
 add_test(NAME stack_balance COMMAND test_stack_balance)
 
+# Herramienta (no es un test): renderiza con NUESTRO compositor un estado
+# de video capturado del HARDWARE REAL, para poder comparar el
+# renderizador contra BizHawk sin depender de que las dos corridas esten
+# en el mismo punto del juego -- en una sesion larga divergen enseguida.
+# Ver tools/trace/render_real_state.c.
+add_executable(render_real_state
+    tools/trace/render_real_state.c
+    src/runtime/bus.c
+    src/runtime/dma.c
+    src/runtime/save.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+    src/runtime/audio.c
+    src/runtime/ppu.c
+    src/runtime/bg_render.c
+    src/runtime/obj_render.c
+    src/runtime/compositor.c
+    src/runtime/blend.c
+    src/runtime/window.c
+    src/runtime/cycle_hook.c
+)
+target_include_directories(render_real_state PRIVATE src/runtime)
+target_compile_definitions(render_real_state PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(render_real_state PRIVATE /W4)
+else()
+    target_compile_options(render_real_state PRIVATE -Wall -Wextra)
+endif()
+
 add_executable(test_input
     tests/runtime/test_input.c
     src/runtime/bus.c

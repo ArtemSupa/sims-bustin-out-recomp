@@ -64,6 +64,14 @@ def record(rom: Path, num_frames: int, inputs_csv: Path | None, bizhawk_dir: Pat
 
     config_path = scratch_dir / "trace_config.txt"
     lines = [f"num_frames={num_frames}", f"out_dir={scratch_dir}"]
+    # TRACE_EVERY: volcar 1 de cada N frames (default 1 = todos). Un
+    # volcado completo son ~500 KB por frame, asi que una corrida de
+    # miles de frames llena varios GB cuando lo que se quiere mirar son
+    # unos pocos. Mismo muestreo que BOOT_TRACE_EVERY del lado nuestro,
+    # para poder comparar frame contra frame.
+    every = os.environ.get("TRACE_EVERY")
+    if every:
+        lines.append(f"every={int(every)}")
     if inputs_csv:
         # Ruta absoluta: el cwd de EmuHawk al arrancar no es la raiz del
         # repo, asi que una ruta relativa no se resuelve del lado de Lua.
@@ -88,12 +96,16 @@ def build_trace_csv(scratch_dir: Path, num_frames: int, out_csv: Path) -> None:
         writer = csv.writer(f)
         writer.writerow(CSV_HEADER)
         for frame in range(num_frames):
+            # Con TRACE_EVERY > 1 la mayoria de los frames no tiene
+            # volcado: se saltean en vez de reventar.
+            screen = scratch_dir / f"frame{frame}_screen.png"
+            if not screen.exists():
+                continue
             row = [frame]
             for region in REGIONS:
                 data = (scratch_dir / f"frame{frame}_{region}.bin").read_bytes()
                 row.append(hashlib.sha1(data).hexdigest())
-            png_data = (scratch_dir / f"frame{frame}_screen.png").read_bytes()
-            pixels = decode_png_rgb8(png_data)
+            pixels = decode_png_rgb8(screen.read_bytes())
             row.append(hashlib.sha1(pixels).hexdigest())
             writer.writerow(row)
 

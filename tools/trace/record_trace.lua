@@ -66,6 +66,7 @@ end
 
 local cfg = read_config()
 local num_frames = tonumber(cfg.num_frames)
+local every = tonumber(cfg.every) or 1
 local out_dir = cfg.out_dir
 local inputs = read_inputs(cfg.inputs)
 
@@ -101,10 +102,18 @@ for frame = 0, num_frames - 1 do
 
     emu.frameadvance()
 
-    for _, region in ipairs(REGIONS) do
-        dump_region(region, frame)
+    -- `every` (opcional, default 1): volcar 1 de cada N frames. Un
+    -- volcado completo son ~500 KB por frame, asi que una corrida larga
+    -- llena varios GB cuando lo que se quiere mirar son unos pocos
+    -- frames. Misma idea y mismo muestreo que BOOT_TRACE_EVERY de
+    -- tests/runtime/test_boot.c, para poder correr los dos lados con el
+    -- mismo N y comparar frame contra frame.
+    if every <= 1 or (frame % every) == 0 then
+        for _, region in ipairs(REGIONS) do
+            dump_region(region, frame)
+        end
+        client.screenshot(out_dir .. "\\frame" .. frame .. "_screen.png")
     end
-    client.screenshot(out_dir .. "\\frame" .. frame .. "_screen.png")
 end
 
 client.exitCode(0)

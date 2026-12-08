@@ -28,6 +28,7 @@
 #include "bios.h"
 #include "dispatch.h"
 #include "cycle_hook.h"
+#include "stack_balance.h"
 
 #define ROM_BASE UINT32_C(0x08000000)
 #define ROM_END  UINT32_C(0x0A000000)
@@ -1133,11 +1134,24 @@ int interp_run_function(CpuState *cpu, uint32_t entry, int thumb) {
      * usa el hardware, sin tener que reconocer el idiom de retorno. */
     const uint32_t entry_lr = cpu->lr & ~UINT32_C(1);
 
+    /* El interprete participa del chequeo de balance de pila igual que
+     * una funcion lifteada (ver src/runtime/stack_balance.h). Sin esto,
+     * una funcion INTERPRETADA que pierde pila es invisible para el
+     * chequeo, y la culpa le cae al llamador lifteado mas cercano -- que
+     * tipicamente es un veneer `_call_via_rN` de 4 bytes, o sea una pista
+     * que no lleva a ningun lado. Caso real: una sesion larga de juego
+     * reportaba `func_0804ccf4` perdiendo 40 y 68 bytes, y esa "funcion"
+     * son dos instrucciones que no tocan la pila. */
+    const uint32_t sp_entry = stack_balance_enter(cpu->sp);
+
     g_interp_entries++;
 
     uint64_t budget = INTERP_MAX_INSNS;
     while (budget--) {
-        if ((c.next & ~UINT32_C(1)) == entry_lr) { return 0; }
+        if ((c.next & ~UINT32_C(1)) == entry_lr) {
+            stack_balance_leave(entry & ~UINT32_C(1), sp_entry, cpu->sp);
+            return 0;
+        }
 
         c.pc = c.next;
         c.in_rom = (c.pc >= ROM_BASE && c.pc < ROM_END);
@@ -1183,5 +1197,6 @@ int interp_run_function(CpuState *cpu, uint32_t entry, int thumb) {
         "  de entrada o el modo ARM/Thumb estaban mal, no que la funcion sea\n"
         "  larga: ninguna funcion real de este juego ejecuta tanto.\n",
         c.pc, (unsigned long long)INTERP_MAX_INSNS, entry_lr);
+    stack_balance_leave(entry & ~UINT32_C(1), sp_entry, cpu->sp);
     return 1;
 }
