@@ -287,6 +287,35 @@ implementación a la vez (32 canales, SWI `Div` para el tono, acumulador de
 posición + tabla, pipeline VBlank→mixer→DMA-Timer1). **Cierra el pendiente
 permanente de Fase 1.**
 
+### Codigo AUTOMODIFICANTE en el driver de audio (auditado 2026-12-08)
+
+El driver de audio se copia a IWRAM desde **ROM 0x08FDA478** (IWRAM
+0x03000000). El resto del codigo de IWRAM viene de varios bloques
+separados (0x08000160, 0x080002EC, 0x08007C9C, 0x08008F40...), no de uno
+contiguo.
+
+Comparando la imagen original de la ROM contra la IWRAM viva de hardware
+real (`tools/analysis/audit_self_modifying.py`, sobre las 34 funciones de
+IWRAM del CSV), **exactamente dos** se reescriben en runtime:
+
+| Funcion | Palabras | Que cambia |
+|---|---|---|
+| `FUN_03000004` (handler del IRQ de Timer1) | 1 | `0x0300004C`: `ldr r0,[pc,#0x34]` -> `bx lr`. Un one-shot que se apaga solo: la primera vez programa el periodo definitivo del reloj de muestreo (`TM1CNT_L=0xFBB0`, 1104 muestras = el largo del buffer) y despues se desactiva. **Ya resuelto**: corre interpretada, ver `SELF_MODIFYING` en `tools/lifter/gen_dispatch_table.py`. |
+| `FUN_03000b38` (el mezclador) | 8 | Cuatro pares de `ldrb rN,[r12, rN, ASR #5]` pasan a `ASR #4`. Es el shift del indice de muestra del lazo de mezcla: Krawall se parchea el lazo interno en vez de leer una variable. |
+
+Sobre el mezclador: nuestro codigo lifteado tiene `ASR #4`, que es lo que
+hay en la IWRAM viva, asi que **hoy no divergimos**. El riesgo es que el
+juego vuelva a poner `ASR #5` en alguna condicion que no se midio todavia
+(otra musica, otro volumen): ahi nuestra version quedaria fija en #4. No se
+paso a interpretada todavia a proposito -- es el lazo de mezcla, el codigo
+mas caliente del driver, y no hay evidencia de que hoy este mal. Si alguna
+vez el audio suena raro de una forma que dependa de la pista, mirar esto
+PRIMERO.
+
+Limitacion conocida de la auditoria: a `FUN_03003424` (12 bytes) no le
+entra ninguna ventana de firma, asi que su origen en la ROM no se encuentra
+automaticamente.
+
 ### REABIERTO (2026-12-08): el mecanismo medido NO es el de Sappy/M4A
 
 Arreglando el audio hizo falta entender el streaming de verdad, y lo que se
