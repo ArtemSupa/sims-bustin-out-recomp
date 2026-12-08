@@ -2,6 +2,118 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-11-26) — CRASH DE LA PANTALLA DE PERSONALIDAD RESUELTO: `mov pc` no es `bx`
+
+El crash que el usuario encontro al confirmar la pantalla de personalidad
+quedo cerrado, y el camino es un buen ejemplo de para que sirvio todo lo
+construido hoy: la grabacion lo convirtio en repro determinista en dos
+minutos, y el interprete de respaldo paso de ser infraestructura a ser la
+pieza que mantiene el juego andando.
+
+### El repro
+
+`tools\jugar_y_grabar.bat` grabo la partida del usuario en
+`traces/partida.csv` (397 filas, hasta el frame 2371) y su log. Corriendo
+esa secuencia en `test_boot` el crash sale **identico**, con los mismos
+tres mensajes:
+
+```
+interp: 0x08014834 (thumb) no esta lifteada -- se interpreta
+interp: 0x08015FF6 (arm)   no esta lifteada -- se interpreta     <-- el problema
+bios_swi: numero de SWI sin HLE implementado todavia: 0xEF        <-- donde murio
+```
+
+El `(arm)` es la pista: `0x08015FF6` esta DENTRO de
+`scene_palette_menu_step`, que es Thumb. Interpretar Thumb como ARM es
+decodificar basura, y la basura termino en un `swi` inventado.
+
+### La causa: `mov pc, rN` no hace interworking, y el p-code no lo distingue
+
+Leyendo los bytes de la funcion:
+
+```
+0x08015f78: 6800   ldr r0,[r0]        <- lee la tabla de saltos
+0x08015f7a: 4687   mov pc, r0         <- NO es `bx r0`
+0x08015f84: tabla: 5FC0 5FC6 5FCC 5FD2 5FD8 5FDE 5FE4 6006
+                   5FEA 5FF0 5FF6 5FFC 6002 6006 6006   (todas PARES)
+```
+
+La tabla guarda direcciones **pares**, y eso es CORRECTO: en ARMv4T
+`mov pc` ignora el bit 0 y deja el modo como estaba. Solo `bx` (y `blx`,
+que no existe en v4T) hace interworking.
+
+Nuestro `_mode_expr()` en `codegen.py` inferia el modo del bit 0 cada vez
+que la instruccion enmascaraba el pc (`pc = X & 0xfffffffe`). El problema
+es que **Ghidra traduce `mov pc,rN` y `bx rN` EXACTAMENTE igual**: los dos
+emiten ese enmascarado seguido de BRANCHIND. Mirando solo el p-code son
+indistinguibles, aunque su semantica de modo sea opuesta.
+
+**Arreglo:** la regla ahora depende del MNEMONICO, que el p-code exportado
+si trae (`INSN 08015f7a mov 2`). Solo `bx`/`blx` toman el modo del bit 0;
+`mov pc`, `pop {pc}`, `ldm {...,pc}` y `add pc,rN` conservan el modo de la
+funcion. Eso es literalmente la regla de ARMv4T.
+
+Queda anotado en el codigo que este proyecto ya se habia quemado una vez
+matcheando mnemonicos por texto (ver el comentario de SWI en
+`_translate_op`): la diferencia es que `bx`/`blx` no llevan sufijos de
+flags ni de direccionamiento, solo de condicion, que el `startswith`
+cubre.
+
+### Resultado, medido
+
+El mismo repro, despues del arreglo: **termina los 3000 frames sin
+abortar**. Y las fases dentro de la escena 19 muestran que el juego pasa
+de largo el punto donde moria:
+
+```
+ANTES:   0 1 2 6 3 8 9 4 10  -> vuelve a 0 en f2467 y CRASHEA en f2468
+DESPUES: 0 1 2 6 3 8 9 4 10 -> 11 (f2431) -> 5 (f2463)   <-- fases nuevas
+```
+
+El crash era exactamente al salir de la fase 10, que es lo que el usuario
+describio como "al confirmar esa pantalla".
+
+### El interprete haciendo su trabajo
+
+Ahora el log dice:
+
+```
+interp: 0x08014834 (thumb) no esta lifteada -- se interpreta
+interp: 0x08015FF6 (thumb) no esta lifteada -- se interpreta
+interp: 0x08015FFC (thumb) no esta lifteada -- se interpreta
+interp: 0x08015FDE (thumb) no esta lifteada -- se interpreta
+```
+
+Las tres ultimas son casos del `switch` que **Ghidra nunca desensamblo**:
+solo se llega a ellos por la tabla de saltos, que no resolvio. El export
+de p-code del rango salta de `0x08015ff4` directo a `0x08016006`. Sin el
+interprete, cada una de esas tres habria sido un abort y una ronda de
+investigacion; con el, son tres lineas de log y el juego sigue.
+
+### Deuda que esto deja anotada
+
+- **`0x08014834`** (`scene_palette_menu_adjust_selection`, 548 bytes) es
+  una funcion de verdad que falta liftear: candidata directa para
+  `symbols/functions.csv`.
+- **`0x08015FDE`, `0x08015FF6`, `0x08015FFC`** NO son funciones -- son
+  etiquetas interiores de `scene_palette_menu_step`. Agregarlas a
+  `symbols/` seria repetir el error que genero las entradas basura de
+  ayer. Lo que corresponde es resolver la tabla de saltos (que esta en el
+  literal pool de la propia funcion, en `0x08015f84`, y se puede leer de
+  la ROM) y sembrar esas direcciones como instrucciones del cuerpo, para
+  que el `switch` de `codegen.py` las convierta en `goto`. Mientras tanto
+  el interprete las cubre correctamente.
+
+141/141 tests.
+
+### Proximo paso
+
+Que el usuario vuelva a probar con `tools\jugar_y_grabar.bat` y pase la
+pantalla de personalidad. La grabacion queda igual, asi que si aparece un
+crash nuevo mas adelante, ya es reproducible de entrada.
+
+---
+
 ## (2026-11-26) — HITO: tres pantallas interactivas completas, confirmado por el usuario con teclado fisico
 
 Reporte del usuario, despues del arreglo de la coordenada Y de los

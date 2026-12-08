@@ -234,6 +234,10 @@ class FunctionLifter:
         self.known_funcs = known_funcs
         self.insn_addrs = {insn.address for insn in instructions}
         self.insn_length = {insn.address: insn.length for insn in instructions}
+        # Mnemonico por direccion: hace falta para distinguir `bx` de
+        # `mov pc`/`pop {pc}`, que el p-code representa IGUAL pero que
+        # en ARMv4T tienen semantica de modo OPUESTA (ver _mode_expr()).
+        self.insn_mnemonic = {insn.address: insn.mnemonic for insn in instructions}
         self.declared_uniques: set[str] = set()
         self.branch_targets: set[int] = set()
         self.called_funcs: set[int] = set()
@@ -374,22 +378,41 @@ class FunctionLifter:
 
     # ---- traduccion de operaciones ---------------------------------------------
 
-    def _mode_expr(self) -> str:
+    def _mode_expr(self, insn_addr: int) -> str:
         """Expresion C para el MODO (ARM/Thumb) del destino de un salto o
         llamada INDIRECTA, para pasarsela a dispatch_call_mode().
 
-        Dos casos, los dos exactos -- no hay heuristica:
+        La regla es la del hardware, y depende del MNEMONICO, no solo del
+        p-code: en ARMv4T la UNICA instruccion que cambia de modo es `bx`
+        (y `blx`, que no existe en v4T). Todo lo demas que escribe el pc
+        -- `mov pc,rN`, `pop {pc}`, `ldm {...,pc}`, `add pc,rN` -- IGNORA
+        el bit 0 y deja el modo como estaba.
 
-          - La instruccion enmascaro el bit 0 del pc (`pc = X & 0xfffffffe`,
-            la firma de un `bx`): el modo ES el bit 0 de X, igual que en el
-            hardware. Vale tambien para `pop {pc}` / `ldm {pc}`, donde la
-            direccion de retorno guardada ya lleva el bit correcto.
+          - Mnemonico `bx`/`blx` y la instruccion enmascaro el bit 0 del
+            pc (`pc = X & 0xfffffffe`): el modo ES el bit 0 de X, igual
+            que en el hardware.
 
-          - No lo enmascaro (`mov pc,lr`, `add pc,rN`, una tabla de saltos
-            Thumb): esas instrucciones NO cambian de modo en ARMv4T, asi
-            que el modo sigue siendo el de esta funcion.
+          - Cualquier otra cosa: el modo sigue siendo el de esta funcion.
+
+        La distincion por mnemonico NO es cosmetica, y mirar solo el
+        p-code no alcanza: Ghidra traduce `mov pc,rN` y `bx rN` EXACTAMENTE
+        igual (los dos emiten `pc = X & 0xfffffffe` seguido de BRANCHIND),
+        pero su semantica de modo es opuesta. Confundirlos costo un crash
+        real (ver docs/PROGRESS.md 2026-11-26): el `switch` de
+        `scene_palette_menu_step` despacha con `mov pc,r0` desde una tabla
+        de saltos que -- correctamente -- guarda direcciones PARES, porque
+        `mov pc` no hace interworking. Al leer ese 0 como "modo ARM", el
+        destino Thumb se interpretaba como ARM, decodificaba basura y
+        terminaba en un `swi` inventado que abortaba el juego.
+
+        (El proyecto ya se habia quemado una vez matcheando mnemonicos por
+        texto -- ver el comentario de SWI en _translate_op. La diferencia
+        aca es que no se matchea una familia entera con sufijos variables:
+        `bx`/`blx` no llevan sufijo de flags ni de direccionamiento, solo
+        condicion, y el `startswith` la cubre.)
         """
-        if self._pc_mask_src is not None:
+        mnemonic = self.insn_mnemonic.get(insn_addr, "").lower()
+        if self._pc_mask_src is not None and mnemonic.startswith(("bx", "blx")):
             return f"(int)(({self._pc_mask_src}) & UINT32_C(1))"
         return str(self.thumb_bit)
 
@@ -599,7 +622,7 @@ class FunctionLifter:
             self.lines.append("    g_rom_next_fetch_is_n = 0u;")
         elif op.opcode == "CALLIND":
             addr_expr = e(0)
-            self.lines.append(f"    dispatch_call_mode(cpu, {addr_expr}, {self._mode_expr()});")
+            self.lines.append(f"    dispatch_call_mode(cpu, {addr_expr}, {self._mode_expr(insn_addr)});")
             self.lines.append("    g_rom_next_fetch_is_n = 0u;")
         elif op.opcode == "BRANCHIND":
             # Heuristica de TRES casos (corregida varias veces, ver
@@ -707,11 +730,11 @@ class FunctionLifter:
                         self.lines.append("    default: break;")
                         self.lines.append("    }")
                     self.lines.append(
-                        f"    dispatch_call_mode(cpu, {addr_expr}, {self._mode_expr()});")
+                        f"    dispatch_call_mode(cpu, {addr_expr}, {self._mode_expr(insn_addr)});")
                     self.lines.append("    return;")
                 else:
                     self.lines.append(
-                        f"    dispatch_call_mode(cpu, {addr_expr}, {self._mode_expr()});")
+                        f"    dispatch_call_mode(cpu, {addr_expr}, {self._mode_expr(insn_addr)});")
                     self.lines.append("    g_rom_next_fetch_is_n = 0u;")
         elif op.opcode == "CALLOTHER":
             userop = ins[0].key
