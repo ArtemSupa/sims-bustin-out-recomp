@@ -80,4 +80,21 @@ void audio_on_timer_overflow(int timer_index);
  */
 uint16_t audio_mix_output(void);
 
+/* Hook de MUESTRA: se llama una vez por tick real del reloj de muestreo
+ * (o sea, cada vez que un desborde de timer hace consumir un byte del
+ * FIFO), con el valor ya mezclado de `audio_mix_output()`.
+ *
+ * Es el punto donde una capa de plataforma puede sacar el audio por un
+ * parlante. Va como hook registrable, igual que bios_set_vblank_wait_hook
+ * y cycle_set_tick_hook, por la misma razon de siempre: `audio.c` no
+ * tiene que saber que existe SDL, y los tests que no quieren sonido no
+ * pagan nada (por defecto es NULL y no se llama a nadie).
+ *
+ * El ritmo lo marca el juego, no nosotros: el timer que alimenta el FIFO
+ * es el que define la frecuencia de muestreo real, y cambia segun lo que
+ * el juego configure. Quien reciba las muestras tiene que tolerar eso.
+ */
+typedef void (*AudioSampleHook)(uint16_t sample);
+void audio_set_sample_hook(AudioSampleHook hook);
+
 #endif /* RECOMP_AUDIO_H */

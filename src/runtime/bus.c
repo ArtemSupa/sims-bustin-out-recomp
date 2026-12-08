@@ -121,6 +121,21 @@ int bus_init(const char *rom_path) {
      * termina su configuración gráfica (patrón estándar del AGB SDK). */
     mem_write16(UINT32_C(0x04000000), UINT16_C(0x0080));
 
+    /* SOUNDBIAS (0x04000088, GBATEK "Sound PWM Control"): los bits 1-9
+     * son el nivel de BIAS, con valor de reset 100h -- o sea 0x0200
+     * leyendo el registro entero. Ese offset es lo que convierte las
+     * muestras CON SIGNO del mezclador en el valor SIN SIGNO de 10 bits
+     * que entrega el DAC: sin el, la mitad negativa de cada onda se
+     * recorta contra cero.
+     *
+     * Este juego nunca escribe SOUNDBIAS -- se apoya en el valor de
+     * reset, como la mayoria. Con el `memset` de g_io dejandolo en 0, la
+     * salida medida quedaba en el rango 0x000..0x0FE en vez de centrada
+     * en 0x200: toda la onda pegada al piso y recortada. Encontrado al
+     * conectar la salida de audio por primera vez (el usuario reporto
+     * que nunca se escucho musica, ver docs/PROGRESS.md 2026-12-07). */
+    mem_write16(UINT32_C(0x04000088), UINT16_C(0x0200));
+
     free(g_rom);
     g_rom = NULL;
     g_rom_size = 0;

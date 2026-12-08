@@ -7,6 +7,7 @@
 #include "bg_render.h" /* GBA_SCREEN_WIDTH/HEIGHT */
 #include "compositor.h"
 #include "input.h"
+#include "audio.h"
 #include "bus.h"
 
 #define SCALE 3
@@ -20,6 +21,99 @@ static SDL_Renderer *g_renderer = NULL;
 static SDL_Texture *g_texture = NULL;
 static uint64_t g_perf_freq = 0;
 static uint64_t g_next_frame_perf = 0;
+
+/* ------------------------------------------------------------------ */
+/* Salida de audio                                                     */
+/* ------------------------------------------------------------------ */
+/* El runtime YA emulaba el audio del GBA entero (FIFO, timers, DMA --
+ * ver src/runtime/audio.c, cerrado en la Fase 4) y producia muestras
+ * correctas: medido, ~16.274 Hz durante el juego, practicamente la
+ * frecuencia estandar de 16.384 Hz del motor de sonido. Lo que faltaba
+ * era que alguien las escuchara: `SDL_Init` pedia solo SDL_INIT_VIDEO y
+ * no habia ningun dispositivo de audio abierto en todo el proyecto, asi
+ * que cada muestra se calculaba y se tiraba. De ahi que nunca se oyera
+ * nada.
+ *
+ * `audio_set_sample_hook()` entrega una muestra por tick real del reloj
+ * de muestreo del juego. Esto las guarda en un buffer circular que el
+ * callback de SDL (que corre en OTRO hilo) va consumiendo.
+ *
+ * Sobre el desfase de ritmo: la frecuencia la fija el juego con su
+ * timer, no nosotros, y ademas el emulador no corre exactamente al
+ * ritmo del dispositivo de audio. Eso hace que el buffer tienda a
+ * llenarse o vaciarse despacio. Se maneja de la forma simple y honesta:
+ * si se llena, se descarta la muestra mas vieja; si se vacia, el
+ * callback repite la ultima muestra en vez de meter silencio (un cero
+ * de golpe suena como un chasquido). No es resampleo de verdad -- es el
+ * minimo para que se escuche, y queda anotado como tal. */
+#define AUDIO_RING_SIZE 16384u  /* potencia de 2: el modulo es un AND */
+#define AUDIO_RING_MASK (AUDIO_RING_SIZE - 1u)
+
+static int16_t g_audio_ring[AUDIO_RING_SIZE];
+static volatile uint32_t g_audio_write = 0; /* lo mueve el hilo del emulador */
+static volatile uint32_t g_audio_read  = 0; /* lo mueve el hilo de SDL */
+static SDL_AudioDeviceID g_audio_device = 0;
+static int16_t g_audio_last = 0;
+
+/* Frecuencia pedida: la real medida del juego. Si el dispositivo no la
+ * soporta, SDL convierte por su cuenta (no se pasa
+ * ALLOW_FREQUENCY_CHANGE justamente para que lo haga el). */
+#define AUDIO_HZ 16384
+
+static void audio_sample_from_emulator(uint16_t sample) {
+    /* `audio_mix_output()` devuelve el valor de 10 bits SIN signo del DAC
+     * real (0..0x3FF, con 0x200 como punto medio por SOUNDBIAS). Se
+     * centra en cero y se escala a 16 bits con signo. */
+    int32_t centered = (int32_t)sample - 0x200;
+    int16_t pcm = (int16_t)(centered * 64);
+
+    uint32_t w = g_audio_write;
+    uint32_t next = (w + 1u) & AUDIO_RING_MASK;
+    if (next == g_audio_read) {
+        /* Buffer lleno: el emulador va mas rapido que el dispositivo.
+         * Se descarta la muestra mas vieja para no bloquear nunca el
+         * hilo del juego. */
+        g_audio_read = (g_audio_read + 1u) & AUDIO_RING_MASK;
+    }
+    g_audio_ring[w] = pcm;
+    g_audio_write = next;
+}
+
+static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
+    (void)userdata;
+    int16_t *out = (int16_t *)stream;
+    int count = len / (int)sizeof(int16_t);
+    for (int i = 0; i < count; i++) {
+        uint32_t r = g_audio_read;
+        if (r == g_audio_write) {
+            out[i] = g_audio_last; /* sin datos: sostener, no chasquear */
+            continue;
+        }
+        g_audio_last = g_audio_ring[r];
+        out[i] = g_audio_last;
+        g_audio_read = (r + 1u) & AUDIO_RING_MASK;
+    }
+}
+
+static void audio_open(void) {
+    SDL_AudioSpec want;
+    SDL_zero(want);
+    want.freq = AUDIO_HZ;
+    want.format = AUDIO_S16SYS;
+    want.channels = 1; /* el mezclador del runtime es mono todavia */
+    want.samples = 1024;
+    want.callback = audio_callback;
+
+    SDL_AudioSpec have;
+    g_audio_device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (g_audio_device == 0) {
+        fprintf(stderr, "sin audio: SDL_OpenAudioDevice fallo (%s) -- el juego "
+                        "corre igual, mudo\n", SDL_GetError());
+        return;
+    }
+    audio_set_sample_hook(audio_sample_from_emulator);
+    SDL_PauseAudioDevice(g_audio_device, 0);
+}
 
 /* ------------------------------------------------------------------ */
 /* Grabacion de input (SIMS_RECORD_INPUT=<ruta.csv>)                   */
@@ -71,11 +165,12 @@ static void record_frame(uint16_t mask) {
 }
 
 void platform_init(const char *window_title) {
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
         fprintf(stderr, "platform_init: SDL_Init fallo: %s\n", SDL_GetError());
         exit(1);
     }
     record_open();
+    audio_open();
     g_window = SDL_CreateWindow(window_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         GBA_SCREEN_WIDTH * SCALE, GBA_SCREEN_HEIGHT * SCALE, SDL_WINDOW_SHOWN);
     if (!g_window) {
@@ -197,6 +292,14 @@ void platform_present_and_poll(CpuState *cpu) {
 }
 
 void platform_shutdown(void) {
+    if (g_audio_device) {
+        /* Desenganchar ANTES de cerrar: si el emulador siguiera
+         * empujando muestras a un dispositivo cerrado, escribiria sobre
+         * un buffer que ya no le pertenece a nadie. */
+        audio_set_sample_hook(NULL);
+        SDL_CloseAudioDevice(g_audio_device);
+        g_audio_device = 0;
+    }
     if (g_texture) { SDL_DestroyTexture(g_texture); g_texture = NULL; }
     if (g_renderer) { SDL_DestroyRenderer(g_renderer); g_renderer = NULL; }
     if (g_window) { SDL_DestroyWindow(g_window); g_window = NULL; }

@@ -37,6 +37,7 @@
 #include "dispatch_hook.h"
 #include "cycle_hook.h"
 #include "stack_balance.h"
+#include "audio.h"
 #include "ppu.h"
 #include "compositor.h"
 #include "input.h"
@@ -109,6 +110,73 @@ static void load_input_csv(const char *path) {
  * simulación contra una traza golden de la Fase 2. Sin la variable
  * seteada, este test corre exactamente igual que antes (ningún cambio
  * de comportamiento para el chequeo rápido de `ctest -R boot`). */
+/* Contador de muestras de audio: dice si el juego esta produciendo
+ * sonido y a que frecuencia real lo hace (la marca el timer que el
+ * propio juego configura para alimentar el FIFO, no nosotros). Util
+ * como diagnostico: un cero aca significa que no hay audio que
+ * reproducir, y eso es muy distinto de "hay audio pero no se oye". */
+/* BOOT_AUDIO_WAV=<ruta>: ademas de contar, escribe las muestras a un
+ * WAV. El audio es la unica parte del runtime que no se puede verificar
+ * mirando: con un archivo, cualquiera lo escucha y lo compara contra una
+ * grabacion del juego real, sin depender de "a mi me sonaba bien". */
+static FILE *g_audio_wav = NULL;
+static uint32_t g_audio_wav_samples = 0;
+
+static void wav_write_u32(FILE *f, uint32_t v) {
+    fputc((int)(v & 0xFFu), f);        fputc((int)((v >> 8) & 0xFFu), f);
+    fputc((int)((v >> 16) & 0xFFu), f); fputc((int)((v >> 24) & 0xFFu), f);
+}
+static void wav_write_u16(FILE *f, uint16_t v) {
+    fputc((int)(v & 0xFFu), f); fputc((int)((v >> 8) & 0xFFu), f);
+}
+
+/* Cabecera con los tamanios en cero: se reescriben al cerrar, cuando ya
+ * se sabe cuantas muestras salieron. */
+static void wav_open(const char *path) {
+    g_audio_wav = fopen(path, "wb");
+    if (!g_audio_wav) { return; }
+    fwrite("RIFF", 1, 4, g_audio_wav); wav_write_u32(g_audio_wav, 0);
+    fwrite("WAVEfmt ", 1, 8, g_audio_wav);
+    wav_write_u32(g_audio_wav, 16);
+    wav_write_u16(g_audio_wav, 1);              /* PCM */
+    wav_write_u16(g_audio_wav, 1);              /* mono */
+    wav_write_u32(g_audio_wav, 16384);          /* Hz reales del juego */
+    wav_write_u32(g_audio_wav, 16384 * 2);      /* bytes por segundo */
+    wav_write_u16(g_audio_wav, 2);              /* alineacion de bloque */
+    wav_write_u16(g_audio_wav, 16);             /* bits por muestra */
+    fwrite("data", 1, 4, g_audio_wav); wav_write_u32(g_audio_wav, 0);
+}
+
+static void wav_close(void) {
+    if (!g_audio_wav) { return; }
+    uint32_t data_bytes = g_audio_wav_samples * 2u;
+    fseek(g_audio_wav, 4, SEEK_SET);  wav_write_u32(g_audio_wav, 36u + data_bytes);
+    fseek(g_audio_wav, 40, SEEK_SET); wav_write_u32(g_audio_wav, data_bytes);
+    fclose(g_audio_wav);
+    g_audio_wav = NULL;
+}
+
+static uint64_t g_audio_samples = 0;
+static uint64_t g_audio_nonsilent = 0;
+static uint16_t g_audio_min = 0xFFFF, g_audio_max = 0;
+static void count_audio_sample(uint16_t sample) {
+    g_audio_samples++;
+    /* 0x200 es el punto medio del DAC (silencio). Contar cuantas
+     * muestras se apartan de ahi distingue "hay sonido" de "el
+     * dispositivo abre pero sale silencio", que es una confusion facil
+     * y cara de cometer. */
+    if (sample != 0x200u) { g_audio_nonsilent++; }
+    if (sample < g_audio_min) { g_audio_min = sample; }
+    if (sample > g_audio_max) { g_audio_max = sample; }
+    if (g_audio_wav) {
+        /* Misma conversion que usa la capa de SDL: el DAC da 10 bits sin
+         * signo centrados en 0x200. */
+        int16_t pcm = (int16_t)(((int32_t)sample - 0x200) * 64);
+        wav_write_u16(g_audio_wav, (uint16_t)pcm);
+        g_audio_wav_samples++;
+    }
+}
+
 static const char *g_trace_out_dir = NULL;
 static int g_trace_every = 1;
 
@@ -320,6 +388,9 @@ int main(void) {
         return 1;
     }
 
+    const char *wav_path = getenv("BOOT_AUDIO_WAV");
+    if (wav_path && wav_path[0]) { wav_open(wav_path); }
+    audio_set_sample_hook(count_audio_sample);
     bios_set_vblank_wait_hook(bounded_vblank_wait);
     dispatch_set_presync_hook(scheduler_presync_if_wait_primitive);
     cycle_set_tick_hook(scheduler_tick);
@@ -355,6 +426,14 @@ int main(void) {
     printf("balance de pila: %llu retorno(s) desbalanceado(s) en %d funcion(es) "
            "distintas\n", (unsigned long long)stack_balance_total_events(),
            stack_balance_count());
+    printf("audio: %llu muestras en %d frames (~%.0f Hz), %llu con senal "
+           "(%.1f%%), rango 0x%03X..0x%03X\n",
+           (unsigned long long)g_audio_samples, g_hw_frames_done,
+           g_hw_frames_done ? (double)g_audio_samples / g_hw_frames_done * 59.7275 : 0.0,
+           (unsigned long long)g_audio_nonsilent,
+           g_audio_samples ? 100.0 * (double)g_audio_nonsilent / (double)g_audio_samples : 0.0,
+           g_audio_samples ? g_audio_min : 0u, g_audio_max);
+    wav_close();
     bus_shutdown();
     return 0;
 }

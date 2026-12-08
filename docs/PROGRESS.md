@@ -2,6 +2,106 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — HAY AUDIO: nadie lo estaba reproduciendo, y le faltaba el bias del DAC
+
+El usuario confirmo que, despues del arreglo del flip, jugo varios minutos
+sin crashes y con el personaje bien. Lo unico que reporto: *"no se escucha
+nada de musica, pero eso ha sido desde siempre"*.
+
+Resultaron ser dos cosas distintas, y ninguna estaba en la emulacion del
+sonido en si.
+
+### 1. No habia dispositivo de audio
+
+`src/platform/sdl_platform.c` llamaba a `SDL_Init(SDL_INIT_VIDEO)` -- sin
+`SDL_INIT_AUDIO` -- y en todo el proyecto no habia un solo
+`SDL_OpenAudioDevice`. El runtime de audio (FIFO, timers, DMA; cerrado en
+la Fase 4) venia funcionando y produciendo muestras correctas todo este
+tiempo: **cada muestra se calculaba y se tiraba**.
+
+Medido antes de escribir una linea de SDL: **1.089.893 muestras en 4000
+frames = ~16.274 Hz**, practicamente los 16.384 Hz estandar del motor de
+sonido. O sea que el pipeline entero ya andaba.
+
+Lo que se agrego:
+
+- **`audio_set_sample_hook()`** en `src/runtime/audio.c`: una muestra por
+  tick real del reloj de muestreo (cada desborde de timer que consume un
+  byte del FIFO). Va como hook registrable, igual que
+  `bios_set_vblank_wait_hook` y `cycle_set_tick_hook`, por la misma razon:
+  `audio.c` no tiene que saber que existe SDL, y los tests que no quieren
+  sonido no pagan nada.
+- **Salida SDL** en la capa de plataforma: buffer circular + callback. El
+  manejo del desfase de ritmo es deliberadamente simple y esta anotado
+  como tal: si el buffer se llena se descarta la muestra mas vieja, y si
+  se vacia el callback repite la ultima en vez de meter un cero (que
+  suena como un chasquido). No es resampleo de verdad.
+
+### 2. Faltaba el valor de reset de SOUNDBIAS
+
+Con el audio ya conectado, la primera medicion dio algo raro: el rango de
+salida del DAC era **0x000..0x0FE**, cuando tiene que estar centrado en
+0x200. Toda la onda pegada al piso, con la mitad negativa recortada contra
+cero -- eso no suena a musica, suena a distorsion.
+
+Causa: `SOUNDBIAS` (0x04000088) valia **0**. GBATEK: los bits 1-9 son el
+nivel de BIAS y su valor de **reset es 100h**, o sea 0x0200 leyendo el
+registro entero; ese offset es justamente lo que convierte las muestras
+CON SIGNO del mezclador en el valor SIN SIGNO de 10 bits del DAC. Este
+juego nunca escribe SOUNDBIAS -- se apoya en el valor de reset, como la
+mayoria -- y nuestro `bus_init()` dejaba toda la I/O en cero.
+
+Arreglado en `bus.c`, junto a los otros dos valores de reset que ya
+estaban documentados ahi por la misma clase de motivo (KEYINPUT = 0xFFFF,
+DISPCNT = forced blank). Despues del arreglo el rango es **0x100..0x2FE**,
+centrado.
+
+### Como se verifico sin oir nada
+
+El audio es la unica parte del runtime que no se puede comprobar mirando,
+asi que se agrego `BOOT_AUDIO_WAV=<ruta>` a `test_boot`: escribe las
+muestras a un WAV con la misma conversion que usa la capa de SDL. Eso
+permite medirlo y, sobre todo, que cualquiera lo escuche y lo compare
+contra el juego real.
+
+Sobre 66,5 s de audio generado:
+
+```
+  RMS por segundo:  5553, 1012, 112, 0, 5711, 1012, ... 9296, 6096
+  pico absoluto:    16384 de 32767  (media escala, sin recorte)
+  cruces por cero:  724 por segundo
+```
+
+La energia VARIA en el tiempo (pasajes fuertes, suaves y silencios), no
+hay recorte, y hay una onda de verdad cruzando el cero -- no es ruido ni
+una continua. Eso es lo que se puede afirmar objetivamente.
+
+**Lo que NO se verifico**: que suenen las notas e instrumentos
+correctos. Para eso hace falta escucharlo, o comparar el WAV contra una
+grabacion de BizHawk con el mismo input.
+
+### Nota sobre el mezclador
+
+Sigue siendo **mono**: `audio_mix_output()` ignora los bits de habilitar
+izquierda/derecha por canal de SOUNDCNT_H, como estaba documentado desde
+la Fase 4. Tambien siguen sin implementarse los 4 canales PSG clasicos
+(sin evidencia de uso en este juego). Ninguna de las dos cosas impide oir
+la musica; quedan anotadas.
+
+141/141 tests.
+
+### Proximo paso
+
+Que el usuario pruebe con sonido. Si quiere escuchar sin jugar, el WAV se
+genera con:
+
+```
+BOOT_FRAME_LIMIT=4000 BOOT_INPUT_CSV=traces/partida.csv \
+  BOOT_AUDIO_WAV=traces/audio.wav build/test_boot.exe
+```
+
+---
+
 ## (2026-12-07) — NINGUN SPRITE SE VOLTEO NUNCA: los bits de flip estaban en la posicion equivocada
 
 El usuario jugo un buen rato sin un solo crash y reporto errores graficos

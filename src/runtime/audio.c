@@ -52,12 +52,20 @@ static int8_t fifo_pop(AudioFifo *fifo) {
     return (int8_t)v;
 }
 
+static AudioSampleHook g_sample_hook = NULL;
+
+void audio_set_sample_hook(AudioSampleHook hook) {
+    g_sample_hook = hook;
+}
+
 void audio_on_timer_overflow(int timer_index) {
     uint16_t cnt = mem_read16(REG_SOUNDCNT_H);
+    int consumed = 0;
 
     int a_uses_this_timer = ((cnt & SOUNDCNT_H_TIMER_A) ? 1 : 0) == timer_index;
     if (a_uses_this_timer) {
         g_fifo[0].current_sample = fifo_pop(&g_fifo[0]);
+        consumed = 1;
         if (g_fifo[0].count <= AUDIO_FIFO_REFILL_THRESHOLD) {
             dma_trigger_channel_if_matching(1, 3u); /* DMA1 -> canal A, timing "Especial" */
         }
@@ -66,9 +74,17 @@ void audio_on_timer_overflow(int timer_index) {
     int b_uses_this_timer = ((cnt & SOUNDCNT_H_TIMER_B) ? 1 : 0) == timer_index;
     if (b_uses_this_timer) {
         g_fifo[1].current_sample = fifo_pop(&g_fifo[1]);
+        consumed = 1;
         if (g_fifo[1].count <= AUDIO_FIFO_REFILL_THRESHOLD) {
             dma_trigger_channel_if_matching(2, 3u); /* DMA2 -> canal B */
         }
+    }
+
+    /* Una muestra por tick REAL del reloj de muestreo: solo si este
+     * desborde le correspondia a algun canal. Un timer que no alimenta
+     * ningun FIFO no produce audio. */
+    if (consumed && g_sample_hook) {
+        g_sample_hook(audio_mix_output());
     }
 }
 
