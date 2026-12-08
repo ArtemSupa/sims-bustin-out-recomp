@@ -2,6 +2,79 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — El ritmo del audio sale de sdl_platform.c a un archivo propio, para poder probarlo
+
+Con el audio ya sonando, el usuario reporto: *"si bien ahora la musica y
+sonidos se escuchan bien, pero no del todo bien, como un 80% se escucha
+bien, pero la musica a veces tiene retrasos o saltos, como artefactos, como
+si tuviera un poco de delay pero despues se ajusta, como que no suena
+limpio"*.
+
+### Lo primero: NO era la frecuencia
+
+Medido antes de tocar nada: desde que el motor de sonido arranca (frame 28),
+el productor entrega 431.543 cuadros en 1572 frames = **16396 Hz contra los
+16384 Hz nominales, 0,07% de desvio**. El ritmo estaba bien.
+
+De paso, una trampa que ya mordio dos veces en el mismo dia: el "~16109 Hz"
+que imprime `test_boot` sale de dividir por TODOS los frames, incluidos los
+~28 del arranque en los que todavia no hay audio. Es una metrica agregada
+que apunta al lugar equivocado.
+
+### La causa
+
+El anillo arrancaba **vacio** con el dispositivo ya andando, y las dos
+puntas son a rafagas con granos distintos: el emulador entrega ~274 cuadros
+de golpe cada 16,7 ms, y la placa pide un bloque entero de una sola vez. Con
+el anillo en cero su nivel se queda pegado ahi: **cada bloque se vacia a
+mitad de camino y sostiene la ultima muestra el resto**. Eso es literalmente
+"un poco de delay y despues se ajusta".
+
+### Decision: sacarlo a `src/platform/audio_ring.{h,c}`
+
+La logica del arreglo (colchon, cebado, correccion de deriva, re-cebado) es
+chica pero facil de equivocar, y **equivocarla se OYE y no se ve**: vivia en
+`sdl_platform.c`, donde no se puede probar sin una placa de sonido y una
+ventana. Ahora vive aparte, sin dependencia de SDL, con
+`tests/platform/test_audio_ring.c` ejercitandola con el MISMO patron de
+rafagas que tiene el juego de verdad.
+
+Valio inmediatamente: **el test encontro dos bugs en el arreglo mismo**,
+antes de que el usuario tuviera que volver a escuchar nada.
+
+1. **Autoridad de correccion insuficiente.** Corregir un cuadro fijo por
+   bloque son 0,2% de autoridad sobre el ritmo. Alcanza para el 0,07% del
+   emulador, pero no para el reloj de la placa del usuario, que puede estar
+   mas lejos. Con autoridad insuficiente el nivel se escapa igual, nada mas
+   que despacio. Ahora la correccion es proporcional al error, con tope en
+   `bloque/64` (1,5%).
+2. **Los dos lados no son simetricos.** El disparo del lado bajo era
+   proporcional al objetivo (`target/2`), y para colchones chicos eso cae
+   POR DEBAJO del tamanio de un bloque: medido, el nivel bajaba a 491
+   cuadros con bloques de 512 y el anillo se vaciaba igual (10.000 cuadros
+   sostenidos y hasta 19 re-cebados en 2 millones). Quedarse con latencia de
+   mas es una molestia; quedarse corto es un hueco audible. El lado bajo
+   ahora es un margen ABSOLUTO (bloque + rafaga) y el alto sigue siendo
+   proporcional.
+
+Medido despues del arreglo, sobre 2 millones de cuadros y tres ritmos
+distintos: **cero cuadros sostenidos, cero re-cebados, cero descartados**, y
+la correccion queda en 0,00% cuando el ritmo es exacto.
+
+Se verifico ademas que el test FALLA con el diseno viejo puesto de nuevo
+(11 chequeos, incluido "750 cuadros sostenidos por falta de datos"): un test
+de regresion que no se vio fallar no vale nada.
+
+### Diales, en vez de numeros fijos elegidos a ojo
+
+- `SIMS_AUDIO_LATENCY=<ms>` cambia el colchon sin recompilar (60 ms por
+  defecto; el piso real lo pone `audio_ring_init` segun el tamanio de
+  bloque que conceda la placa).
+- `SIMS_AUDIO_STATS=1` imprime al salir cuanto hubo que corregir, sostener,
+  re-cebar y descartar. El objetivo es que un proximo "no suena limpio" se
+  pueda medir en vez de discutir.
+
+
 ## 2026-12-08 — El audio sonaba a pitidos porque una función lifteada estaba cortada por la mitad
 
 **Resultado en una línea:** el motor de sonido rebobina su buffer apagando y

@@ -8,6 +8,7 @@
 #include "compositor.h"
 #include "input.h"
 #include "audio.h"
+#include "audio_ring.h"
 #include "bus.h"
 
 #define SCALE 3
@@ -25,79 +26,60 @@ static uint64_t g_next_frame_perf = 0;
 /* ------------------------------------------------------------------ */
 /* Salida de audio                                                     */
 /* ------------------------------------------------------------------ */
-/* El runtime YA emulaba el audio del GBA entero (FIFO, timers, DMA --
- * ver src/runtime/audio.c, cerrado en la Fase 4) y producia muestras
- * correctas: medido, ~16.274 Hz durante el juego, practicamente la
- * frecuencia estandar de 16.384 Hz del motor de sonido. Lo que faltaba
- * era que alguien las escuchara: `SDL_Init` pedia solo SDL_INIT_VIDEO y
- * no habia ningun dispositivo de audio abierto en todo el proyecto, asi
- * que cada muestra se calculaba y se tiraba. De ahi que nunca se oyera
- * nada.
+/* El runtime emula el audio del GBA entero (FIFO, timers, DMA -- ver
+ * src/runtime/audio.c) y `audio_set_sample_hook()` entrega un cuadro
+ * estereo por tick real del reloj de muestreo del juego. Aca solo se
+ * conecta eso con SDL.
  *
- * `audio_set_sample_hook()` entrega una muestra por tick real del reloj
- * de muestreo del juego. Esto las guarda en un buffer circular que el
- * callback de SDL (que corre en OTRO hilo) va consumiendo.
+ * Todo el control de RITMO (colchon, cebado, correccion de deriva,
+ * re-cebado) vive en src/platform/audio_ring.c, aparte y sin depender de
+ * SDL, para que se pueda PROBAR: es logica chica pero facil de
+ * equivocar, y equivocarla se OYE y no se ve. El porque de cada pieza
+ * esta documentado ahi; los tests estan en
+ * tests/platform/test_audio_ring.c.
  *
- * Sobre el desfase de ritmo: la frecuencia la fija el juego con su
- * timer, no nosotros, y ademas el emulador no corre exactamente al
- * ritmo del dispositivo de audio. Eso hace que el buffer tienda a
- * llenarse o vaciarse despacio. Se maneja de la forma simple y honesta:
- * si se llena, se descarta la muestra mas vieja; si se vacia, el
- * callback repite la ultima muestra en vez de meter silencio (un cero
- * de golpe suena como un chasquido). No es resampleo de verdad -- es el
- * minimo para que se escuche, y queda anotado como tal. */
-#define AUDIO_RING_SIZE 16384u  /* potencia de 2: el modulo es un AND */
-#define AUDIO_RING_MASK (AUDIO_RING_SIZE - 1u)
-
-/* Dos muestras por posicion: el GBA es estereo de verdad (ver
- * audio_mix_output_lr en src/runtime/audio.h). Los indices cuentan
- * CUADROS estereo, no muestras sueltas. */
-static int16_t g_audio_ring[AUDIO_RING_SIZE][2];
-static volatile uint32_t g_audio_write = 0; /* lo mueve el hilo del emulador */
-static volatile uint32_t g_audio_read  = 0; /* lo mueve el hilo de SDL */
+ * SIMS_AUDIO=0 lo apaga, SIMS_AUDIO_LATENCY=<ms> cambia el colchon, y
+ * SIMS_AUDIO_STATS=1 imprime al salir cuanto hubo que corregir -- para
+ * que "no suena limpio" sea medible en vez de impresionista. */
+static AudioRing g_audio;
 static SDL_AudioDeviceID g_audio_device = 0;
-static int16_t g_audio_last[2] = {0, 0};
 
-/* Frecuencia pedida: la real medida del juego. Si el dispositivo no la
- * soporta, SDL convierte por su cuenta (no se pasa
- * ALLOW_FREQUENCY_CHANGE justamente para que lo haga el). */
+/* Frecuencia real del juego: TM0 con reload 0xFC00 desborda cada 1024
+ * ciclos, y 16777216/1024 = 16384 Hz exactos (medido en hardware real,
+ * ver docs/HARDWARE.md). Si el dispositivo no la soporta, SDL convierte
+ * por su cuenta (no se pasa ALLOW_FREQUENCY_CHANGE justamente para que
+ * lo haga el). */
 #define AUDIO_HZ 16384
 
 static void audio_sample_from_emulator(uint16_t left, uint16_t right) {
     /* Los dos lados vienen como el valor de 10 bits SIN signo del DAC
      * real (0..0x3FF, con 0x200 como punto medio por SOUNDBIAS). Se
      * centran en cero y se escalan a 16 bits con signo. */
-    int16_t pcm_l = (int16_t)(((int32_t)left - 0x200) * 64);
-    int16_t pcm_r = (int16_t)(((int32_t)right - 0x200) * 64);
-
-    uint32_t w = g_audio_write;
-    uint32_t next = (w + 1u) & AUDIO_RING_MASK;
-    if (next == g_audio_read) {
-        /* Buffer lleno: el emulador va mas rapido que el dispositivo.
-         * Se descarta la muestra mas vieja para no bloquear nunca el
-         * hilo del juego. */
-        g_audio_read = (g_audio_read + 1u) & AUDIO_RING_MASK;
-    }
-    g_audio_ring[w][0] = pcm_l;
-    g_audio_ring[w][1] = pcm_r;
-    g_audio_write = next;
+    audio_ring_push(&g_audio,
+                    (int16_t)(((int32_t)left  - 0x200) * 64),
+                    (int16_t)(((int32_t)right - 0x200) * 64));
 }
 
 static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
     (void)userdata;
-    int16_t *out = (int16_t *)stream;
-    int frames = len / (int)(2 * sizeof(int16_t));
-    for (int i = 0; i < frames; i++) {
-        uint32_t r = g_audio_read;
-        if (r != g_audio_write) {
-            g_audio_last[0] = g_audio_ring[r][0];
-            g_audio_last[1] = g_audio_ring[r][1];
-            g_audio_read = (r + 1u) & AUDIO_RING_MASK;
-        }
-        /* Sin datos: sostener el ultimo cuadro, no chasquear con un cero. */
-        out[i * 2 + 0] = g_audio_last[0];
-        out[i * 2 + 1] = g_audio_last[1];
-    }
+    audio_ring_pull(&g_audio, (int16_t *)stream,
+                    (uint32_t)(len / (int)(2 * sizeof(int16_t))));
+}
+
+static void audio_report_stats(void) {
+    const char *env = getenv("SIMS_AUDIO_STATS");
+    if (!env || env[0] != '1' || g_audio.out == 0) { return; }
+    fprintf(stderr,
+            "audio: %llu cuadros a la placa; deriva: %llu repetidos / %llu "
+            "salteados; %llu sostenidos sin datos; %llu re-cebados; %llu "
+            "descartados por anillo lleno; colchon objetivo %u cuadros (%.0f ms)\n",
+            (unsigned long long)g_audio.out,
+            (unsigned long long)g_audio.dup,
+            (unsigned long long)g_audio.skip,
+            (unsigned long long)g_audio.held,
+            (unsigned long long)g_audio.refills,
+            (unsigned long long)g_audio.dropped,
+            g_audio.target, (double)g_audio.target * 1000.0 / AUDIO_HZ);
 }
 
 static void audio_open(void) {
@@ -127,7 +109,10 @@ static void audio_open(void) {
     want.freq = AUDIO_HZ;
     want.format = AUDIO_S16SYS;
     want.channels = 2; /* el GBA es estereo de verdad, ver audio_mix_output_lr */
-    want.samples = 1024;
+    /* Bloque chico: el colchon tiene que cubrir un bloque entero, asi que
+     * cuanto mas chico el bloque, menos latencia hace falta. 512 cuadros
+     * son 31 ms a 16384 Hz. */
+    want.samples = 512;
     want.callback = audio_callback;
 
     SDL_AudioSpec have;
@@ -137,7 +122,26 @@ static void audio_open(void) {
                         "corre igual, mudo\n", SDL_GetError());
         return;
     }
+
+    /* Colchon objetivo. El minimo util es un bloque de SDL (que se
+     * consume de una) mas una rafaga del productor (~274 cuadros, el
+     * trabajo de un frame del emulador) mas margen. 60 ms cubre eso con
+     * holgura; se puede subir si el sistema del usuario hace hipos, o
+     * bajar si prefiere menos retardo. */
+    long latency_ms = 60;
+    const char *lat = getenv("SIMS_AUDIO_LATENCY");
+    if (lat && lat[0]) {
+        long v = strtol(lat, NULL, 10);
+        if (v >= 15 && v <= 500) { latency_ms = v; }
+    }
+    audio_ring_init(&g_audio,
+                    (uint32_t)((long)AUDIO_HZ * latency_ms / 1000),
+                    (uint32_t)have.samples);
+
     audio_set_sample_hook(audio_sample_from_emulator);
+    /* Se despausa YA, pero el anillo no deja consumir hasta que el
+     * productor junte el colchon: hasta entonces sale silencio sostenido,
+     * que son unas pocas decenas de ms al arrancar. */
     SDL_PauseAudioDevice(g_audio_device, 0);
 }
 
@@ -325,6 +329,7 @@ void platform_shutdown(void) {
         audio_set_sample_hook(NULL);
         SDL_CloseAudioDevice(g_audio_device);
         g_audio_device = 0;
+        audio_report_stats();
     }
     if (g_texture) { SDL_DestroyTexture(g_texture); g_texture = NULL; }
     if (g_renderer) { SDL_DestroyRenderer(g_renderer); g_renderer = NULL; }

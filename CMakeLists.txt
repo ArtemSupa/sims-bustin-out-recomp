@@ -425,6 +425,24 @@ else()
 endif()
 add_test(NAME window COMMAND test_window)
 
+# Control de RITMO del audio (src/platform/audio_ring.c). Esta aparte de
+# sdl_platform.c justamente para poder probarlo: no necesita SDL, ni la
+# ROM, ni funciones lifteadas. El bug que motivo este archivo (el anillo
+# arrancaba vacio, asi que cada bloque que pedia la placa se vaciaba a
+# mitad de camino y sostenia la ultima muestra el resto) el usuario lo
+# OYO y ningun test lo podia ver.
+add_executable(test_audio_ring
+    tests/platform/test_audio_ring.c
+    src/platform/audio_ring.c
+)
+target_include_directories(test_audio_ring PRIVATE src/platform)
+if(MSVC)
+    target_compile_options(test_audio_ring PRIVATE /W4)
+else()
+    target_compile_options(test_audio_ring PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME audio_ring COMMAND test_audio_ring)
+
 # Test del interprete ARM7TDMI de respaldo (src/runtime/interp.c). Usa el
 # bus REAL (bus.c + la ROM) porque escribe y ejecuta instrucciones en
 # IWRAM de verdad, no un mock -- asi tambien queda cubierto que el
@@ -725,6 +743,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
     add_executable(sims_play
         src/main_play.c
         src/platform/sdl_platform.c
+        src/platform/audio_ring.c
         src/runtime/bus.c
         src/runtime/dma.c
         src/runtime/save.c

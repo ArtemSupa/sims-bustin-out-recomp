@@ -2,6 +2,102 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — RITMO DEL AUDIO: el anillo arrancaba vacio, asi que cada bloque se vaciaba a mitad de camino
+
+El usuario probo el audio ya arreglado: *"si bien ahora la musica y sonidos
+se escuchan bien, pero no del todo bien, como un 80% se escucha bien, pero
+la musica a veces tiene retrasos o saltos, como artefactos, como si tuviera
+un poco de delay pero despues se ajusta, como que no suena limpio"*.
+
+### Lo primero fue descartar la frecuencia
+
+Medido: desde que el motor de sonido arranca (frame 28), el productor
+entrega 431.543 cuadros en 1572 frames = **16396 Hz contra los 16384 Hz
+nominales, 0,07% de desvio**. El ritmo estaba bien, el problema era otro.
+
+**Trampa que mordio DOS veces el mismo dia:** el "~16109 Hz" que imprime
+`test_boot` sale de dividir por TODOS los frames, incluidos los ~28 del
+arranque sin audio. Otra metrica agregada apuntando al lugar equivocado
+(la primera fue los "724 cruces por cero/seg" que resultaron ser el zumbido
+del artefacto, no una onda sana).
+
+### La causa
+
+El anillo arrancaba **vacio** con el dispositivo ya andando, y las dos
+puntas son a rafagas con granos distintos: el emulador entrega ~274 cuadros
+de golpe cada 16,7 ms (corre el frame y duerme), y la placa pide un bloque
+entero de una sola vez. Con el anillo en cero su nivel se queda pegado ahi:
+**cada bloque se vacia a mitad de camino y sostiene la ultima muestra el
+resto**. Eso es exactamente "un poco de delay y despues se ajusta".
+
+### El arreglo, y por que se movio de archivo
+
+Tres piezas: colchon con cebado (no se consume hasta juntar ~60 ms),
+correccion de deriva proporcional y repartida (cuadros SUELTOS de 61 us,
+inaudibles, en vez de tirar o sostener cientos de golpe) y re-cebado si el
+anillo se vacia del todo por un hipo del sistema.
+
+Pero lo importante del dia es esto: **la logica se saco de
+`sdl_platform.c`, donde no se puede probar, a `src/platform/audio_ring.{h,c}`,
+sin dependencia de SDL**, con `tests/platform/test_audio_ring.c`
+ejercitandola con el MISMO patron de rafagas del juego real.
+
+Valio de inmediato: **el test encontro dos bugs en el arreglo mismo**, antes
+de que el usuario tuviera que volver a escuchar nada.
+
+1. **Autoridad insuficiente.** Un cuadro fijo por bloque son 0,2% de
+   autoridad sobre el ritmo. Alcanza para el 0,07% del emulador pero no para
+   el reloj de la placa del usuario. Con autoridad insuficiente el nivel se
+   escapa igual, nada mas que despacio. Ahora es proporcional al error, con
+   tope del 1,5%.
+2. **Los dos lados no son simetricos.** El disparo bajo era proporcional al
+   objetivo (`target/2`), y para colchones chicos eso cae POR DEBAJO del
+   tamanio de un bloque: el nivel bajaba a 491 cuadros con bloques de 512 y
+   el anillo se vaciaba igual (10.000 sostenidos, 19 re-cebados en 2
+   millones). Quedarse con latencia de mas es una molestia; quedarse corto es
+   un hueco audible. El lado bajo ahora es un margen ABSOLUTO (bloque +
+   rafaga); el alto sigue proporcional.
+
+Medido despues, sobre 2 millones de cuadros y tres ritmos distintos:
+
+```
+ritmo exacto   nivel_min=1300  sostenidos=0  recebados=0  correccion=0,00%
+-0,5% (lento)  nivel_min= 641  sostenidos=0  recebados=0  correccion=0,47%
++0,5% (rapido) nivel_min=1334  sostenidos=0  recebados=0  correccion=0,49%
+```
+
+Y se verifico que el test **falla** con el diseno viejo puesto de nuevo: 11
+chequeos, incluido "750 cuadros sostenidos por falta de datos". Un test de
+regresion que no se vio fallar no vale nada.
+
+### Diales nuevos
+
+- `SIMS_AUDIO_LATENCY=<ms>`: colchon, 60 ms por defecto. Subirlo si el
+  sistema hace hipos, bajarlo si molesta el retardo.
+- `SIMS_AUDIO_STATS=1`: imprime al salir cuanto hubo que corregir,
+  sostener, re-cebar y descartar. **Para que un proximo "no suena limpio" se
+  pueda medir en vez de discutir** -- si el usuario lo corre con esto y
+  manda la linea, dice de una si es el colchon, la deriva o el contenido.
+
+142/142 tests.
+
+### Proximos pasos
+
+1. **Que el usuario lo escuche de nuevo**, idealmente con
+   `SIMS_AUDIO_STATS=1`. Si siguen los artefactos, la linea de stats dice
+   donde mirar: muchos "sostenidos"/"re-cebados" = colchon chico (probar
+   `SIMS_AUDIO_LATENCY=120`); muchos "repetidos"/"salteados" = deriva del
+   reloj de la placa; ninguno de los dos = el contenido, no el ritmo.
+2. Alpha blending: medido `BLDCNT=0x1042` (BG1 + sprites al 50/50).
+3. La escala absoluta del volumen por canal sigue sin verificar contra audio
+   real capturado (la relacion 100%/50% si es la documentada).
+4. Fuga de pila de `0x030034B0` (+84): punto de entrada secundario ya
+   documentado, pero ahora se llama mucho mas seguido.
+5. Los 4 canales PSG siguen sin implementar; ~127 funciones interpretadas.
+
+---
+
+
 ## (2026-12-08) — EL AUDIO SUENA: una funcion lifteada estaba cortada justo entre "apagar el DMA" y "volver a prenderlo"
 
 El usuario habia probado el audio recien conectado y reporto: *"se escucha
