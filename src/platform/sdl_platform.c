@@ -13,6 +13,7 @@
 #include "bus.h"
 #include "save.h"
 #include "cheat.h"
+#include "mod.h"
 #include "config.h"
 #include "menu.h"
 #include "font.h"
@@ -235,6 +236,56 @@ static void cheats_open(void) {
         }
     }
     menu_set_cheats(&CHEATS_PARA_EL_MENU);
+}
+
+/* ------------------------------------------------------------------ */
+/* Mods                                                                */
+/* ------------------------------------------------------------------ */
+/* Los mods se aplican UNA vez, aca, porque cambian la ROM en memoria y
+ * tienen que estar puestos antes de que el juego lea un solo byte. Para
+ * eso este bloque corre dentro de platform_init(), que src/main_play.c
+ * llama DESPUES de bus_init() (la ROM ya esta cargada) y ANTES del primer
+ * frame.
+ *
+ * Es la diferencia de fondo con los cheats: un cheat se puede prender a
+ * mitad de la partida porque pelea por una variable cada frame; un mod
+ * cambia el contenido del juego y ya quedo leido. Prender o apagar uno se
+ * nota en el proximo arranque, igual que en cualquier gestor de mods de
+ * PC. */
+static char g_mods_path[1024];
+
+static void mods_open(void) {
+    data_path(g_mods_path, sizeof(g_mods_path), "SIMS_MODS", "sims_mods.txt");
+
+    /* Los limites del codigo que el lifter tradujo a C, para que el motor
+     * pueda avisar que un parche sobre codigo no va a hacer nada (ver
+     * src/runtime/mod.h). Los sabe la tabla generada, no nosotros. */
+    int n_rangos = 0;
+    const ModCodeRange *rangos = mod_lifted_code_ranges(&n_rangos);
+    mod_set_code_ranges(rangos, n_rangos);
+
+    mod_reset();
+    int n = mod_load_file(g_mods_path);
+    if (n > 0) {
+        int activos = 0;
+        for (int i = 0; i < mod_count(); i++) {
+            if (mod_at(i)->enabled) { activos++; }
+        }
+        fprintf(stderr, "mods: %d cargados de %s (%d activos)\n",
+                n, g_mods_path, activos);
+        mod_apply_all();
+    } else if (n < 0) {
+        fprintf(stderr, "mods: %s existe pero no se pudo leer\n",
+                g_mods_path);
+    } else {
+        /* Igual que con los cheats: un archivo que no existe es un archivo
+         * que el usuario no sabe que puede escribir, y el formato no se
+         * adivina. Se crea con los comentarios que lo explican. */
+        if (mod_save_file(g_mods_path) == 1) {
+            fprintf(stderr, "mods: creado %s (vacio, con el formato "
+                            "explicado adentro)\n", g_mods_path);
+        }
+    }
 }
 
 /* Al cerrar, decir cuantas escrituras se hicieron. Sirve para la duda mas
@@ -683,6 +734,7 @@ void platform_init(const char *window_title, const char *rom_path) {
     config_open();
     menu_init(&g_menu);
     cheats_open();
+    mods_open();
     record_open();
     save_open(rom_path);
     audio_open();

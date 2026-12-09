@@ -52,6 +52,7 @@ HEADER = """/* AUTOGENERADO por tools/lifter/gen_dispatch_table.py -- NO EDITAR 
 #include "dispatch.h"
 #include "dispatch_hook.h"
 #include "interp.h"
+#include "mod.h"
 
 """
 
@@ -175,13 +176,79 @@ int dispatch_is_self_modifying(uint32_t addr) {{
 """
 
 
+RANGES_TEMPLATE = """
+
+/* Limites de las funciones de la ROM que el lifter tradujo a C, como
+ * OFFSETS dentro del archivo de ROM.
+ *
+ * Para que sirve: el motor de mods (src/runtime/mod.c) parcha los datos
+ * de la ROM en memoria, y eso funciona para datos pero NO para codigo --
+ * el codigo ya se compilo dentro del ejecutable y en runtime nadie vuelve
+ * a leer esos bytes. Un parche sobre codigo se aplica sin dar ningun
+ * error y no hace absolutamente nada, que es el peor modo de fallar
+ * posible. Con estos limites, mod_apply_all() lo AVISA al arrancar.
+ *
+ * Son los limites de symbols/functions.csv, los MISMOS con los que se
+ * tradujo cada funcion: no es una heuristica de "esto parece codigo".
+ *
+ * Solo las funciones que viven en la ROM (0x08000000+). Las que corren en
+ * IWRAM se copian desde la ROM al arrancar, asi que sus bytes de origen
+ * tambien estan en el archivo, pero esa correspondencia no esta en el CSV
+ * y adivinarla seria exactamente la clase de suposicion que en este
+ * proyecto ya costo varios bugs. Quedan sin cubrir, y por eso el aviso es
+ * un aviso y no un rechazo. */
+static const ModCodeRange DISPATCH_ROM_CODE_RANGES[] = {{
+{entries}}};
+
+const ModCodeRange *mod_lifted_code_ranges(int *count) {{
+    if (count) {{
+        *count = (int)(sizeof(DISPATCH_ROM_CODE_RANGES) /
+                       sizeof(DISPATCH_ROM_CODE_RANGES[0]));
+    }}
+    return DISPATCH_ROM_CODE_RANGES;
+}}
+"""
+
+
+ROM_BASE = 0x08000000
+
+
 def load_known_functions() -> list[int]:
     with open(FUNCTIONS_CSV, newline="") as f:
         return sorted(int(row["address"], 16) for row in csv.DictReader(f))
 
 
+def load_rom_code_ranges() -> list[tuple[int, int]]:
+    """Rangos (offset_inicio, offset_fin) de las funciones de la ROM.
+
+    Se funden los solapados: symbols/functions.csv tiene solapes conocidos
+    (puntos de entrada secundarios que comparten cuerpo), y un rango
+    duplicado solo hace mas lenta la consulta.
+    """
+    spans: list[tuple[int, int]] = []
+    with open(FUNCTIONS_CSV, newline="") as f:
+        for row in csv.DictReader(f):
+            addr = int(row["address"], 16)
+            if addr < ROM_BASE:
+                continue  # vive en IWRAM, ver el comentario del template
+            size = int(row["size_bytes"])
+            if size <= 0:
+                continue
+            start = addr - ROM_BASE
+            spans.append((start, start + size))
+    spans.sort()
+    merged: list[tuple[int, int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def main() -> int:
     addresses = load_known_functions()
+    ranges = load_rom_code_ranges()
 
     declarations = []
     entries = []
@@ -213,7 +280,15 @@ def main() -> int:
         smc_rows = [f"    UINT32_C(0x{a:08x})," for a in sorted(SELF_MODIFYING)]
         f.write(SMC_TEMPLATE.format(entries="\n".join(smc_rows) + "\n",
                                     count=len(SELF_MODIFYING)))
+        range_rows = [
+            f"    {{UINT32_C(0x{start:08x}), UINT32_C(0x{end:08x})}},"
+            for start, end in ranges
+        ]
+        f.write(RANGES_TEMPLATE.format(entries="\n".join(range_rows) + "\n"))
 
+    cubierto = sum(end - start for start, end in ranges)
+    print(f"{OUT_PATH}: {len(ranges)} rango(s) de codigo de ROM "
+          f"({cubierto} bytes) para el aviso del motor de mods.")
     print(f"{OUT_PATH}: {len(entries)}/{len(addresses)} funciones registradas "
           f"({missing} todavia sin liftear -- correr lift_all.py para completarlas).")
     for addr, motivo in sorted(SELF_MODIFYING.items()):

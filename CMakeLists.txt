@@ -620,6 +620,27 @@ else()
 endif()
 add_test(NAME cheat COMMAND test_cheat)
 
+add_executable(test_mod
+    tests/runtime/test_mod.c
+    src/runtime/bus.c
+    src/runtime/mod.c
+    src/runtime/dma.c
+    src/runtime/cycle_hook.c
+    src/runtime/save.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+    src/runtime/audio.c
+)
+target_include_directories(test_mod PRIVATE src/runtime)
+target_compile_definitions(test_mod PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_mod PRIVATE /W4)
+else()
+    target_compile_options(test_mod PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME mod COMMAND test_mod)
+
 add_executable(test_audio
     tests/runtime/test_audio.c
     src/runtime/bus.c
@@ -758,6 +779,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
     add_executable(test_boot
         tests/runtime/test_boot.c
         src/runtime/bus.c
+        src/runtime/mod.c
         src/runtime/dma.c
         src/runtime/save.c
         src/runtime/irq.c
@@ -807,6 +829,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/platform/font.c
         src/platform/menu.c
         src/runtime/cheat.c
+        src/runtime/mod.c
         src/runtime/bus.c
         src/runtime/dma.c
         src/runtime/save.c

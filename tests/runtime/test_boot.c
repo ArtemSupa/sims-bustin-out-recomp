@@ -32,6 +32,7 @@
 
 #include "cpu.h"
 #include "bus.h"
+#include "mod.h"
 #include "bios.h"
 #include "scheduler.h"
 #include "dispatch_hook.h"
@@ -391,6 +392,25 @@ int main(void) {
     if (!ok) {
         printf("FAIL: bus_init no pudo cargar %s\n", ROM_PATH);
         return 1;
+    }
+
+    /* Mods: la misma cadena que usa sims_play (src/platform/sdl_platform.c),
+     * para poder VERIFICAR un mod sin ventana -- se corre el boot con el
+     * parche puesto y se compara el framebuffer contra el de sin parche.
+     * Sin esto, la unica forma de saber si un mod funciona seria que el
+     * usuario lo mire, y eso no es una prueba repetible. */
+    const char *mods_path = getenv("BOOT_MODS");
+    if (mods_path && mods_path[0]) {
+        int n_rangos = 0;
+        const ModCodeRange *rangos = mod_lifted_code_ranges(&n_rangos);
+        mod_set_code_ranges(rangos, n_rangos);
+        int n = mod_load_file(mods_path);
+        if (n > 0) {
+            printf("mods: %d cargados de %s\n", n, mods_path);
+            mod_apply_all();
+        } else {
+            printf("mods: %s no aporto ningun mod (n=%d)\n", mods_path, n);
+        }
     }
 
     const char *wav_path = getenv("BOOT_AUDIO_WAV");

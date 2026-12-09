@@ -9875,3 +9875,108 @@ aunque INSUFICIENTE para el objetivo final.
 (`probe_both.gdb`, `battery_recheck.gdb`) usados y borrados (scratch,
 no commiteados) -- reconstruibles facil desde esta entrada si hace
 falta repetir la medicion.
+## 2026-12-09 — Motor de mods: se parchean los DATOS de la ROM, y el codigo se avisa
+
+**Decision:** un mod es un parche a la copia de la ROM que vive en
+memoria, aplicado una sola vez en `platform_init()` (despues de
+`bus_init()`, antes del primer frame). Formatos: un `.txt` editable a
+mano e IPS. La lista de mods es un archivo explicito
+(`rom/sims_mods.txt`), no una carpeta que se escanea.
+
+**Por que un parche a la ROM y no otra cosa.** El juego lee todos sus
+datos por el bus, de `g_rom`, cada vez que los necesita. Cambiar
+`g_rom` es, desde el punto de vista del juego, indistinguible de que la
+ROM siempre hubiera sido asi: no hay capa de indireccion, no hay costo
+por frame, y no hay ningun caso especial por direccion en el runtime. Es
+el mecanismo que ya existia; solo faltaba una puerta para escribirlo.
+
+Esa puerta es `bus_rom_write()`, y esta SEPARADA del camino normal a
+proposito. `mem_write*` sigue ignorando toda escritura a la ventana de
+ROM, igual que el hardware real, y asi tiene que seguir: si el juego
+escribe ahi es un bug nuestro y queremos que se note. Con la excepcion
+en una funcion aparte, se puede auditar con un grep en vez de quedar
+escondida como un `if` dentro de `mem_write8()`.
+
+**La limitacion, que es la parte importante.** Esto es una recompilacion
+estatica. El codigo ARM ya se tradujo a C y se compilo dentro del
+ejecutable; en runtime nadie vuelve a leer esos bytes. Entonces un parche
+sobre codigo lifteado se aplica sin dar error y no hace absolutamente
+nada.
+
+Ese es el peor modo de fallar que podria tener esta funcion: silencioso.
+Quien lo intente va a revisar su parche durante horas. Por eso
+`mod_apply_all()` lo AVISA, usando los limites reales de
+`symbols/functions.csv` -- los mismos con los que se tradujo cada
+funcion, no una heuristica de "esto parece codigo".
+`tools/lifter/gen_dispatch_table.py` los emite en la tabla generada (461
+rangos, 50766 bytes de codigo de ROM), y
+`mod_set_code_ranges()`/`mod_lifted_code_ranges()` los conectan.
+
+El parche se aplica IGUAL, solo con el aviso. Rechazarlo seria peor: en
+este proyecto ya aparecieron varias funciones con los limites mal puestos
+(ver "metadatos de funcion mal puestos" en PROGRESS.md), y un dato que
+caiga dentro de un rango mal delimitado tiene que poder parchearse.
+
+Y el aviso es observable (`mod_last_code_bytes()`), no solo un mensaje por
+stderr. Un aviso que un test no puede mirar no es parte del contrato: es
+una esperanza. Esto salio de un warning de formato del compilador que
+delato que esa rama no la ejecutaba ningun test.
+
+**Alternativas descartadas:**
+
+- *Leer una carpeta `mods/`.* Enumerar un directorio no se puede escribir
+  en C portable (`dirent.h` es POSIX, no existe en MSVC), y sacarlo a
+  `src/platform/` moveria la decision de QUE se aplica y EN QUE ORDEN
+  fuera del motor, donde no se puede testear. Con una lista explicita el
+  orden es el mismo en cada arranque y en cualquier maquina.
+- *Un overlay en la lectura* (`mem_read` consulta una tabla de parches).
+  Agrega una comparacion en el camino mas caliente del programa para
+  conseguir exactamente el mismo resultado observable, y permitiria
+  prender y apagar mods en caliente -- que de todas formas no sirve,
+  porque el juego ya copio a RAM lo que iba a usar.
+- *Soportar el truncado extendido del IPS.* Agrandar o recortar la ROM no
+  significa nada cuando el codigo ya esta compilado. Se ignora con un
+  aviso.
+
+**Que se puede modificar hoy, medido y no supuesto.** Se busco cada
+trozo de la paleta y de la VRAM vivas dentro de la ROM:
+
+- **Paletas: SI.** Los 512 bytes de la paleta de fondo del menu principal
+  estan verbatim en el offset `0x0eefcce`, los 512 iguales.
+- **Graficos (tiles): NO directamente.** Cero trozos de los 98304 bytes de
+  VRAM viva aparecen en la ROM: estan comprimidos. Se descomprimen por SWI
+  del BIOS, que nuestro runtime implementa, asi que un parche
+  RECOMPRIMIDO funcionaria -- falta un compresor LZ77 en `tools/`.
+- **Texto: NO todavia.** No hay una sola string del juego en ASCII en los
+  16 MB (se probaron "Sims", "Maxis", "Tutorial", "New Game", "Espanol",
+  etc.). Esta en otra codificacion o comprimido; es un trabajo de
+  analisis aparte.
+
+`tools/mods/paleta.py` automatiza el camino que si funciona: `buscar`
+toma un volcado de paleta de `BOOT_TRACE_OUT_DIR` y dice en que offset de
+la ROM esta cada banco; `hacer` lee esa paleta y escribe el mod con el
+efecto pedido.
+
+**Verificacion (el mod de demostracion, medido en el framebuffer).** Un
+intercambio de rojo y azul sobre los 256 colores del bloque de
+`0x08eefcce`, corriendo `test_boot` 640 frames hasta el menu principal con
+y sin el parche:
+
+- 36415 de 38400 pixeles distintos (94,8%)
+- de esos, **36415 son EXACTAMENTE un intercambio R<->B y 0 no lo son**
+- 70 de 256 colores de la paleta viva cambiaron, los mismos 70 que la
+  herramienta dijo que iba a cambiar
+
+Que el 100% de las diferencias sea exactamente la transformacion pedida es
+lo que distingue "el mod funciona" de "algo cambio en la pantalla".
+
+**Donde viven los archivos del jugador.** `rom/sims_mods.txt`, junto al
+`.sav`, la configuracion y los cheats, por la misma razon de la entrada
+anterior: la ruta se deriva de la ROM y no del directorio actual. Un
+`parche = archivo.ips` se resuelve relativo al directorio de la lista, no
+al cwd.
+
+**No se commitea ningun archivo de mod** (`.gitignore`: `sims_mods.txt`,
+`*.ips`). Una paleta modificada es la paleta original con unos bits
+cambiados, o sea datos de la ROM: CLAUDE.md principio 5. Las herramientas
+si van al repo.

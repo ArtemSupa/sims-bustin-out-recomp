@@ -29,6 +29,27 @@ int bus_init(const char *rom_path);
  * valido para un bus_init() posterior (ej. entre tests). */
 void bus_shutdown(void);
 
+/* ------------------------------------------------------------------ */
+/* Acceso directo a la copia de la ROM (solo para el motor de mods)     */
+/* ------------------------------------------------------------------ */
+/* Tamano real del archivo de ROM cargado, 0 si no hay ninguno. */
+uint32_t bus_rom_size(void);
+
+/* Copia `length` bytes desde `offset` de la ROM a `out`. Devuelve 1 si
+ * entro completo dentro de la ROM, 0 si no (y no copia nada). */
+int bus_rom_read(uint32_t offset, uint8_t *out, uint32_t length);
+
+/* Escribe `length` bytes de `data` en `offset` de la ROM EN MEMORIA.
+ * Devuelve 1 si entro completo, 0 si no (y no escribe nada).
+ *
+ * El camino normal (mem_write*) ignora toda escritura a la ventana de
+ * ROM, igual que el hardware real, y asi tiene que seguir. Esta es la
+ * UNICA excepcion y existe para src/runtime/mod.c, que la llama una vez
+ * al arrancar antes de ejecutar nada. Esta separada a proposito, para que
+ * la excepcion se pueda auditar con un grep en vez de quedar escondida
+ * como un caso especial dentro de mem_write8(). */
+int bus_rom_write(uint32_t offset, const uint8_t *data, uint32_t length);
+
 /* Marca bits de IF (0x04000202) como pendientes -- usada SOLO por
  * periféricos de hardware (PPU/timers/DMA/etc., ver src/runtime/irq.c),
  * nunca por código de juego lifteado. Es un mecanismo distinto de un

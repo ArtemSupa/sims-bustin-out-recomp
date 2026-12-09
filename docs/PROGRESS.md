@@ -2,6 +2,96 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-09) — Mods: funcionan sobre los DATOS de la ROM, verificado en el framebuffer
+
+Hay motor de mods. Un mod parchea la copia de la ROM que vive en memoria,
+una sola vez al arrancar, antes del primer frame. Formatos: un `.txt`
+editable a mano e **IPS** (el estandar, para poder usar parches y
+herramientas que ya existen). La lista va en `rom/sims_mods.txt`.
+
+```
+[Menu principal en azul]
+activo = 1
+08eefcce = 1F 7C 00 01 04 80
+
+[Un mod grande que vive en su propio archivo]
+activo = 1
+parche = graficos_nuevos.ips
+```
+
+**Mod de demostracion verificado:** intercambio de rojo y azul en los 256
+colores de la paleta del menu principal. Corriendo `test_boot` 640 frames
+con y sin el parche:
+
+- 36415 de 38400 pixeles distintos (94,8%)
+- de esos, **36415 son EXACTAMENTE un intercambio R<->B, y 0 no lo son**
+- 70 de 256 colores de la paleta viva cambiaron: los mismos 70 que la
+  herramienta anuncio
+
+Que el 100% de las diferencias sea exactamente la transformacion pedida es
+lo que separa "el mod funciona" de "algo cambio en la pantalla".
+
+### Que se puede modificar hoy (medido, no supuesto)
+
+Se busco cada trozo de paleta y de VRAM vivas dentro de los 16 MB de ROM.
+
+| Contenido | Se puede? | Por que |
+|---|---|---|
+| **Paletas** | **SI** | Guardadas sin comprimir. La del menu principal esta verbatim en `0x08eefcce`, 512/512 bytes iguales |
+| Graficos (tiles) | No directamente | Cero trozos de los 98304 bytes de VRAM viva aparecen en la ROM: estan comprimidos. Se descomprimen por SWI del BIOS, que ya implementamos, asi que un parche RECOMPRIMIDO funcionaria -- falta un compresor LZ77 en `tools/` |
+| Texto | No todavia | Ni una string del juego en ASCII en los 16 MB (se probaron "Sims", "Maxis", "Tutorial", "New Game", "Espanol"...). Otra codificacion o comprimido: es analisis aparte |
+| Codigo | **No, y nunca** | Ya esta traducido a C y compilado. En runtime nadie lee esos bytes |
+
+Ese ultimo punto es el que mas facil hace perder tiempo, porque falla en
+silencio: el parche carga, no da error, y el juego se comporta igual. Por
+eso el motor **lo avisa al arrancar**, con los limites reales de
+`symbols/functions.csv` (461 rangos, 50766 bytes) que ahora emite
+`gen_dispatch_table.py`. No es una heuristica.
+
+Detalle real: un parche sobre codigo que todavia corre **interpretado** si
+funciona (el interprete lee de la memoria viva). Pero es inservible como
+base: en cuanto esa funcion se liftea, el mod se apaga solo.
+
+### Herramientas
+
+`tools/mods/paleta.py` automatiza el camino que funciona:
+
+```
+# 1. de donde sale la paleta de esta pantalla?
+python tools/mods/paleta.py buscar /tmp/tr/frame600_palram.bin
+
+# 2. armar el mod
+python tools/mods/paleta.py hacer 00eefcce --colores 256 --efecto rb \
+       --salida rom/sims_mods.txt
+```
+
+`buscar` compara banco por banco contra la ROM, y **extiende** cada bloque
+encontrado hacia los bancos vecinos casi uniformes: buscarlos solos daria
+miles de falsos positivos, pero pegados a un bloque ya ubicado su posicion
+se deduce y solo queda comprobarla. Asi el bloque del menu principal pasa
+de 192 a los 512 bytes reales. Efectos: `rb`, `gris`, `invertir`,
+`tinte:R,G,B`.
+
+Ningun archivo de mod se commitea (`.gitignore`): una paleta modificada
+son datos de la ROM. Las herramientas si.
+
+### Estado
+
+146/146 tests (nuevo `test_mod`: parche que llega al bus, aviso de codigo,
+texto con errores, IPS con RLE y truncado, ida y vuelta de guardado).
+
+### Proximos pasos
+
+1. **Que el usuario vea el mod de demostracion.** Ya esta puesto y activo
+   en `rom/sims_mods.txt`.
+2. **Mods en el menu de ESC**, para prender y apagar sin editar el
+   archivo. Con el aviso de que se aplica al reiniciar: un mod ya leido no
+   se puede sacar en caliente.
+3. **Compresor LZ77** en `tools/`, que es lo que destraba los mods de
+   graficos -- el salto mas grande en lo que se puede modificar.
+4. Los 130 de 132 funciones que la sesion real del usuario interpreto y
+   siguen sin liftear.
+
 ## (2026-12-08) — Dos bugs del usuario: ventana que salta de monitor, y configuracion en dos archivos
 
 El usuario reporto los dos con la duda de si eran bugs. **Los dos lo eran.**

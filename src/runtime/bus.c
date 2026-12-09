@@ -172,6 +172,37 @@ void bus_shutdown(void) {
     g_rom_size = 0;
 }
 
+uint32_t bus_rom_size(void) {
+    return g_rom ? g_rom_size : 0;
+}
+
+int bus_rom_read(uint32_t offset, uint8_t *out, uint32_t length) {
+    if (!g_rom || !out) { return 0; }
+    if (length == 0) { return 1; }
+    if (offset > g_rom_size || length > g_rom_size - offset) { return 0; }
+    memcpy(out, &g_rom[offset], (size_t)length);
+    return 1;
+}
+
+/* Escribe la copia de la ROM que vive en memoria. El camino normal de
+ * escritura (mem_write8 y companía) IGNORA cualquier escritura a la
+ * ventana de ROM, como el hardware real, y tiene que seguir haciendolo:
+ * si el juego escribe ahi es un bug nuestro y queremos que se note, no
+ * que corrompa datos en silencio.
+ *
+ * Esta funcion es la unica puerta para cambiarla, y existe para el motor
+ * de mods (src/runtime/mod.c), que la usa UNA vez al arrancar, antes de
+ * ejecutar nada. Esta aparte justamente para que la excepcion sea
+ * explicita y auditable con un grep, en vez de aflojar la regla en el
+ * camino comun. */
+int bus_rom_write(uint32_t offset, const uint8_t *data, uint32_t length) {
+    if (!g_rom || !data) { return 0; }
+    if (length == 0) { return 1; }
+    if (offset > g_rom_size || length > g_rom_size - offset) { return 0; }
+    memcpy(&g_rom[offset], data, (size_t)length);
+    return 1;
+}
+
 /* Resuelve una direccion a un puntero dentro de alguna region real,
  * aplicando el espejado de hardware documentado en GBATEK. NULL si cae
  * en una zona sin region mapeada (lee 0, ignora escrituras) o en una

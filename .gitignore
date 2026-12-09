@@ -55,3 +55,10 @@ captura_*.bmp
 # Volcados de RAM (F11) y el estado del buscador de memoria.
 volcado_*.bin
 busqueda.json
+
+# Lista de mods del jugador, y los parches que haga. Un .txt de mod
+# contiene BYTES DE LA ROM (una paleta modificada es la paleta original
+# con unos bits cambiados), asi que no puede ir al repo: CLAUDE.md
+# principio 5. Las HERRAMIENTAS para hacerlos si van (tools/mods/).
+sims_mods.txt
+*.ips
