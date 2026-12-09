@@ -2,6 +2,51 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — CONFIRMADO POR EL USUARIO: audio bien, mision del bar pasada, sin crashes
+
+Reporte textual, con teclado fisico, que es la unica confirmacion que vale
+en este proyecto: *"jugue varios minutos, pase la mision del bar e incluso
+jugue mas alla y no hubo ningun crash ni error visual ni nada"*.
+
+Eso cierra las dos cosas que se trabajaron hoy:
+
+- **Audio**: suena bien. Eran tres bugs distintos -- el contenido del buffer
+  (una entrada espuria del CSV cortaba la rutina que rebobina el DMA), el
+  ritmo del anillo de SDL (arrancaba vacio), y codigo automodificante (el
+  one-shot que programa el periodo real del reloj de muestreo).
+- **El crash "al entrar al bar"**: el salto de cola del mezclador de Krawall
+  traducido como llamada. El usuario paso ese punto exacto y siguio jugando.
+
+Sobre el estado del proyecto: es el punto mas lejano que alcanzo nunca, y a
+diferencia de reportes anteriores esta **confirmado por el usuario en la
+sesion**, no inferido de que el proceso siguiera vivo. Arranque, idioma,
+titulo, menu, creacion de personaje completa, jugabilidad con HUD, audio, y
+al menos una mision completada.
+
+### Proximo paso mas valioso
+
+Los **cuatro saltos de cola que quedan** (`tools/analysis/audit_tail_jumps.py`
+los lista). Son los unicos crashes latentes conocidos Y localizados, y dos
+de ellos se ejecutaron de verdad en la partida del usuario sin abortar:
+
+```
+func_08001b5c -> 0x0802C004      SE EJECUTO
+func_08014b40 -> 0x08014834      SE EJECUTO
+func_080157d0 -> 0x0801600C
+func_0804511c -> 0x08047904
+```
+
+Para cada uno hay que delimitar la funcion que CONTIENE el destino -- no
+sembrar el destino, que repetiria el error de "entrada espuria" arreglado
+hoy -- y despues poner el `RANGE_OVERRIDES`.
+
+Despues de eso, por orden: los despachos a la zona de pila de IWRAM, el
+alpha blending (`BLDCNT=0x1042`), y limpiar las entradas espurias del CSV
+que ensucian el balance de pila.
+
+---
+
+
 ## (2026-12-08) — AUDIO CONFIRMADO POR EL USUARIO. Y un salto de cola traducido como llamada: el crash "al entrar al bar"
 
 **El usuario confirmo que el audio se escucha bien.** Cierra el tema que
