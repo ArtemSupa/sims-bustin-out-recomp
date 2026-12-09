@@ -2,6 +2,120 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — Un salto de cola traducido como llamada: el crash "al entrar al bar"
+
+El usuario confirmo que **el audio ya se escucha bien** y reporto un crash
+nuevo: *"estuve jugando artos minutos y crasheo en la mision de recoger los
+pollos del tio Palurdete al entrar al bar"*.
+
+El bat de grabar dejo todo lo necesario: `traces/partida.log` con el motivo
+y `traces/partida.csv` con 25.430 filas de input. Las dos ultimas lineas del
+log eran el diagnostico completo:
+
+```
+interp: 0x030007DC (arm) no esta lifteada -- se interpreta
+scheduler_wait_vblank: REENTRADA detectada -- un IRQ en servicio intento
+  esperar OTRO VBlank desde adentro
+```
+
+### La forma del bug
+
+`0x030007DC` no es una funcion: esta **28 bytes dentro** de `FUN_030007c0`.
+Y el que salta ahi es `func_030008a4`, con un `dispatch_call` a una
+direccion constante. Los dos son variantes del mezclador de Krawall:
+
+```
+FUN_030007c0                       <- entrada A
+    stmdb sp!,{r4-r11,lr}              prologo propio
+    ldrb r3,[r0,#0x1e]                 una variante del parametro
+    ...
+  cuerpo_compartido:                   <- 0x030007DC
+    ...
+    ldmia sp!,{r4-r11,lr}; bx lr       epilogo UNICO
+
+FUN_030008a4                       <- entrada B
+    stmdb sp!,{r4-r11,lr}              su PROPIO prologo
+    ldrb r3,[r0,#0x1f]                 la OTRA variante del parametro
+    add r1,r1,#8
+    add lr,r5,#1                       <-- usa lr como SCRATCH
+    b cuerpo_compartido                <-- SALTO, no llamada
+```
+
+El lifter emitia ese `b` como `dispatch_call(0x030007dc)` + `return`. Para
+una LLAMADA estaria bien; para un SALTO rompe en dos pasos:
+
+1. La direccion es interior a otra funcion, asi que no esta en la tabla de
+   despacho y cae al interprete.
+2. El interprete corta cuando el PC vuelve al `lr` **que tenia al entrar**.
+   Pero el cuerpo compartido termina restaurando el `lr` REAL (el que
+   guardo el prologo de la entrada B), y esta rutina **pisa `lr` como
+   scratch justo antes del salto** (`add lr,r5,#1`). O sea que el `bx lr`
+   del epilogo no se reconoce como retorno: el interprete **sigue
+   ejecutando el codigo del llamador**, y del llamador del llamador, hasta
+   chocar con alguna guarda. En la partida del usuario choco con la de
+   reentrada de VBlank y aborto.
+
+Al principio se atribuyeron a este bug las direcciones raras que aparecen
+en el log (`0x03007160`, `0x03005E60`, `0x03002A20`, todas en la zona de
+PILA de IWRAM). **Es falso, y se comprobo midiendo**: aparecen IGUAL en una
+corrida antes y despues del arreglo. Son un problema distinto y anterior,
+todavia sin diagnosticar -- despachos a la zona de pila que no abortan, pero
+que no pueden estar bien.
+
+### La decision
+
+Dos entradas en `RANGE_OVERRIDES` de `tools/lifter/lift_all.py` que abarquen
+el cuerpo compartido ADEMAS de la entrada alternativa:
+
+```python
+0x03000684: (0x03000604, 0x030006a4),
+0x030008a4: (0x030007c0, 0x030008c8),
+```
+
+Con eso el salto queda DENTRO de la funcion generada y se emite como un
+`goto`: ni dispatch, ni interprete, ni `lr` de por medio. Mismo mecanismo
+que el cluster de descompresion que ya estaba en esa tabla.
+
+Alternativa descartada: hacer que el lifter distinga `b` de `bl` y emita un
+`goto` a una funcion vecina. No se puede expresar en C entre funciones
+distintas, y "pegar" los cuerpos es exactamente lo que ya hace
+`RANGE_OVERRIDES`.
+
+### Herramienta nueva, porque buscarlo a mano es caro
+
+`tools/analysis/audit_tail_jumps.py` encuentra toda esta clase de una:
+despachos a una direccion CONSTANTE que no es un punto de entrada
+registrado. Sobre las 533 funciones habia **seis**; las dos de arriba son
+las unicas cuyo destino cae en una funcion conocida, asi que son las dos que
+se pudieron arreglar ya.
+
+**Quedan cuatro pendientes**, con el destino en codigo todavia sin
+delimitar:
+
+```
+func_08001b5c -> 0x0802C004      alcanzada en la partida del usuario
+func_08014b40 -> 0x08014834      alcanzada en la partida del usuario
+func_080157d0 -> 0x0801600C
+func_0804511c -> 0x08047904
+```
+
+Las dos primeras se ejecutaron de verdad y **no** crashearon, que encaja con
+el mecanismo: traducir un salto de cola como llamada solo explota si el `lr`
+que ve el interprete no es el de retorno. Igual son fragiles por
+construccion. Para arreglarlas hay que delimitar primero la funcion que
+contiene cada destino (`discover_and_lift.py`) y recien despues poner el
+rango.
+
+### Nota sobre el repro
+
+La secuencia grabada **no** reproduce el crash: `test_boot` completa los
+56.000 frames. Era esperable -- 15 minutos de juego son muy sensibles al
+frame exacto de cada tecla, y el crash depende de que el juego llegue a esa
+variante del mezclador. El valor del CSV grabado estuvo en otra parte: dice
+cuales caminos se ejecutaron de verdad, y asi se supo que dos de los cuatro
+pendientes son reales y no teoricos.
+
+
 ## 2026-12-08 — Código automodificante: el handler de audio corre INTERPRETADO a propósito
 
 El usuario, despues del arreglo del ritmo: *"lo probe con el bat y sigue

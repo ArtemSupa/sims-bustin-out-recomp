@@ -53,6 +53,44 @@ GENERATED_DIR = ROOT / "generated"
 # hace que la funcion C generada siga entrando por la direccion real
 # aunque el rango exportado arranque antes).
 RANGE_OVERRIDES: dict[int, tuple[int, int]] = {
+    # Los dos puntos de entrada ALTERNATIVOS del mezclador de Krawall
+    # (2026-12-08, encontrados persiguiendo un crash que reporto el usuario
+    # "al entrar al bar" despues de ~15 minutos de juego).
+    #
+    # Forma real de los dos, identica:
+    #
+    #     FUN_03000604 / FUN_030007c0   <- entrada A
+    #         stmdb sp!,{...}                 prologo propio
+    #         ldrb r3,[r0,#0x1e]              una variante del parametro
+    #         ...
+    #       cuerpo_compartido:                <- 0x0300061c / 0x030007dc
+    #         ...
+    #         ldmia sp!,{...}; bx lr          epilogo UNICO
+    #
+    #     FUN_03000684 / FUN_030008a4   <- entrada B
+    #         stmdb sp!,{...}                 su PROPIO prologo
+    #         ldrb r3,[r0,#0x1f]              la OTRA variante del parametro
+    #         add r1,r1,#8
+    #         b cuerpo_compartido             <- salto, NO llamada
+    #
+    # El lifter traducia ese `b` como `dispatch_call(<direccion>)`, y la
+    # direccion es interior a la otra funcion, asi que no esta en la tabla
+    # de despacho y caia al interprete. Ahi se rompe de verdad: el cuerpo
+    # compartido termina con `ldmia sp!,{...}` que restaura el `lr` REAL
+    # (el que guardo el prologo de la entrada B), pero el interprete corta
+    # cuando el PC vuelve al `lr` QUE TENIA AL ENTRAR -- y esa rutina usa
+    # `lr` como scratch justo antes del salto (`add lr,r5,#1`). O sea que
+    # el `bx lr` del epilogo no se reconoce como retorno y el interprete
+    # SIGUE ejecutando el codigo del llamador, y del llamador del llamador,
+    # hasta chocar con alguna guarda. En la partida del usuario choco con
+    # la de reentrada de VBlank (un IRQ en servicio no puede esperar otro
+    # VBlank) y aborto.
+    #
+    # Con el rango, el salto queda DENTRO de la funcion generada y se emite
+    # como un `goto`: ni dispatch ni interprete ni `lr` de por medio.
+    # Mismo mecanismo que el cluster de descompresion de abajo.
+    0x03000684: (0x03000604, 0x030006a4),
+    0x030008a4: (0x030007c0, 0x030008c8),
     # FUN_03000004 (la rutina de REINICIO del DMA de sonido de Krawall,
     # 2026-12-08): su cuerpo real son 76 bytes de ARM, 0x03000004 a
     # 0x0300004c (`bx lr`), y hace exactamente esto -- incrementar un

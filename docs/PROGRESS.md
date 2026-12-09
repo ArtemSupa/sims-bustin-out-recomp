@@ -2,6 +2,115 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — AUDIO CONFIRMADO POR EL USUARIO. Y un salto de cola traducido como llamada: el crash "al entrar al bar"
+
+**El usuario confirmo que el audio se escucha bien.** Cierra el tema que
+abrio esta sesion: eran tres bugs (contenido, ritmo y codigo
+automodificante), y hoy la musica y los efectos suenan.
+
+En la misma partida reporto un crash nuevo: *"estuve jugando artos minutos y
+crasheo en la mision de recoger los pollos del tio Palurdete al entrar al
+bar"*.
+
+### El bat de grabar hizo exactamente lo que tenia que hacer
+
+`traces/partida.log` traia el motivo y `traces/partida.csv` 25.430 filas de
+input. Las dos ultimas lineas del log eran el diagnostico entero:
+
+```
+interp: 0x030007DC (arm) no esta lifteada -- se interpreta
+scheduler_wait_vblank: REENTRADA detectada
+```
+
+### La causa
+
+`0x030007DC` no es una funcion: esta **28 bytes dentro** de `FUN_030007c0`.
+Son las dos variantes del mezclador de Krawall, con la forma clasica de
+"cola compartida": dos entradas con prologos propios (una lee el parametro
+en `+0x1e`, la otra en `+0x1f`) que terminan saltando a UN cuerpo comun.
+
+El lifter emitia ese `b` como `dispatch_call(0x030007dc)` + `return`. Para
+una llamada estaria bien; para un salto rompe en dos pasos: la direccion es
+interior a otra funcion (no esta en la tabla, cae al interprete), y el
+interprete corta cuando el PC vuelve al `lr` **que tenia al entrar** -- pero
+la rutina **pisa `lr` como scratch justo antes del salto** (`add lr,r5,#1`).
+Asi que el `bx lr` del epilogo no se reconoce como retorno y el interprete
+sigue ejecutando el codigo del llamador, y del llamador del llamador, hasta
+chocar con una guarda. Choco con la de reentrada de VBlank.
+
+**Correccion:** al principio se atribuyeron a este bug las direcciones raras
+del log (`0x03007160`, `0x03005E60`, `0x03002A20`, todas en la zona de PILA
+de IWRAM). Medido: aparecen IGUAL antes y despues del arreglo, asi que son
+un problema distinto y anterior. Siguen sin diagnosticar -- no abortan, pero
+despachar a la zona de pila no puede estar bien. (`0x03007160` ya estaba
+anotada como "vista una vez, sin investigar" desde hace sesiones.)
+
+### El arreglo
+
+Dos `RANGE_OVERRIDES` que abarcan el cuerpo compartido ademas de la entrada
+alternativa, asi el salto queda dentro de la funcion generada y sale como un
+`goto`:
+
+```python
+0x03000684: (0x03000604, 0x030006a4),
+0x030008a4: (0x030007c0, 0x030008c8),
+```
+
+Verificado: los dos `dispatch_call` desaparecieron y quedaron
+`goto L_0300061c` / `goto L_030007dc`. 142/142 tests.
+
+### Herramienta nueva: `tools/analysis/audit_tail_jumps.py`
+
+Encuentra toda esta clase de una sola corrida (despachos a direccion
+CONSTANTE que no es punto de entrada registrado). Sobre las 533 funciones
+habia **seis**.
+
+**Quedan CUATRO pendientes**, con el destino en codigo sin delimitar:
+
+```
+func_08001b5c -> 0x0802C004      SE EJECUTO en la partida del usuario
+func_08014b40 -> 0x08014834      SE EJECUTO en la partida del usuario
+func_080157d0 -> 0x0801600C
+func_0804511c -> 0x08047904
+```
+
+Las dos primeras corrieron de verdad y NO crashearon, lo que encaja con el
+mecanismo (solo explota si el `lr` que ve el interprete no es el de
+retorno), pero son fragiles por construccion. Para arreglarlas hay que
+delimitar primero la funcion que contiene cada destino con
+`discover_and_lift.py` y recien despues poner el rango. **Es el proximo
+paso mas valioso: son los unicos crashes latentes conocidos y localizados.**
+
+### Sobre el repro
+
+La secuencia grabada **no** reproduce el crash (test_boot completa los
+56.000 frames). Era esperable: 15 minutos de juego son muy sensibles al
+frame exacto de cada tecla. El valor del CSV estuvo en otra parte -- dice
+cuales caminos se ejecutaron de verdad, y asi se supo que dos de los cuatro
+pendientes son reales y no teoricos.
+
+### Otros pendientes
+
+1. **Despachos a la zona de PILA de IWRAM** (`0x03007160`, `0x03005E60`,
+   `0x03002A20`): tres direcciones que el juego despacha y que caen entre
+   0x03002000 y 0x03008000, donde vive la pila. No abortan y se repiten
+   identicas corrida tras corrida, asi que no son basura al azar -- pero
+   ejecutar codigo desde la pila no puede estar bien. Sin diagnosticar.
+2. Alpha blending: medido `BLDCNT=0x1042` (BG1 + sprites al 50/50).
+3. El mezclador `FUN_03000b38` se automodifica (8 palabras, el shift del
+   indice de muestra pasa de `ASR #5` a `ASR #4`). Hoy coincidimos con el
+   estado vivo; si el audio alguna vez suena raro de forma que dependa de
+   la pista, mirar esto PRIMERO. Ver docs/HARDWARE.md.
+4. Balance de pila: `0x08015FDE/FF6/FFC/6002` (+4) son las entradas
+   espurias del CSV ya documentadas (etiquetas interiores de un `switch`);
+   vale limpiarlas.
+5. Los 4 canales PSG siguen sin implementar; ~127 funciones interpretadas.
+6. La escala absoluta del volumen por canal sigue sin verificar contra
+   audio real capturado.
+
+---
+
+
 ## (2026-12-08) — CODIGO AUTOMODIFICANTE: la cola de cada buffer de audio no se leia nunca
 
 El usuario: *"lo probe con el bat y sigue igual"*. Tenia razon. El arreglo
