@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
     dispatch_set_presync_hook(scheduler_presync_if_wait_primitive);
     cycle_set_tick_hook(scheduler_tick);
 
-    platform_init("The Sims: Bustin' Out (recomp)");
+    platform_init("The Sims: Bustin' Out (recomp)", rom_path);
     scheduler_set_frame_hook(platform_present_and_poll);
 
     CpuState cpu;

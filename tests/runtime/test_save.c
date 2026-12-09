@@ -164,14 +164,92 @@ int main(void) {
         check_true("pedido malformado: no crashea", 1);
     }
 
+    /* --- Persistencia en disco (.sav) --- */
+    /* Lo que el usuario reporto el 2026-12-08: "se cierra el juego y no hay
+     * nada guardado". El chip funcionaba, pero vivia solo en memoria. Lo
+     * que importa verificar es el ciclo completo: escribir, volcar, volver
+     * a arrancar limpio, cargar, y que el juego vea sus datos. */
+    {
+        const char *sav = "test_save_roundtrip.sav";
+        remove(sav);
+
+        /* Sin archivo = cartucho nuevo, y NO es un error. */
+        save_init();
+        CHECK("sin .sav: cargar no es un error, es un cartucho nuevo",
+              (uint32_t)(save_load_file(sav) == 0), 1u);
+        CHECK("cartucho nuevo: todos los bits en 1, como un chip real",
+              mem_read16(EEPROM_PORT_BASE) & 1u, 1u);
+
+        /* Recien inicializado no hay nada que volcar: volcar un chip
+         * limpio encima de un .sav bueno seria perder la partida. */
+        CHECK("chip recien inicializado: no esta sucio", (uint32_t)save_is_dirty(), 0u);
+        CHECK("sin cambios: no se toca el disco", (uint32_t)save_flush_file(sav), 0u);
+
+        /* El juego escribe. */
+        uint8_t partida[8] = {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04};
+        eeprom_write(req_buf, 0x42u, 14u, partida);
+        CHECK("tras escribir: el chip queda sucio", (uint32_t)save_is_dirty(), 1u);
+
+        CHECK("volcado a disco", (uint32_t)save_flush_file(sav), 1u);
+        CHECK("tras volcar: ya no esta sucio", (uint32_t)save_is_dirty(), 0u);
+        CHECK("volcar de nuevo sin cambios: no escribe",
+              (uint32_t)save_flush_file(sav), 0u);
+
+        /* Arranca de cero, como un proceso nuevo, y carga. */
+        save_init();
+        uint8_t vacio[8];
+        memset(vacio, 0, sizeof(vacio));
+        eeprom_read(req_buf, resp_buf, 0x42u, 14u, vacio);
+        check_true("tras save_init el chip esta limpio (control del test)",
+                   memcmp(partida, vacio, 8) != 0);
+
+        CHECK("cargado del .sav", (uint32_t)save_load_file(sav), 1u);
+        uint8_t recuperado[8];
+        memset(recuperado, 0xAA, sizeof(recuperado));
+        eeprom_read(req_buf, resp_buf, 0x42u, 14u, recuperado);
+        check_true("la partida sobrevive al ciclo escribir->volcar->cargar",
+                   memcmp(partida, recuperado, 8) == 0);
+        CHECK("recien cargado: no esta sucio", (uint32_t)save_is_dirty(), 0u);
+
+        /* Reescribir los MISMOS datos no deberia marcar sucio: si no
+         * cambio nada, no hay por que tocar el disco. Pero el contador de
+         * escrituras SI tiene que avanzar -- es lo que usa la plataforma
+         * para saber que el juego sigue en medio de una rafaga. */
+        uint64_t antes = save_write_count();
+        eeprom_write(req_buf, 0x42u, 14u, partida);
+        CHECK("reescribir lo mismo no marca sucio", (uint32_t)save_is_dirty(), 0u);
+        check_true("pero el contador de escrituras avanza igual",
+                   save_write_count() > antes);
+
+        /* Un .sav mas corto que el chip es valido: los chips de 512 bytes
+         * son reales. El resto queda en el estado de "nunca escrito". */
+        {
+            FILE *f = fopen(sav, "wb");
+            check_true("se pudo crear un .sav corto", f != NULL);
+            if (f) {
+                uint8_t chico[512];
+                memset(chico, 0x5A, sizeof(chico));
+                fwrite(chico, 1, sizeof(chico), f);
+                fclose(f);
+            }
+            save_init();
+            CHECK(".sav corto (chip de 512 bytes): se acepta",
+                  (uint32_t)save_load_file(sav), 1u);
+        }
+
+        remove(sav);
+    }
+
     bus_shutdown();
 
     if (g_failures == 0) {
         printf("OK: controlador de EEPROM real -- sondeo directo, "
                "escritura/lectura round-trip con direccionamiento de 6 y "
                "14 bits (inferido de la cantidad real de bits, sin asumir "
-               "el tamanio del chip), y pedidos malformados ignorados sin "
-               "crashear\n");
+               "el tamanio del chip), pedidos malformados ignorados sin "
+               "crashear, y la partida persistida a un .sav real (ciclo "
+               "escribir->volcar->arrancar limpio->cargar, mas los casos de "
+               "archivo ausente, sin cambios y chip de 512 bytes)\n");
         return 0;
     }
     printf("%d test(s) fallaron\n", g_failures);

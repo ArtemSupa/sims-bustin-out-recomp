@@ -16,7 +16,9 @@
 /* Crea la ventana/renderer/textura real. Aborta el proceso con un
  * mensaje si SDL no pudo inicializarse -- no hay forma razonable de
  * seguir sin una ventana en un build pensado para jugar. */
-void platform_init(const char *window_title);
+/* `rom_path` se usa para derivar la ruta del .sav de la partida
+ * (rom/baserom.gba -> rom/baserom.sav); `SIMS_SAVE` la cambia. */
+void platform_init(const char *window_title, const char *rom_path);
 
 /* Firma exacta de SchedulerFrameHook (scheduler.h): se registra
  * directo con scheduler_set_frame_hook(), se llama una vez por cada

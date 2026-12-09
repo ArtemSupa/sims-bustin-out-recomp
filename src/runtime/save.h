@@ -63,6 +63,45 @@
  * investigación resultó estar contaminada por otra causa). */
 void save_init(void);
 
+/* ------------------------------------------------------------------ */
+/* Persistencia en disco                                               */
+/* ------------------------------------------------------------------ */
+/* El contenido del chip vive en memoria; esto lo respalda en un archivo
+ * .sav real. La division de responsabilidades es a proposito: el runtime
+ * sabe QUE hay que guardar, y la capa de plataforma decide DONDE vive el
+ * archivo y CUANDO conviene volcarlo (era justamente lo que el comentario
+ * de save.c dejaba pendiente desde la Fase 4).
+ *
+ * Por que importa: el juego guarda bien en el chip, pero sin esto todo se
+ * perdia al cerrar la ventana. El usuario lo reporto tal cual: "se cierra
+ * el juego y no hay nada guardado" (2026-12-08).
+ *
+ * Formato: los 8 KB crudos del chip, sin encabezado. Es el formato que
+ * usan los emuladores para EEPROM, asi que un .sav de este recomp y uno de
+ * mGBA/BizHawk son intercambiables -- util para comparar contra hardware
+ * de referencia, que es como se verifica todo en este proyecto. */
+
+/* Carga el .sav en el chip. Si el archivo no existe, el chip queda en su
+ * estado fisico de "nunca escrito" (todos los bits en 1) y NO es un error:
+ * es exactamente lo que ve el juego con un cartucho nuevo. Devuelve 1 si
+ * cargo un archivo, 0 si no habia ninguno, -1 si habia uno pero no se pudo
+ * leer (ahi si conviene avisar: puede ser una partida del usuario). */
+int save_load_file(const char *path);
+
+/* Vuelca el chip al archivo, SOLO si hubo escrituras desde el ultimo
+ * volcado. Devuelve 1 si escribio, 0 si no habia nada que escribir, -1 si
+ * fallo. Es seguro llamarla seguido: sin cambios no toca el disco. */
+int save_flush_file(const char *path);
+
+/* 1 si hay escrituras sin volcar. */
+int save_is_dirty(void);
+
+/* Cuantas escrituras al chip hubo en total. La capa de plataforma lo usa
+ * para saber cuando la RAFAGA de escrituras del juego termino: `dirty` se
+ * queda en 1 todo el rato, asi que no sirve para medir "hace cuanto que no
+ * escribe" -- el contador si. */
+uint64_t save_write_count(void);
+
 /* True si `addr` cae en el puerto real de EEPROM (dentro de la
  * ventana de wait-state 2 de ROM -- se intercepta ANTES de caer en el
  * espejo de ROM, ver bus.c). */

@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 
 #include "save.h"
@@ -6,20 +7,85 @@
 
 /* Almacenamiento real del EEPROM -- 8 KB, el tamaño más grande real
  * documentado (chips de 512 bytes solo usan el principio). Vive en
- * memoria nada más por ahora: persistirlo a un archivo .sav real es
- * trabajo de la capa de plataforma (todavía no existe, Fase 6) y
- * depende de decisiones de producto que no corresponde asumir acá
- * (dónde vive el archivo, cuándo se vuelca a disco) -- ver
- * docs/DECISIONS.md (2026-10-19). */
+ * memoria; save_load_file()/save_flush_file() lo respaldan en un .sav
+ * real. La capa de plataforma sigue siendo la que decide DONDE vive el
+ * archivo y CUANDO volcarlo -- ver save.h. */
 #define EEPROM_STORAGE_SIZE UINT32_C(0x2000)
 static uint8_t g_eeprom_data[EEPROM_STORAGE_SIZE];
 
 static uint32_t g_pending_read_address;
 static int g_pending_read_valid = 0;
 
+/* Escrituras sin volcar a disco. Arranca en 0: un chip recien cargado (o
+ * recien inicializado) no tiene nada pendiente, y volcarlo seria pisar un
+ * .sav bueno con uno identico, nada mas que corriendo el riesgo de dejarlo
+ * a medio escribir si el proceso muere en el medio. */
+static int g_dirty = 0;
+static uint64_t g_write_count = 0;
+
 void save_init(void) {
     memset(g_eeprom_data, 0xFF, sizeof(g_eeprom_data));
     g_pending_read_valid = 0;
+    g_dirty = 0;
+}
+
+int save_is_dirty(void) {
+    return g_dirty;
+}
+
+uint64_t save_write_count(void) {
+    return g_write_count;
+}
+
+int save_load_file(const char *path) {
+    if (!path || !path[0]) {
+        return 0;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        /* No hay archivo: cartucho nuevo. No es un error. */
+        return 0;
+    }
+    /* Se lee sobre una copia y se publica entera solo si el archivo tiene
+     * el tamanio esperado: un .sav truncado a medias es peor que ninguno
+     * (el juego leeria basura como si fuera una partida). Un archivo mas
+     * chico SI se acepta, rellenando el resto con el estado de "nunca
+     * escrito": los chips de 512 bytes son reales y sus .sav son chicos. */
+    uint8_t tmp[EEPROM_STORAGE_SIZE];
+    memset(tmp, 0xFF, sizeof(tmp));
+    size_t n = fread(tmp, 1, sizeof(tmp), f);
+    int bad = ferror(f) != 0;
+    fclose(f);
+    if (bad || n == 0) {
+        return -1;
+    }
+    memcpy(g_eeprom_data, tmp, sizeof(g_eeprom_data));
+    g_pending_read_valid = 0;
+    g_dirty = 0;
+    return 1;
+}
+
+int save_flush_file(const char *path) {
+    if (!path || !path[0] || !g_dirty) {
+        return 0;
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return -1;
+    }
+    size_t n = fwrite(g_eeprom_data, 1, sizeof(g_eeprom_data), f);
+    /* fflush ANTES de cerrar y con el resultado chequeado: un fclose que
+     * falla al vaciar el buffer deja un .sav incompleto, y esto es la
+     * partida del usuario. */
+    int bad = (n != sizeof(g_eeprom_data)) || fflush(f) != 0;
+    if (fclose(f) != 0) {
+        bad = 1;
+    }
+    if (bad) {
+        return -1;
+    }
+    g_dirty = 0;
+    return 1;
 }
 
 int save_is_eeprom_port(uint32_t addr) {
@@ -85,8 +151,16 @@ void save_eeprom_dma_write(uint32_t src_addr, uint32_t count) {
             uint32_t global_bit = 2u + addr_width + byte_i * 8u + bit_i;
             v = (uint8_t)((v << 1) | request_bit_at(src_addr, global_bit));
         }
+        if (g_eeprom_data[byte_offset + byte_i] != v) {
+            g_dirty = 1;
+        }
         g_eeprom_data[byte_offset + byte_i] = v;
     }
+    /* Se cuenta el PEDIDO, no cada byte: lo que interesa es "el juego
+     * acaba de escribir", para esperar a que la rafaga termine. Se cuenta
+     * incluso si los datos eran identicos a los que ya estaban -- el juego
+     * esta en medio de una rafaga igual, y volcar ahi no tiene sentido. */
+    g_write_count++;
 
     /* Costo real del ciclo de escritura interno del chip EEPROM real
      * (GBATEK "GBA Cartridge EEPROM": borra el byte viejo y programa el

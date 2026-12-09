@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <SDL.h>
 
@@ -10,6 +11,7 @@
 #include "audio.h"
 #include "audio_ring.h"
 #include "bus.h"
+#include "save.h"
 
 #define SCALE 3
 
@@ -169,6 +171,139 @@ static void audio_open(void) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Partida guardada en disco (.sav)                                    */
+/* ------------------------------------------------------------------ */
+/* El juego guarda bien en su chip EEPROM desde la Fase 4, pero el chip
+ * vivia solo en memoria: al cerrar la ventana se perdia todo. El usuario
+ * lo reporto tal cual (2026-12-08): "se cierra el juego y no hay nada
+ * guardado".
+ *
+ * El runtime (src/runtime/save.c) sabe QUE hay que guardar; aca se
+ * deciden las dos cosas que son de plataforma:
+ *
+ * DONDE. Al lado de la ROM, con la extension cambiada por .sav
+ * (rom/baserom.gba -> rom/baserom.sav). Es la convencion de los
+ * emuladores, y tiene una ventaja concreta para este proyecto: el formato
+ * son los 8 KB crudos del chip, asi que el .sav es intercambiable con uno
+ * de mGBA/BizHawk y se puede comparar una partida nuestra contra hardware
+ * de referencia. `SIMS_SAVE=<ruta>` lo cambia, y `SIMS_SAVE=` (vacio)
+ * desactiva la persistencia.
+ *
+ * CUANDO. No en cada frame: son 8 KB y el juego escribe el chip de a
+ * rafagas (una partida son decenas de escrituras de 8 bytes seguidas). Se
+ * espera a que la rafaga TERMINE -- medio segundo sin escrituras nuevas --
+ * y recien entonces se vuelca una sola vez. Y siempre al cerrar.
+ *
+ * Por que la espera y no "al cerrar nomas": si el proceso muere de golpe
+ * (un crash, o el usuario matando la ventana) un volcado solo-al-cerrar no
+ * ocurre nunca y se pierde la partida igual. Asi, a lo sumo se pierde
+ * medio segundo de escrituras. */
+#define SAVE_FLUSH_DELAY_FRAMES 30 /* ~0,5 s a 59,73 Hz */
+
+static char g_save_path[1024];
+static int g_save_enabled = 0;
+static int g_save_idle_frames = 0;
+static uint64_t g_save_seen_writes = 0;
+
+/* Deriva la ruta del .sav de la de la ROM. Si la ROM no tiene extension,
+ * se le agrega ".sav" en vez de inventar una. */
+static void save_path_from_rom(const char *rom_path) {
+    size_t n = strlen(rom_path);
+    if (n + 5 >= sizeof(g_save_path)) {
+        g_save_path[0] = '\0';
+        return;
+    }
+    memcpy(g_save_path, rom_path, n + 1);
+    /* Se corta en el ultimo '.', pero solo si esta DESPUES del ultimo
+     * separador de directorio: una ruta como "./rom/baserom" no tiene
+     * extension y el '.' de "./" no es una. */
+    char *dot = strrchr(g_save_path, '.');
+    char *slash = strrchr(g_save_path, '/');
+    char *backslash = strrchr(g_save_path, '\\');
+    char *last_sep = slash;
+    if (!last_sep || (backslash && backslash > last_sep)) {
+        last_sep = backslash;
+    }
+    if (dot && (!last_sep || dot > last_sep)) {
+        *dot = '\0';
+    }
+    strcat(g_save_path, ".sav");
+}
+
+static void save_open(const char *rom_path) {
+    const char *env = getenv("SIMS_SAVE");
+    if (env) {
+        if (!env[0]) {
+            fprintf(stderr, "partida: persistencia DESACTIVADA (SIMS_SAVE vacio)\n");
+            return;
+        }
+        if (strlen(env) >= sizeof(g_save_path)) {
+            fprintf(stderr, "partida: la ruta de SIMS_SAVE es demasiado larga\n");
+            return;
+        }
+        strcpy(g_save_path, env);
+    } else {
+        save_path_from_rom(rom_path);
+    }
+    if (!g_save_path[0]) {
+        fprintf(stderr, "partida: no se pudo derivar la ruta del .sav\n");
+        return;
+    }
+    g_save_enabled = 1;
+
+    int r = save_load_file(g_save_path);
+    if (r == 1) {
+        fprintf(stderr, "partida: cargada de %s\n", g_save_path);
+    } else if (r == 0) {
+        fprintf(stderr, "partida: no hay %s todavia -- cartucho nuevo\n", g_save_path);
+    } else {
+        /* Hay archivo pero no se pudo leer: eso SI hay que gritarlo, puede
+         * ser la partida del usuario. Se sigue con el chip limpio en vez de
+         * abortar, pero NO se vuelca nada encima hasta que el juego
+         * escriba: pisar un .sav ilegible con uno vacio seria perderlo. */
+        fprintf(stderr, "partida: AVISO -- %s existe pero no se pudo leer; se "
+                        "arranca con el cartucho limpio\n", g_save_path);
+    }
+}
+
+/* Llamada una vez por frame. Vuelca cuando la rafaga de escrituras del
+ * juego termino, no durante. */
+static void save_tick(void) {
+    if (!g_save_enabled) {
+        return;
+    }
+    uint64_t writes = save_write_count();
+    if (writes != g_save_seen_writes) {
+        /* El juego acaba de escribir: la rafaga sigue, reiniciar la espera. */
+        g_save_seen_writes = writes;
+        g_save_idle_frames = 0;
+        return;
+    }
+    if (!save_is_dirty()) {
+        return;
+    }
+    if (++g_save_idle_frames < SAVE_FLUSH_DELAY_FRAMES) {
+        return;
+    }
+    g_save_idle_frames = 0;
+    if (save_flush_file(g_save_path) < 0) {
+        fprintf(stderr, "partida: no se pudo escribir %s\n", g_save_path);
+        /* Desactivar para no repetir el aviso en cada frame; el juego sigue
+         * andando y el chip sigue funcionando en memoria. */
+        g_save_enabled = 0;
+    }
+}
+
+static void save_close(void) {
+    if (!g_save_enabled) {
+        return;
+    }
+    if (save_flush_file(g_save_path) == 1) {
+        fprintf(stderr, "partida: guardada en %s\n", g_save_path);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Grabacion de input (SIMS_RECORD_INPUT=<ruta.csv>)                   */
 /* ------------------------------------------------------------------ */
 /* Convierte una partida real en una secuencia de input REPRODUCIBLE, en
@@ -217,12 +352,13 @@ static void record_frame(uint16_t mask) {
     fflush(g_record_file);
 }
 
-void platform_init(const char *window_title) {
+void platform_init(const char *window_title, const char *rom_path) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
         fprintf(stderr, "platform_init: SDL_Init fallo: %s\n", SDL_GetError());
         exit(1);
     }
     record_open();
+    save_open(rom_path);
     audio_open();
     g_window = SDL_CreateWindow(window_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         GBA_SCREEN_WIDTH * SCALE, GBA_SCREEN_HEIGHT * SCALE, SDL_WINDOW_SHOWN);
@@ -299,6 +435,9 @@ void platform_present_and_poll(CpuState *cpu) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_QUIT) {
+            /* La partida PRIMERO: si algo de abajo falla, lo que no se
+             * puede perder es lo que el jugador jugo. */
+            save_close();
             platform_shutdown();
             bus_shutdown();
             exit(0);
@@ -352,9 +491,16 @@ void platform_present_and_poll(CpuState *cpu) {
     if (++g_frame_count % 600u == 0u) {
         audio_report_stats();
     }
+
+    /* Vuelca la partida cuando la rafaga de escrituras del juego termino. */
+    save_tick();
 }
 
 void platform_shutdown(void) {
+    /* Idempotente: save_flush_file() no hace nada si no quedo nada sucio,
+     * asi que llamarlo aca ademas de en el SDL_QUIT es gratis y cubre
+     * cualquier otra via de salida. */
+    save_close();
     if (g_audio_device) {
         /* Desenganchar ANTES de cerrar: si el emulador siguiera
          * empujando muestras a un dispositivo cerrado, escribiria sobre

@@ -2,6 +2,84 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — La partida se guarda en disco (.sav). Dónde y cuándo
+
+El usuario, despues de confirmar que el juego es jugable: *"ya que se cierra
+el juego y no hay nada guardado"*. El chip EEPROM funcionaba desde la Fase 4,
+pero vivia solo en memoria -- `save.c` lo decia textualmente y dejaba la
+persistencia pendiente "porque depende de decisiones de producto que no
+corresponde asumir aca". Estas son esas decisiones.
+
+### Division de responsabilidades
+
+El runtime sabe QUE hay que guardar (`save_load_file`, `save_flush_file`,
+`save_is_dirty`, `save_write_count`); la capa de plataforma decide DONDE y
+CUANDO. Se mantiene asi porque el runtime no debe conocer rutas ni politicas
+de disco, igual que no conoce SDL.
+
+### DONDE: al lado de la ROM, misma base, extension .sav
+
+`rom/baserom.gba` -> `rom/baserom.sav`. Es la convencion de los emuladores, y
+tiene una ventaja concreta para este proyecto: el formato son **los 8 KB
+crudos del chip, sin encabezado**, asi que el .sav es intercambiable con uno
+de mGBA/BizHawk. Eso permite comparar una partida nuestra contra hardware de
+referencia, que es como se verifica todo aca.
+
+`SIMS_SAVE=<ruta>` lo cambia; `SIMS_SAVE=` (vacio) desactiva la persistencia.
+
+### CUANDO: cuando la rafaga de escrituras TERMINA, y al cerrar
+
+No en cada frame (son 8 KB y el juego escribe de a rafagas), y no solo al
+cerrar (si el proceso muere de golpe no se guarda nada). Se espera **medio
+segundo sin escrituras nuevas** y se vuelca una sola vez. A lo sumo se
+pierde medio segundo.
+
+Para medir "hace cuanto que no escribe" hace falta un **contador** de
+escrituras, no el flag de sucio: el flag se queda en 1 toda la rafaga. Primera
+version de este codigo usaba el flag y volcaba a mitad de rafaga; se corrigio
+antes de integrarlo.
+
+### Detalles que importan y por que
+
+- **Un .sav mas corto que 8 KB se acepta** (chips de 512 bytes son reales) y
+  el resto queda en el estado fisico de "nunca escrito" (todos los bits en 1).
+- **Un .sav ilegible NO se pisa.** Se avisa fuerte y se arranca con el chip
+  limpio, pero no se vuelca nada encima hasta que el juego escriba: pisar la
+  partida del usuario con una vacia es el peor resultado posible.
+- **Un chip recien inicializado o recien cargado no esta sucio**, asi que no
+  se vuelca. Reescribir un .sav bueno con uno identico solo agrega el riesgo
+  de dejarlo a medias.
+- **El volcado chequea `fwrite`, `fflush` Y `fclose`.** Un `fclose` que falla
+  al vaciar el buffer deja un .sav incompleto, y esto es la partida del
+  usuario.
+- Al cerrar la ventana el volcado va **primero**, antes de cerrar audio y
+  video: si algo de eso falla, lo que no se puede perder es lo que se jugo.
+
+### Savestates: NO, y el motivo es arquitectonico
+
+El usuario los pidio en la misma frase. No se pueden hacer como snapshot en
+el diseno actual, y conviene que quede escrito por que: el flujo de control
+del juego esta codificado en la **recursion de C**. `func_08000000(&cpu)`
+nunca retorna, y el frame se presenta desde decenas de llamadas de
+profundidad (via el hook de VBlank). Un savestate necesitaria guardar y
+restaurar esa pila nativa, que no se puede en C portable; guardar registros y
+memoria no alcanza.
+
+Alternativas, con su costo real:
+
+- **Correr el juego en su propia pila** (fiber/contexto propio) para poder
+  snapshotearla entera. Da savestates de verdad, pero es cirugia en el nucleo
+  del runtime y arrastra codigo por plataforma.
+- **Repeticion de input**: ya grabamos la secuencia de botones y el runtime es
+  determinista (comprobado: test_boot reproduce corridas enteras). Cargar
+  seria repetir acelerado. Portable, pero una partida de 15 minutos tarda
+  ~5 minutos en cargar: sirve de respaldo, no de quicksave.
+
+Decidido con el usuario: **primero la persistencia del guardado propio del
+juego**, que es lo que resuelve el problema que reporto. Los savestates
+quedan anotados con este obstaculo.
+
+
 ## 2026-12-08 — Un salto de cola traducido como llamada: el crash "al entrar al bar"
 
 El usuario confirmo que **el audio ya se escucha bien** y reporto un crash

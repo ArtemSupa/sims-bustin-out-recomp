@@ -37,3 +37,8 @@ __pycache__/
 # Misc OS
 .DS_Store
 Thumbs.db
+
+# Partidas guardadas (.sav): son datos del usuario, nunca van al repo.
+# El de la ROM ya queda cubierto por rom/, pero SIMS_SAVE puede ponerlo
+# en cualquier parte.
+*.sav
