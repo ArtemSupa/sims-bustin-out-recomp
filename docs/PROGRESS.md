@@ -2,6 +2,45 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — Mas opciones de configuracion; el tamanio de ventana ya no pide reiniciar
+
+El usuario confirmo que el menu anda (*"pude cambiar los botones, la
+resolucion y pude grabar y cargar dentro del juego"*) y reporto que el
+tamanio solo tomaba efecto reiniciando el .exe. Arreglado: no habia motivo
+tecnico. Lo unico que todavia pide reiniciar es prender/apagar el audio.
+
+**Opciones nuevas:** pantalla completa, mostrar FPS, escalado nitido/suave,
+velocidad del turbo (2x-16x), y tres teclas de emulador mas (turbo, pausa,
+captura de pantalla). El menu paso de 15 a 23 filas y ahora **se desplaza**
+siguiendo al cursor.
+
+**Teclas por defecto:** ESC menu, TAB turbo (mantener), P pausa, F12
+captura. ESC abre el menu SIEMPRE, aunque se reasigne.
+
+**Las capturas salen en 240x160**, sin la escala de la ventana: sirven para
+mirar pixeles y comparar contra hardware, que es como se verifica lo visual
+en este proyecto.
+
+### La leccion de esta tanda
+
+Renderizar el menu a una imagen **y mirarla** encontro dos defectos que
+ningun test de logica podia ver: una marca que chocaba con la columna de
+valores, y una linea de ayuda que se cortaba contra el borde. De ahi salio
+un test que mide cada texto contra el ancho real del panel. **Cuando algo
+es visual, hay que verlo** -- y conviene dejar la forma de verlo
+automatizada (`menu_render()` escribe en un buffer plano justamente para
+eso).
+
+### Proximos pasos
+
+Sin cambios: el mas valioso sigue siendo **los cuatro saltos de cola**
+(`python tools/analysis/audit_tail_jumps.py`), los unicos crashes latentes
+conocidos y localizados. Despues, los despachos a la zona de pila de IWRAM,
+el alpha blending (`BLDCNT=0x1042`) y limpiar las entradas espurias del CSV.
+
+---
+
+
 ## (2026-12-08) — Guardado en disco y menu de configuracion en pantalla
 
 Con el juego ya jugable y confirmado, el usuario pidio *"un launcher para la
