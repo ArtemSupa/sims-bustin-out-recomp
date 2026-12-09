@@ -2,6 +2,87 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — Los "4 crashes latentes" no eran crashes: la herramienta gritaba lobo
+
+El usuario pidio cerrar los cuatro saltos de cola pendientes, que se le
+habian presentado como *"los unicos crashes latentes conocidos y
+localizados"*. **Esa afirmacion era falsa**, y lo primero que hizo esta
+tanda fue descubrirlo.
+
+### La medición que lo tiró abajo
+
+Preguntandole a Ghidra que hay en cada direccion de destino
+(`CheckAddress.java` sobre el proyecto existente, con `-process`, sin
+tocar nada):
+
+```
+0x0802C004  push {r4,r5,r6,lr}
+0x08014834  push {r4,r5,r6,r7,lr}
+0x0801600C  push {lr}
+0x08047904  push {lr}
+```
+
+Los cuatro destinos son **prologos de funcion**, no direcciones interiores.
+Y mirando el C generado, los cuatro despachos van precedidos de
+`cpu->lr = <constante>`: son **`bl`, llamadas normales**, no `b`.
+
+Una llamada a una funcion real que no esta lifteada es **correcta**: cae al
+interprete, que la ejecuta desde su prologo, y su `pop {pc}` devuelve al
+`lr` que el interprete capturo al entrar -- que es justo el que puso el
+`bl`. Todo cierra. Por eso dos de ellas se habian ejecutado en la partida
+del usuario sin provocar nada.
+
+El bug de verdad (el crash "al entrar al bar") era un `b` a una direccion
+INTERIOR de otra funcion, donde el epilogo compartido restaura un `lr`
+distinto del que el interprete esta esperando. Nada que ver.
+
+### Por qué la herramienta se equivocó
+
+`audit_tail_jumps.py` buscaba "despacho a constante que no esta en la tabla
+de despacho" y llamaba a todo eso salto de cola. De las seis que encontro,
+dos eran el bug y cuatro eran llamadas normales. **Una herramienta que
+grita lobo hace perder mas tiempo del que ahorra**, y encima convirtio una
+falsa alarma en una prioridad de trabajo.
+
+### Decisión: la herramienta distingue, y se renombra
+
+`tools/analysis/audit_dispatch_targets.py` (antes `audit_tail_jumps.py`)
+separa las dos cosas:
+
+- **`bl` a funcion sin liftear**: correcto. Liftearla es cobertura y
+  velocidad, no correctitud.
+- **`b` a direccion interior**: bug latente, con el `RANGE_OVERRIDES`
+  sugerido.
+
+El discriminador es que el lifter emite `cpu->lr = <constante>` justo antes
+del despacho para un `bl`, y nada para un `b`. Se midio sobre todo el
+codigo generado: las 7 llamadas tienen el `lr` exactamente 3 lineas antes,
+y ninguna carece de el; la ventana de 8 lineas que usa la herramienta tiene
+margen de sobra.
+
+El nombre viejo tambien era parte del problema -- describia una conclusion,
+no lo que la herramienta mira.
+
+### Lo que sí se hizo
+
+Liftear las cuatro funciones, que igual valia la pena. Y cada una llamaba a
+otra sin liftear, asi que se siguio la cascada hasta cerrarla: **siete
+funciones nuevas** (`0x08047904`, `0x0801600C`, `0x08014834`, `0x0802C004`,
+`0x080015BC`, `0x0800D7E4`, `0x080479E4`), todas por
+`discover_and_lift.py`, todas entrando limpio en huecos entre funciones
+conocidas y sin agregar un solo solape nuevo al CSV.
+
+Ahora la auditoria reporta **cero en las dos categorias**.
+
+### Lección
+
+Dos veces en el mismo dia una herramienta de auditoria propia apunto al
+lugar equivocado (la otra fue la metrica de "16109 Hz"). El patron comun:
+**la herramienta medía una proxy y se reportó la conclusión**. Antes de
+convertir la salida de una herramienta nueva en una prioridad, conviene
+verificar UN caso a mano -- aca hubiera costado una sola consulta a Ghidra.
+
+
 ## 2026-12-08 — El turbo desfasaba el audio: faltaba un techo de latencia
 
 El usuario, probando el turbo recien agregado: *"el turbo no funciona bien,
@@ -356,11 +437,17 @@ distintas, y "pegar" los cuerpos es exactamente lo que ya hace
 
 ### Herramienta nueva, porque buscarlo a mano es caro
 
-`tools/analysis/audit_tail_jumps.py` encuentra toda esta clase de una:
-despachos a una direccion CONSTANTE que no es un punto de entrada
-registrado. Sobre las 533 funciones habia **seis**; las dos de arriba son
-las unicas cuyo destino cae en una funcion conocida, asi que son las dos que
-se pudieron arreglar ya.
+`tools/analysis/audit_dispatch_targets.py` (que esta entrada creo con el
+nombre `audit_tail_jumps.py`) encuentra los despachos a una direccion
+CONSTANTE que no es un punto de entrada registrado. Sobre las 533 funciones
+habia **seis**, y las dos de arriba son las que se arreglaron.
+
+**CORRECCION (misma fecha, mas abajo):** las OTRAS CUATRO que esta entrada
+daba por pendientes **no eran este bug**. Medido: sus destinos son prologos
+de funcion y los despachos son `bl`, o sea llamadas normales a funciones
+sin liftear, que el interprete ejecuta bien. La herramienta no distinguia
+`bl` de `b` y las reporto a todas como lo mismo. Ver la entrada
+"Los 4 crashes latentes no eran crashes".
 
 **Quedan cuatro pendientes**, con el destino en codigo todavia sin
 delimitar:

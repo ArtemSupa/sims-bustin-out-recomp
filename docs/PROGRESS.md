@@ -2,6 +2,103 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — Los "4 crashes latentes" no eran crashes. Herramienta corregida y 7 funciones lifteadas
+
+El usuario pidio cerrar los cuatro saltos de cola pendientes, que se le
+habian presentado como *"los unicos crashes latentes conocidos y
+localizados"*. **Esa afirmacion era mia y era falsa.**
+
+### Lo que midio la primera consulta
+
+`CheckAddress.java` sobre el proyecto de Ghidra existente (con `-process`,
+sin tocar nada) dice que hay en cada destino:
+
+```
+0x0802C004  push {r4,r5,r6,lr}
+0x08014834  push {r4,r5,r6,r7,lr}
+0x0801600C  push {lr}
+0x08047904  push {lr}
+```
+
+Los cuatro son **prologos de funcion**, no direcciones interiores. Y en el
+C generado los cuatro despachos vienen precedidos de
+`cpu->lr = <constante>`: son **`bl`, llamadas normales**.
+
+Una llamada a una funcion real sin liftear es **correcta**: cae al
+interprete, que la corre desde su prologo, y su `pop {pc}` vuelve al `lr`
+que puso el `bl`. Por eso dos de ellas ya se habian ejecutado en la partida
+del usuario sin provocar nada.
+
+El bug de verdad (el crash "al entrar al bar") era un `b` a una direccion
+INTERIOR, donde el epilogo compartido restaura un `lr` distinto del que el
+interprete espera. Nada que ver.
+
+### La herramienta gritaba lobo, y se arreglo
+
+`audit_tail_jumps.py` buscaba "despacho a constante fuera de la tabla" y
+llamaba a todo eso salto de cola. Ahora es
+**`tools/analysis/audit_dispatch_targets.py`** y separa:
+
+- **`bl` a funcion sin liftear** -- correcto; liftearla es cobertura y
+  velocidad, no correctitud.
+- **`b` a direccion interior** -- bug latente, con el `RANGE_OVERRIDES`
+  sugerido.
+
+El discriminador (el lifter emite `cpu->lr = <constante>` antes de un `bl`
+y nada antes de un `b`) se midio sobre todo el codigo generado: las 7
+llamadas tienen el `lr` exactamente 3 lineas antes y ninguna carece de el,
+asi que la ventana de 8 lineas tiene margen.
+
+### Lo que sí se hizo, y cuanto rindió
+
+Se liftearon igual las cuatro, y como cada una llamaba a otra sin liftear
+se siguio la cascada hasta cerrarla: **siete funciones nuevas**
+(`0x08047904`, `0x0801600C`, `0x08014834`, `0x0802C004`, `0x080015BC`,
+`0x0800D7E4`, `0x080479E4`), todas por `discover_and_lift.py`, todas
+entrando limpio en huecos entre funciones conocidas y **sin agregar un solo
+solape nuevo** al CSV (siguen siendo los 11 conocidos). 540 funciones.
+
+La auditoria ahora reporta **cero en las dos categorias**: no queda ninguna
+cola compartida mal traducida, ni ninguna llamada a constante sin liftear.
+
+**Pero el rendimiento real fue chico, y conviene decirlo:** de las **132**
+direcciones distintas que la partida real del usuario tuvo que interpretar,
+esta tanda cubre **2**. Siguen 130.
+
+### El próximo paso que esto dejó a la vista
+
+`traces/partida_interp.log` -- el log de una partida REAL del usuario -- es
+una lista medida de 132 funciones que el juego ejecuta de verdad y que
+corren interpretadas. Es muchisimo mejor fuente de trabajo que la auditoria
+de despachos, porque son las que el juego usa, no las que se pueden
+descubrir leyendo el codigo generado.
+
+Liftearlas es cobertura y velocidad (hoy no hay evidencia de que ninguna
+este mal), y se hace una por una con `discover_and_lift.py`.
+
+### Lección
+
+Dos veces el mismo dia una herramienta de auditoria propia apunto al lugar
+equivocado (la otra fue la metrica de "~16109 Hz"). El patron comun:
+**la herramienta medía una proxy y se reportó la conclusión.** Antes de
+convertir la salida de una herramienta nueva en una prioridad de trabajo,
+verificar UN caso a mano -- aca hubiera costado una sola consulta a Ghidra.
+
+### Otros pendientes (sin cambios)
+
+1. Despachos a la zona de PILA de IWRAM (`0x03007160`, `0x03005E60`,
+   `0x03002A20`): no abortan, pero ejecutar codigo desde la pila no puede
+   estar bien. Sin diagnosticar.
+2. Alpha blending: medido `BLDCNT=0x1042` (BG1 + sprites al 50/50).
+3. El mezclador `FUN_03000b38` se automodifica; hoy coincidimos con el
+   estado vivo (ver docs/HARDWARE.md).
+4. Entradas espurias del CSV (`0x08015FDE/FF6/FFC/6002`) que ensucian el
+   balance de pila.
+5. Los 4 canales PSG sin implementar.
+
+---
+
+
 ## (2026-12-08) — Mas opciones de configuracion; el tamanio de ventana ya no pide reiniciar
 
 El usuario confirmo que el menu anda (*"pude cambiar los botones, la
@@ -34,8 +131,9 @@ eso).
 ### Proximos pasos
 
 Sin cambios: el mas valioso sigue siendo **los cuatro saltos de cola**
-(`python tools/analysis/audit_tail_jumps.py`), los unicos crashes latentes
-conocidos y localizados. Despues, los despachos a la zona de pila de IWRAM,
+(`python tools/analysis/audit_dispatch_targets.py`). **CORREGIDO mas abajo: cuatro de los
+seis no eran crashes latentes sino llamadas normales a funciones sin
+liftear.** Despues, los despachos a la zona de pila de IWRAM,
 el alpha blending (`BLDCNT=0x1042`) y limpiar las entradas espurias del CSV.
 
 ---
@@ -85,7 +183,7 @@ su costo en docs/DECISIONS.md.
 
 Sin cambios respecto de la entrada anterior; lo de arriba fue un desvio
 pedido. El mas valioso sigue siendo **los cuatro saltos de cola que
-quedan** (`python tools/analysis/audit_tail_jumps.py`): son los unicos
+quedan** (`python tools/analysis/audit_dispatch_targets.py`): son los unicos
 crashes latentes conocidos Y localizados, y dos se ejecutaron de verdad en
 la partida del usuario.
 
@@ -118,7 +216,7 @@ al menos una mision completada.
 
 ### Proximo paso mas valioso
 
-Los **cuatro saltos de cola que quedan** (`tools/analysis/audit_tail_jumps.py`
+Los **cuatro saltos de cola que quedan** (`tools/analysis/audit_dispatch_targets.py`
 los lista). Son los unicos crashes latentes conocidos Y localizados, y dos
 de ellos se ejecutaron de verdad en la partida del usuario sin abortar:
 
@@ -197,7 +295,7 @@ alternativa, asi el salto queda dentro de la funcion generada y sale como un
 Verificado: los dos `dispatch_call` desaparecieron y quedaron
 `goto L_0300061c` / `goto L_030007dc`. 142/142 tests.
 
-### Herramienta nueva: `tools/analysis/audit_tail_jumps.py`
+### Herramienta nueva: `tools/analysis/audit_dispatch_targets.py`
 
 Encuentra toda esta clase de una sola corrida (despachos a direccion
 CONSTANTE que no es punto de entrada registrado). Sobre las 533 funciones
