@@ -19,10 +19,13 @@ activo = 1
 parche = graficos_nuevos.ips
 ```
 
-**Mod de demostracion:** intercambio de rojo y azul en la paleta de la
-**pantalla de titulo** (la del "Premi START", que aparece en cada
-arranque). 61,3% de la pantalla cambiada de forma notable: el logo pasa de
-azul a naranja y el degradado del fondo se da vuelta.
+**Mod de demostracion CONFIRMADO POR EL USUARIO (2026-12-09):** *"ahora lo
+vi en la pantalla de inicio, el color ahora es mas naranjo"*. Intercambio
+de rojo y azul en la paleta de la **pantalla de titulo** (la del "Premi
+START", que aparece en cada arranque), 61,3% de la pantalla cambiada de
+forma notable. **La cadena entera de modding esta verificada contra el
+juego real: encontrar la paleta -> armar el parche -> aplicarlo al
+arrancar -> verlo en pantalla.**
 
 ### El primer intento no se veia, y las tres razones valen para cualquier mod
 
