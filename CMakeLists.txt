@@ -443,6 +443,42 @@ else()
 endif()
 add_test(NAME audio_ring COMMAND test_audio_ring)
 
+# Configuracion persistida (src/platform/config.c). Tampoco necesita SDL ni
+# la ROM: las teclas se guardan por NOMBRE y la traduccion a codigos la hace
+# la capa de SDL, justamente para que esto se pueda probar. Lo que verifica
+# que importa de verdad: que un archivo editado a mano con un typo no tire
+# la configuracion entera.
+add_executable(test_config
+    tests/platform/test_config.c
+    src/platform/config.c
+)
+target_include_directories(test_config PRIVATE src/platform)
+if(MSVC)
+    target_compile_options(test_config PRIVATE /W4)
+else()
+    target_compile_options(test_config PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME config COMMAND test_config)
+
+# Menu de configuracion (src/platform/menu.c) y la fuente de 3x5
+# (src/platform/font.c). La logica esta separada del dibujo y sin SDL para
+# poder probarla: lo que se verifica es lo que se rompe y cuesta caro
+# (remapeos duplicados, rangos que se pasan, caracteres sin glifo), no "se
+# ve bonito".
+add_executable(test_menu
+    tests/platform/test_menu.c
+    src/platform/menu.c
+    src/platform/config.c
+    src/platform/font.c
+)
+target_include_directories(test_menu PRIVATE src/platform)
+if(MSVC)
+    target_compile_options(test_menu PRIVATE /W4)
+else()
+    target_compile_options(test_menu PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME menu COMMAND test_menu)
+
 # Test del interprete ARM7TDMI de respaldo (src/runtime/interp.c). Usa el
 # bus REAL (bus.c + la ROM) porque escribe y ejecuta instrucciones en
 # IWRAM de verdad, no un mock -- asi tambien queda cubierto que el
@@ -744,6 +780,9 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/main_play.c
         src/platform/sdl_platform.c
         src/platform/audio_ring.c
+        src/platform/config.c
+        src/platform/font.c
+        src/platform/menu.c
         src/runtime/bus.c
         src/runtime/dma.c
         src/runtime/save.c

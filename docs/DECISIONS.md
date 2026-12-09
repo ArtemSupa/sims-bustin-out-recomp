@@ -2,6 +2,69 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — Menú de configuración en pantalla, con la lógica fuera de SDL para poder probarla
+
+El usuario eligio un menu DENTRO del juego antes que una ventana aparte.
+Se abre con ESC y permite remapear los diez botones, cambiar el tamanio de
+ventana, prender/apagar el audio, el volumen y el colchon. Se guarda en
+`sims_config.ini`.
+
+### Como pausa el juego: no hace falta nada
+
+El juego avanza solo cuando el runtime le devuelve el control desde el hook
+de VBlank. Mientras el menu esta abierto, ese hook no vuelve. El juego queda
+detenido exactamente donde estaba, **sin tocar una sola parte de su
+estado**. Esto es consecuencia directa del diseno que impide los savestates
+(el flujo de control vive en la pila de C): la misma propiedad que ahi
+estorba, aca sale gratis.
+
+### Tres piezas, y por que estan separadas
+
+- `config.{h,c}` -- leer/escribir el archivo. **Sin SDL.**
+- `font.{h,c}` -- una fuente de mapa de bits de 3x5. **Sin SDL.**
+- `menu.{h,c}` -- la maquina de estados Y el dibujo. **Sin SDL.**
+
+La capa de SDL solo traduce teclas a acciones y le pasa un buffer de
+pixeles. La razon es poder PROBAR: el menu se dibuja dentro del framebuffer
+de 240x160 antes de que SDL lo escale, asi que `menu_render()` escribe en un
+buffer plano y un test puede renderizarlo y mirarlo. Descubrir un menu
+ilegible apretando ESC en el juego es el peor momento para descubrirlo.
+
+### Por que una fuente propia
+
+El texto tiene que verse a 3 pixeles de ancho, dentro de un framebuffer de
+240x160. Una TrueType no ayuda a ese tamanio, y meter SDL_ttf (con freetype
+atras) por un menu de configuracion seria una dependencia enorme para nada.
+Los glifos se escriben con '#' y '.' para poder revisarlos MIRANDOLOS, que
+es la unica forma practica de ver que una letra esta mal dibujada.
+
+Hay un test que recorre **todo** el texto que el menu puede llegar a
+dibujar, en los dos estados y en todas las filas, y verifica que cada
+caracter tenga glifo. Sin eso, un caracter faltante se descubre en pantalla.
+
+### Decisiones chicas que importan
+
+- **Remapear una tecla que ya estaba en otro boton se la saca al otro.** Dos
+  botones con la misma tecla hace que el juego responda a las dos cosas a la
+  vez, y eso jugando es dificil de entender.
+- **Los valores numericos no dan la vuelta.** Pasar de volumen 100 a 0 de un
+  flechazo es un sobresalto, no una comodidad.
+- **Las variables `SIMS_*` mandan sobre el archivo.** El archivo es la
+  preferencia del usuario; las variables son el override para depurar, y
+  varias existian antes que el archivo.
+- **El archivo se crea solo la primera vez**, con comentarios explicando
+  cada opcion: un archivo que no existe es un archivo que el usuario no sabe
+  que puede editar.
+- **Un typo no tira la configuracion entera.** Clave desconocida, valor
+  fuera de rango o linea sin `=` se ignoran y el resto se sigue leyendo. Hay
+  un test que pone todos esos errores juntos y verifica que la ULTIMA clave
+  buena del archivo se lea igual.
+- **El colchon de audio se cambia en vivo**, sin reiniciar: la correccion de
+  deriva del anillo converge sola al objetivo nuevo
+  (`audio_ring_set_target`). Solo el tamanio de ventana y prender/apagar el
+  audio piden reiniciar.
+
+
 ## 2026-12-08 — La partida se guarda en disco (.sav). Dónde y cuándo
 
 El usuario, despues de confirmar que el juego es jugable: *"ya que se cierra

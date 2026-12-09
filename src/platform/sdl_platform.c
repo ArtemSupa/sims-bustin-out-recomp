@@ -12,8 +12,9 @@
 #include "audio_ring.h"
 #include "bus.h"
 #include "save.h"
-
-#define SCALE 3
+#include "config.h"
+#include "menu.h"
+#include "font.h"
 
 /* Escala real del reloj del GBA (GBATEK): 16.78 MHz / 280896 ciclos
  * por frame = 59.7275 Hz -- de ahi el periodo real en milisegundos. */
@@ -24,6 +25,73 @@ static SDL_Renderer *g_renderer = NULL;
 static SDL_Texture *g_texture = NULL;
 static uint64_t g_perf_freq = 0;
 static uint64_t g_next_frame_perf = 0;
+
+/* ------------------------------------------------------------------ */
+/* Configuracion (sims_config.ini)                                     */
+/* ------------------------------------------------------------------ */
+/* La logica de leer/escribir vive en src/platform/config.c, sin SDL, para
+ * que se pueda probar. Aca solo se decide DONDE esta el archivo y se
+ * traducen los nombres de tecla a codigos de SDL.
+ *
+ * Precedencia: las variables de entorno `SIMS_*` MANDAN sobre el archivo.
+ * El archivo es la preferencia del usuario; las variables son el override
+ * puntual para depurar (y varias ya existian antes que el archivo). Si
+ * alguna esta puesta, la del archivo se ignora para ese campo. */
+static Config g_cfg;
+static char g_cfg_path[1024];
+static SDL_Scancode g_binding[CFG_BUTTON_COUNT];
+static Menu g_menu;
+
+/* Mismo orden que el enum de config.h, traducido a las mascaras del
+ * runtime. */
+static const uint16_t BUTTON_MASKS[CFG_BUTTON_COUNT] = {
+    KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
+    KEY_A, KEY_B, KEY_L, KEY_R,
+    KEY_SELECT, KEY_START,
+};
+
+static void config_apply_bindings(void) {
+    for (int i = 0; i < CFG_BUTTON_COUNT; i++) {
+        SDL_Scancode sc = SDL_GetScancodeFromName(g_cfg.keys[i]);
+        if (sc == SDL_SCANCODE_UNKNOWN) {
+            fprintf(stderr, "config: SDL no reconoce la tecla \"%s\" para %s"
+                            " -- ese boton queda sin asignar\n",
+                    g_cfg.keys[i], config_button_label(i));
+        }
+        g_binding[i] = sc;
+    }
+}
+
+static void config_open(void) {
+    const char *env = getenv("SIMS_CONFIG");
+    snprintf(g_cfg_path, sizeof(g_cfg_path), "%s",
+             (env && env[0]) ? env : "sims_config.ini");
+
+    config_defaults(&g_cfg);
+    int r = config_load(&g_cfg, g_cfg_path);
+    if (r == 0) {
+        /* Primera vez: se escribe con los valores por defecto. Un archivo
+         * que no existe es un archivo que el usuario no sabe que puede
+         * editar, y el que se escribe lleva comentarios explicando cada
+         * opcion. */
+        if (config_save(&g_cfg, g_cfg_path) == 1) {
+            fprintf(stderr, "config: creado %s con los valores por defecto\n",
+                    g_cfg_path);
+        }
+    }
+    if (r < 0) {
+        fprintf(stderr, "config: %s existe pero no se pudo leer -- se usan "
+                        "los valores por defecto\n", g_cfg_path);
+    }
+    config_apply_bindings();
+    fprintf(stderr, "config: ESC durante el juego abre el menu\n");
+}
+
+static void config_persist(void) {
+    if (config_save(&g_cfg, g_cfg_path) < 0) {
+        fprintf(stderr, "config: no se pudo escribir %s\n", g_cfg_path);
+    }
+}
 
 /* ------------------------------------------------------------------ */
 /* Salida de audio                                                     */
@@ -45,6 +113,7 @@ static uint64_t g_next_frame_perf = 0;
  * que "no suena limpio" sea medible en vez de impresionista. */
 static AudioRing g_audio;
 static SDL_AudioDeviceID g_audio_device = 0;
+static uint32_t g_audio_block_frames = 512; /* lo que concedio la placa */
 
 /* Frecuencia real del juego: TM0 con reload 0xFC00 desborda cada 1024
  * ciclos, y 16777216/1024 = 16384 Hz exactos (medido en hardware real,
@@ -57,9 +126,13 @@ static void audio_sample_from_emulator(uint16_t left, uint16_t right) {
     /* Los dos lados vienen como el valor de 10 bits SIN signo del DAC
      * real (0..0x3FF, con 0x200 como punto medio por SOUNDBIAS). Se
      * centran en cero y se escalan a 16 bits con signo. */
+    /* El volumen se aplica aca, sobre la muestra ya centrada, y NO dentro
+     * del anillo: el anillo es logica de ritmo y se prueba aparte; meterle
+     * una ganancia lo volveria otra cosa. */
+    int32_t gain = g_cfg.audio_volume; /* 0..100 */
     audio_ring_push(&g_audio,
-                    (int16_t)(((int32_t)left  - 0x200) * 64),
-                    (int16_t)(((int32_t)right - 0x200) * 64));
+                    (int16_t)((((int32_t)left  - 0x200) * 64 * gain) / 100),
+                    (int16_t)((((int32_t)right - 0x200) * 64 * gain) / 100));
 }
 
 static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
@@ -109,7 +182,7 @@ static void audio_open(void) {
      * documentada, 2:1; cuanto vale cada una en el DAC, no). Afecta cuan
      * fuerte suena, no la forma de onda. */
     const char *env = getenv("SIMS_AUDIO");
-    if (env && env[0] == '0') {
+    if (env ? (env[0] == '0') : !g_cfg.audio_enabled) {
         return;
     }
     SDL_AudioSpec want;
@@ -136,15 +209,16 @@ static void audio_open(void) {
      * trabajo de un frame del emulador) mas margen. 60 ms cubre eso con
      * holgura; se puede subir si el sistema del usuario hace hipos, o
      * bajar si prefiere menos retardo. */
-    long latency_ms = 60;
+    long latency_ms = g_cfg.audio_latency_ms;
     const char *lat = getenv("SIMS_AUDIO_LATENCY");
     if (lat && lat[0]) {
         long v = strtol(lat, NULL, 10);
         if (v >= 15 && v <= 500) { latency_ms = v; }
     }
+    g_audio_block_frames = (uint32_t)have.samples;
     audio_ring_init(&g_audio,
                     (uint32_t)((long)AUDIO_HZ * latency_ms / 1000),
-                    (uint32_t)have.samples);
+                    g_audio_block_frames);
 
     /* Que concedio la placa, SIEMPRE a la vista. No es ruido de debug:
      * si `freq` no es la que se pidio, SDL esta resampleando por su
@@ -357,11 +431,14 @@ void platform_init(const char *window_title, const char *rom_path) {
         fprintf(stderr, "platform_init: SDL_Init fallo: %s\n", SDL_GetError());
         exit(1);
     }
+    config_open();
+    menu_init(&g_menu);
     record_open();
     save_open(rom_path);
     audio_open();
     g_window = SDL_CreateWindow(window_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        GBA_SCREEN_WIDTH * SCALE, GBA_SCREEN_HEIGHT * SCALE, SDL_WINDOW_SHOWN);
+        GBA_SCREEN_WIDTH * g_cfg.scale, GBA_SCREEN_HEIGHT * g_cfg.scale,
+        SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
     if (!g_window) {
         fprintf(stderr, "platform_init: SDL_CreateWindow fallo: %s\n", SDL_GetError());
         exit(1);
@@ -371,6 +448,10 @@ void platform_init(const char *window_title, const char *rom_path) {
         fprintf(stderr, "platform_init: SDL_CreateRenderer fallo: %s\n", SDL_GetError());
         exit(1);
     }
+    /* La ventana se puede redimensionar; esto hace que al estirarla el
+     * juego mantenga su proporcion con bandas, en vez de deformarse. */
+    SDL_RenderSetLogicalSize(g_renderer, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT);
+
     g_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING,
         GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT);
     if (!g_texture) {
@@ -416,23 +497,128 @@ static uint32_t bgr555_to_rgb888(uint16_t v) {
 static uint16_t read_keys_from_keyboard(void) {
     const uint8_t *keys = SDL_GetKeyboardState(NULL);
     uint16_t mask = 0;
-    if (keys[SDL_SCANCODE_UP])        mask |= KEY_UP;
-    if (keys[SDL_SCANCODE_DOWN])      mask |= KEY_DOWN;
-    if (keys[SDL_SCANCODE_LEFT])      mask |= KEY_LEFT;
-    if (keys[SDL_SCANCODE_RIGHT])     mask |= KEY_RIGHT;
-    if (keys[SDL_SCANCODE_Z])         mask |= KEY_A;
-    if (keys[SDL_SCANCODE_X])         mask |= KEY_B;
-    if (keys[SDL_SCANCODE_RETURN])    mask |= KEY_START;
-    if (keys[SDL_SCANCODE_BACKSPACE]) mask |= KEY_SELECT;
-    if (keys[SDL_SCANCODE_A])         mask |= KEY_L;
-    if (keys[SDL_SCANCODE_S])         mask |= KEY_R;
+    for (int i = 0; i < CFG_BUTTON_COUNT; i++) {
+        if (g_binding[i] != SDL_SCANCODE_UNKNOWN && keys[g_binding[i]]) {
+            mask |= BUTTON_MASKS[i];
+        }
+    }
     return mask;
+}
+
+/* ------------------------------------------------------------------ */
+/* Menu de configuracion en pantalla (ESC)                             */
+/* ------------------------------------------------------------------ */
+/* La logica vive en src/platform/menu.c y la fuente en font.c, las dos sin
+ * SDL y con tests propios. Aca solo se traducen teclas a acciones y se
+ * dibuja.
+ *
+ * Donde se dibuja: DENTRO del framebuffer de 240x160, antes de que SDL lo
+ * escale. Asi el menu se ve a la misma escala que el juego y no hay dos
+ * sistemas de coordenadas dando vueltas.
+ *
+ * Como se pausa el juego: no hace falta nada especial. El juego avanza solo
+ * cuando el runtime le devuelve el control desde el hook de VBlank, y
+ * mientras el menu esta abierto ese hook no vuelve. El juego queda detenido
+ * exactamente donde estaba, sin tocar una sola parte de su estado. */
+
+/* Aplica al instante lo que no necesita reiniciar. */
+static void menu_apply_live(void) {
+    config_apply_bindings();
+    if (g_audio_device) {
+        audio_ring_set_target(&g_audio,
+                              (uint32_t)((long)AUDIO_HZ * g_cfg.audio_latency_ms / 1000),
+                              g_audio_block_frames);
+    }
+}
+
+/* Traduce una tecla a accion del menu. Devuelve 0 si esa tecla no es una
+ * accion (en estado de captura, cualquier otra tecla es la que se asigna). */
+static int menu_action_from_key(SDL_Keycode key, MenuAction *out) {
+    switch (key) {
+    case SDLK_UP:     *out = MENU_ACT_UP; return 1;
+    case SDLK_DOWN:   *out = MENU_ACT_DOWN; return 1;
+    case SDLK_LEFT:   *out = MENU_ACT_LEFT; return 1;
+    case SDLK_RIGHT:  *out = MENU_ACT_RIGHT; return 1;
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER:
+    case SDLK_SPACE:  *out = MENU_ACT_ACCEPT; return 1;
+    case SDLK_ESCAPE: *out = MENU_ACT_CANCEL; return 1;
+    default: return 0;
+    }
+}
+
+/* Procesa un KEYDOWN con el menu abierto. */
+static void menu_on_keydown(const SDL_KeyboardEvent *kb) {
+    SDL_Keycode key = kb->keysym.sym;
+
+    if (g_menu.state == MENU_WAITING_KEY) {
+        if (key == SDLK_ESCAPE) {
+            menu_handle(&g_menu, &g_cfg, MENU_ACT_CANCEL);
+            return;
+        }
+        /* Cualquier otra tecla es la que se quiere asignar. Se guarda por
+         * NOMBRE (ver config.h): asi el .ini se entiende y se edita. */
+        const char *name = SDL_GetScancodeName(kb->keysym.scancode);
+        if (name && name[0]) {
+            menu_assign_key(&g_menu, &g_cfg, name);
+        }
+        return;
+    }
+
+    MenuAction a;
+    if (menu_action_from_key(key, &a)) {
+        menu_handle(&g_menu, &g_cfg, a);
+        if (!menu_is_open(&g_menu) && g_menu.dirty) {
+            config_persist();
+            g_menu.dirty = 0;
+            menu_apply_live();
+        }
+    }
+}
+
+/* Corre el menu hasta que se cierre, dibujando sobre `px`. El juego no
+ * avanza mientras esto no vuelva. */
+static void menu_run(uint32_t (*px)[GBA_SCREEN_WIDTH]) {
+    static uint32_t frame[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
+    memcpy(frame, px, sizeof(frame));
+
+    while (menu_is_open(&g_menu)) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) {
+                /* La partida primero, igual que en el camino normal. */
+                if (g_menu.dirty) { config_persist(); }
+                save_close();
+                platform_shutdown();
+                bus_shutdown();
+                exit(0);
+            }
+            if (ev.type == SDL_KEYDOWN && ev.key.repeat == 0) {
+                menu_on_keydown(&ev.key);
+            }
+        }
+
+        static uint32_t dibujo[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
+        memcpy(dibujo, frame, sizeof(dibujo));
+        menu_render(&g_menu, &g_cfg, (uint32_t *)dibujo,
+                    GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT);
+        SDL_UpdateTexture(g_texture, NULL, dibujo,
+                          GBA_SCREEN_WIDTH * (int)sizeof(uint32_t));
+        SDL_RenderClear(g_renderer);
+        SDL_RenderCopy(g_renderer, g_texture, NULL, NULL);
+        SDL_RenderPresent(g_renderer);
+        SDL_Delay(16);
+    }
+
+    /* El juego no tiene que ver las teclas que se apretaron en el menu. */
+    input_set_keys(0);
 }
 
 void platform_present_and_poll(CpuState *cpu) {
     (void)cpu;
 
     SDL_Event event;
+    int abrir_menu = 0;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_QUIT) {
             /* La partida PRIMERO: si algo de abajo falla, lo que no se
@@ -441,6 +627,10 @@ void platform_present_and_poll(CpuState *cpu) {
             platform_shutdown();
             bus_shutdown();
             exit(0);
+        }
+        if (event.type == SDL_KEYDOWN && event.key.repeat == 0 &&
+            event.key.keysym.sym == SDLK_ESCAPE) {
+            abrir_menu = 1;
         }
     }
 
@@ -453,6 +643,18 @@ void platform_present_and_poll(CpuState *cpu) {
             rgb[y][x] = bgr555_to_rgb888(fb[y][x]);
         }
     }
+    if (abrir_menu) {
+        /* El menu corre sobre ESTE frame y no vuelve hasta cerrarse: el
+         * juego queda detenido donde estaba. */
+        menu_open(&g_menu);
+        menu_run(rgb);
+        if (g_menu.dirty) {
+            config_persist();
+            g_menu.dirty = 0;
+            menu_apply_live();
+        }
+    }
+
     SDL_UpdateTexture(g_texture, NULL, rgb, GBA_SCREEN_WIDTH * (int)sizeof(uint32_t));
     SDL_RenderClear(g_renderer);
     SDL_RenderCopy(g_renderer, g_texture, NULL, NULL);

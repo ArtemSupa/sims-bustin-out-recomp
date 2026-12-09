@@ -25,6 +25,17 @@ void audio_ring_init(AudioRing *r, uint32_t target_frames, uint32_t block_frames
     r->filling = 1;
 }
 
+void audio_ring_set_target(AudioRing *r, uint32_t target_frames, uint32_t block_frames) {
+    uint32_t minimum = block_frames + 2u * PRODUCER_BURST;
+    if (target_frames < minimum) { target_frames = minimum; }
+    if (target_frames > AUDIO_RING_FRAMES / 2u) { target_frames = AUDIO_RING_FRAMES / 2u; }
+    uint32_t antes = r->target;
+    r->target = target_frames;
+    if (target_frames > antes && audio_ring_level(r) < target_frames) {
+        r->filling = 1;
+    }
+}
+
 void audio_ring_push(AudioRing *r, int16_t left, int16_t right) {
     uint32_t w = r->write;
     uint32_t next = (w + 1u) & RING_MASK;

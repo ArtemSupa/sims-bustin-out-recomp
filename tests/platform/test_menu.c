@@ -1,0 +1,287 @@
+/* Test del menu de configuracion (src/platform/menu.c) y de la fuente
+ * (src/platform/font.c).
+ *
+ * La logica del menu esta separada del dibujo y sin SDL justamente para
+ * poder probarla aca. Lo que se verifica no es "se ve bonito" sino las
+ * cosas que se rompen y despues cuestan caro: que remapear una tecla no
+ * deje dos botones con la misma (el juego responderia a las dos cosas a la
+ * vez), que los rangos no se pasen, que cancelar no cambie nada, y que la
+ * marca de "hay que persistir" solo se prenda cuando algo cambio de verdad.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "config.h"
+#include "menu.h"
+#include "font.h"
+
+static int g_failures = 0;
+
+#define CHECK_INT(desc, actual, expected)                                    \
+    do {                                                                     \
+        long a_ = (long)(actual);                                            \
+        long e_ = (long)(expected);                                          \
+        if (a_ != e_) {                                                      \
+            printf("FAIL: %s (obtenido=%ld, esperado=%ld)\n", desc, a_, e_); \
+            g_failures++;                                                    \
+        }                                                                    \
+    } while (0)
+
+#define CHECK_STR(desc, actual, expected)                                    \
+    do {                                                                     \
+        if (strcmp((actual), (expected)) != 0) {                             \
+            printf("FAIL: %s (obtenido=\"%s\", esperado=\"%s\")\n",          \
+                   desc, (actual), (expected));                              \
+            g_failures++;                                                    \
+        }                                                                    \
+    } while (0)
+
+static void check_true(const char *desc, int cond) {
+    if (!cond) {
+        printf("FAIL: %s\n", desc);
+        g_failures++;
+    }
+}
+
+static void act(Menu *m, Config *c, MenuAction a) { menu_handle(m, c, a); }
+
+/* Mueve el cursor hasta `row` yendo para abajo. */
+static void goto_row(Menu *m, Config *c, int row) {
+    for (int guard = 0; m->row != row && guard < MENU_ROW_COUNT * 2; guard++) {
+        act(m, c, MENU_ACT_DOWN);
+    }
+}
+
+int main(void) {
+    /* --- Abrir, cerrar, y que con el menu cerrado no pase nada. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        CHECK_INT("arranca cerrado", menu_is_open(&m), 0);
+        CHECK_INT("cerrado: no consume acciones",
+                  menu_handle(&m, &c, MENU_ACT_DOWN), 0);
+        menu_open(&m);
+        CHECK_INT("abierto", menu_is_open(&m), 1);
+        CHECK_INT("abierto: consume todo", menu_handle(&m, &c, MENU_ACT_DOWN), 1);
+        act(&m, &c, MENU_ACT_CANCEL);
+        CHECK_INT("ESC cierra", menu_is_open(&m), 0);
+    }
+
+    /* --- El cursor da la vuelta, y la primera fila es el primer boton. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+        CHECK_INT("abre en la primera fila", m.row, 0);
+        act(&m, &c, MENU_ACT_UP);
+        CHECK_INT("subir desde la primera va a la ultima", m.row, MENU_ROW_COUNT - 1);
+        act(&m, &c, MENU_ACT_DOWN);
+        CHECK_INT("y bajar vuelve a la primera", m.row, 0);
+    }
+
+    /* --- Remapear una tecla. Y lo que importa: no quedan dos botones con
+     * la misma tecla. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+        goto_row(&m, &c, CFG_BTN_A);
+        act(&m, &c, MENU_ACT_ACCEPT);
+        CHECK_INT("ENTER en un boton pide una tecla", m.state, MENU_WAITING_KEY);
+        CHECK_INT("esperando tecla: no cambio nada todavia", m.dirty, 0);
+
+        /* Se le asigna la tecla que hoy tiene B. */
+        CHECK_STR("control: B tiene X", c.keys[CFG_BTN_B], "X");
+        CHECK_INT("se asigna", menu_assign_key(&m, &c, "X"), 1);
+        CHECK_STR("A quedo en X", c.keys[CFG_BTN_A], "X");
+        CHECK_STR("y B quedo SIN asignar, no duplicada", c.keys[CFG_BTN_B], "");
+        CHECK_INT("vuelve al menu", m.state, MENU_OPEN);
+        CHECK_INT("queda marcado para persistir", m.dirty, 1);
+
+        /* Un boton sin asignar se muestra como tal. */
+        char lab[64], val[64];
+        check_true("hay texto para la fila de B",
+                   menu_row_text(&m, &c, CFG_BTN_B, lab, sizeof(lab), val, sizeof(val)));
+        CHECK_STR("B se muestra como sin asignar", val, "(sin asignar)");
+    }
+
+    /* --- Cancelar la captura no cambia nada. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+        goto_row(&m, &c, CFG_BTN_A);
+        act(&m, &c, MENU_ACT_ACCEPT);
+        act(&m, &c, MENU_ACT_CANCEL);
+        CHECK_INT("ESC durante la captura vuelve al menu, no cierra", m.state, MENU_OPEN);
+        CHECK_STR("y la tecla no cambio", c.keys[CFG_BTN_A], "Z");
+        CHECK_INT("no se marco nada para persistir", m.dirty, 0);
+
+        /* Lo mismo asignando una tecla vacia. */
+        act(&m, &c, MENU_ACT_ACCEPT);
+        CHECK_INT("tecla vacia: no asigna", menu_assign_key(&m, &c, ""), 0);
+        CHECK_STR("y la tecla sigue igual", c.keys[CFG_BTN_A], "Z");
+    }
+
+    /* --- Los valores numericos se mueven dentro de su rango y NO dan la
+     * vuelta: pasar de 100% a 0% de un flechazo seria un sobresalto. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+        goto_row(&m, &c, CFG_BUTTON_COUNT + 2); /* Volumen */
+
+        char lab[64], val[64];
+        menu_row_text(&m, &c, m.row, lab, sizeof(lab), val, sizeof(val));
+        CHECK_STR("la fila es la de volumen", lab, "Volumen");
+        CHECK_STR("arranca en 100%", val, "100%");
+
+        act(&m, &c, MENU_ACT_RIGHT);
+        CHECK_INT("volumen no pasa de 100", c.audio_volume, 100);
+        CHECK_INT("y como no cambio, no se marca para persistir", m.dirty, 0);
+
+        act(&m, &c, MENU_ACT_LEFT);
+        CHECK_INT("baja de a 5", c.audio_volume, 95);
+        CHECK_INT("ahora si se marca", m.dirty, 1);
+
+        for (int i = 0; i < 100; i++) { act(&m, &c, MENU_ACT_LEFT); }
+        CHECK_INT("volumen se queda en 0, no da la vuelta", c.audio_volume, 0);
+    }
+
+    /* --- Cada rango numerico respeta sus limites reales. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+
+        goto_row(&m, &c, CFG_BUTTON_COUNT + 0); /* escala */
+        for (int i = 0; i < 20; i++) { act(&m, &c, MENU_ACT_RIGHT); }
+        CHECK_INT("escala tope 6", c.scale, 6);
+        for (int i = 0; i < 20; i++) { act(&m, &c, MENU_ACT_LEFT); }
+        CHECK_INT("escala piso 1", c.scale, 1);
+
+        goto_row(&m, &c, CFG_BUTTON_COUNT + 3); /* colchon */
+        for (int i = 0; i < 200; i++) { act(&m, &c, MENU_ACT_RIGHT); }
+        CHECK_INT("colchon tope 500", c.audio_latency_ms, 500);
+        for (int i = 0; i < 200; i++) { act(&m, &c, MENU_ACT_LEFT); }
+        CHECK_INT("colchon piso 15", c.audio_latency_ms, 15);
+
+        goto_row(&m, &c, CFG_BUTTON_COUNT + 1); /* audio on/off */
+        act(&m, &c, MENU_ACT_LEFT);
+        CHECK_INT("audio se puede apagar", c.audio_enabled, 0);
+        act(&m, &c, MENU_ACT_RIGHT);
+        CHECK_INT("y volver a prender", c.audio_enabled, 1);
+    }
+
+    /* --- En una fila de boton, izquierda/derecha no deben hacer nada. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+        goto_row(&m, &c, CFG_BTN_START);
+        act(&m, &c, MENU_ACT_RIGHT);
+        act(&m, &c, MENU_ACT_LEFT);
+        CHECK_STR("la tecla no cambio", c.keys[CFG_BTN_START], "Return");
+        CHECK_INT("y no se marco nada", m.dirty, 0);
+    }
+
+    /* --- "Volver al juego" cierra. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+        goto_row(&m, &c, MENU_ROW_COUNT - 1);
+        char lab[64], val[64];
+        menu_row_text(&m, &c, m.row, lab, sizeof(lab), val, sizeof(val));
+        CHECK_STR("la ultima fila es volver al juego", lab, "Volver al juego");
+        act(&m, &c, MENU_ACT_ACCEPT);
+        CHECK_INT("y cierra", menu_is_open(&m), 0);
+    }
+
+    /* --- Todas las filas tienen texto, y ninguna se desborda. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+        for (int r = 0; r < MENU_ROW_COUNT; r++) {
+            char lab[64], val[64];
+            if (!menu_row_text(&m, &c, r, lab, sizeof(lab), val, sizeof(val))) {
+                printf("FAIL: la fila %d no tiene texto\n", r);
+                g_failures++;
+                continue;
+            }
+            if (lab[0] == '\0') {
+                printf("FAIL: la fila %d tiene etiqueta vacia\n", r);
+                g_failures++;
+            }
+        }
+        char lab[64], val[64];
+        CHECK_INT("fuera de rango: no devuelve texto",
+                  menu_row_text(&m, &c, MENU_ROW_COUNT, lab, sizeof(lab), val, sizeof(val)), 0);
+        CHECK_INT("negativo: no devuelve texto",
+                  menu_row_text(&m, &c, -1, lab, sizeof(lab), val, sizeof(val)), 0);
+        check_true("hay linea de ayuda", menu_hint(&m) != NULL && menu_hint(&m)[0]);
+    }
+
+    /* --- Qué necesita reiniciar y qué no. --- */
+    {
+        CHECK_INT("la escala necesita reiniciar",
+                  menu_row_needs_restart(CFG_BUTTON_COUNT + 0), 1);
+        CHECK_INT("prender/apagar audio necesita reiniciar",
+                  menu_row_needs_restart(CFG_BUTTON_COUNT + 1), 1);
+        CHECK_INT("el volumen NO necesita reiniciar",
+                  menu_row_needs_restart(CFG_BUTTON_COUNT + 2), 0);
+        CHECK_INT("remapear una tecla NO necesita reiniciar",
+                  menu_row_needs_restart(CFG_BTN_A), 0);
+    }
+
+    /* --- La fuente: todo lo que el menu puede llegar a dibujar tiene
+     * glifo. Un caracter sin glifo se dibuja como un bloque, asi que sin
+     * este chequeo el agujero se descubre mirando la pantalla. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+
+        static const uint8_t BLOQUE[FONT_H] = { 7, 7, 7, 7, 7 };
+        int faltantes = 0;
+        /* Todas las etiquetas, valores y lineas de ayuda de todas las filas
+         * y de los dos estados. */
+        for (int estado = 0; estado < 2; estado++) {
+            m.state = estado ? MENU_WAITING_KEY : MENU_OPEN;
+            for (int r = 0; r < MENU_ROW_COUNT; r++) {
+                m.row = r;
+                char lab[64], val[64];
+                menu_row_text(&m, &c, r, lab, sizeof(lab), val, sizeof(val));
+                const char *textos[3] = { lab, val, menu_hint(&m) };
+                for (int t = 0; t < 3; t++) {
+                    for (const char *p = textos[t]; p && *p; p++) {
+                        if (memcmp(font_glyph(*p), BLOQUE, FONT_H) == 0) {
+                            printf("FAIL: la fuente no tiene glifo para '%c' "
+                                   "(0x%02X), que el menu dibuja\n", *p, (unsigned char)*p);
+                            faltantes++;
+                        }
+                    }
+                }
+            }
+        }
+        CHECK_INT("ningun caracter del menu queda sin glifo", faltantes, 0);
+
+        CHECK_INT("ancho de texto vacio", font_text_width(""), 0);
+        CHECK_INT("ancho de un caracter", font_text_width("A"), FONT_W);
+        CHECK_INT("ancho de tres caracteres", font_text_width("ABC"),
+                  3 * FONT_ADVANCE - 1);
+        check_true("minusculas usan el glifo de la mayuscula",
+                   memcmp(font_glyph('a'), font_glyph('A'), FONT_H) == 0);
+    }
+
+    if (g_failures == 0) {
+        printf("OK: menu de configuracion -- navegacion circular, remapeo de "
+               "teclas que no deja duplicados, cancelacion sin efectos, "
+               "rangos numericos que no dan la vuelta, texto en todas las "
+               "filas, y la fuente cubre cada caracter que el menu dibuja\n");
+        return 0;
+    }
+    printf("%d test(s) fallaron\n", g_failures);
+    return 1;
+}

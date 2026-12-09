@@ -83,4 +83,11 @@ void audio_ring_pull(AudioRing *r, int16_t *out, uint32_t frames);
 /* Nivel actual, en cuadros. */
 uint32_t audio_ring_level(const AudioRing *r);
 
+/* Cambia el colchon objetivo EN VIVO, con el mismo acotado que
+ * audio_ring_init. No hace falta reiniciar nada: la correccion de deriva
+ * converge sola al objetivo nuevo, un cuadro por bloque. Si el nuevo es
+ * mas alto, se vuelve a cebar para juntar el colchon de una en vez de
+ * raspar el fondo mientras converge. */
+void audio_ring_set_target(AudioRing *r, uint32_t target_frames, uint32_t block_frames);
+
 #endif /* RECOMP_AUDIO_RING_H */

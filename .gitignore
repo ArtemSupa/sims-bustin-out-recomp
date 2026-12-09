@@ -42,3 +42,6 @@ Thumbs.db
 # El de la ROM ya queda cubierto por rom/, pero SIMS_SAVE puede ponerlo
 # en cualquier parte.
 *.sav
+
+# Configuracion local del jugador: el juego la crea sola la primera vez.
+sims_config.ini
