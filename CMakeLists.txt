@@ -597,6 +597,29 @@ else()
 endif()
 add_test(NAME save COMMAND test_save)
 
+# Motor de cheats (src/runtime/cheat.c). Escribe por el bus igual que todo
+# lo demas, asi que necesita el bus y la ROM, pero nada de SDL.
+add_executable(test_cheat
+    tests/runtime/test_cheat.c
+    src/runtime/bus.c
+    src/runtime/cheat.c
+    src/runtime/dma.c
+    src/runtime/cycle_hook.c
+    src/runtime/save.c
+    src/runtime/irq.c
+    src/runtime/timer.c
+    src/runtime/audio.c
+)
+target_include_directories(test_cheat PRIVATE src/runtime)
+target_compile_definitions(test_cheat PRIVATE
+    ROM_PATH="${CMAKE_SOURCE_DIR}/rom/baserom.gba")
+if(MSVC)
+    target_compile_options(test_cheat PRIVATE /W4)
+else()
+    target_compile_options(test_cheat PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME cheat COMMAND test_cheat)
+
 add_executable(test_audio
     tests/runtime/test_audio.c
     src/runtime/bus.c
@@ -783,6 +806,7 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/platform/config.c
         src/platform/font.c
         src/platform/menu.c
+        src/runtime/cheat.c
         src/runtime/bus.c
         src/runtime/dma.c
         src/runtime/save.c

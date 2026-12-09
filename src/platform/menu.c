@@ -23,7 +23,37 @@
 #define ROW_AUDIO      MENU_ROW_AUDIO
 #define ROW_VOLUME     MENU_ROW_VOLUME
 #define ROW_LATENCY    MENU_ROW_LATENCY
-#define ROW_CLOSE      MENU_ROW_CLOSE
+#define ROW_CHEATS     MENU_ROW_CHEATS
+
+/* Proveedor de cheats. Sin el, la seccion simplemente no existe. */
+static const MenuCheats *g_cheats = NULL;
+
+void menu_set_cheats(const MenuCheats *c) {
+    g_cheats = (c && c->count) ? c : NULL;
+}
+
+static int cheat_rows(void) {
+    return g_cheats ? g_cheats->count() : 0;
+}
+
+int menu_row_count(void) {
+    return MENU_FIXED_ROWS + cheat_rows();
+}
+
+int menu_row_is_cheat(int row, int *out_index) {
+    int n = cheat_rows();
+    if (n <= 0 || row < ROW_CHEATS || row >= ROW_CHEATS + n) {
+        return 0;
+    }
+    if (out_index) {
+        *out_index = row - ROW_CHEATS;
+    }
+    return 1;
+}
+
+int menu_row_is_close(int row) {
+    return row == menu_row_count() - 1;
+}
 
 int menu_row_is_key(int row) {
     return row >= 0 && row < ROW_OPTIONS;
@@ -38,8 +68,8 @@ static void scroll_to_cursor(Menu *m) {
     } else if (m->row >= m->top + MENU_VISIBLE_ROWS) {
         m->top = m->row - MENU_VISIBLE_ROWS + 1;
     }
-    if (m->top > MENU_ROW_COUNT - MENU_VISIBLE_ROWS) {
-        m->top = MENU_ROW_COUNT - MENU_VISIBLE_ROWS;
+    if (m->top > menu_row_count() - MENU_VISIBLE_ROWS) {
+        m->top = menu_row_count() - MENU_VISIBLE_ROWS;
     }
     if (m->top < 0) {
         m->top = 0;
@@ -105,11 +135,11 @@ int menu_handle(Menu *m, Config *c, MenuAction a) {
 
     switch (a) {
     case MENU_ACT_UP:
-        m->row = (m->row + MENU_ROW_COUNT - 1) % MENU_ROW_COUNT;
+        m->row = (m->row + menu_row_count() - 1) % menu_row_count();
         scroll_to_cursor(m);
         break;
     case MENU_ACT_DOWN:
-        m->row = (m->row + 1) % MENU_ROW_COUNT;
+        m->row = (m->row + 1) % menu_row_count();
         scroll_to_cursor(m);
         break;
     case MENU_ACT_LEFT:
@@ -125,7 +155,20 @@ int menu_handle(Menu *m, Config *c, MenuAction a) {
         case ROW_AUDIO:      changed = bump(&c->audio_enabled, d, 0, 1); break;
         case ROW_VOLUME:     changed = bump(&c->audio_volume, d * 5, 0, 100); break;
         case ROW_LATENCY:    changed = bump(&c->audio_latency_ms, d * 5, 15, 500); break;
-        default: break; /* en una fila de tecla, izq/der no hacen nada */
+        default: {
+            /* En una fila de cheat, izquierda/derecha lo prenden y apagan,
+             * igual que ENTER. En una fila de tecla no hacen nada. */
+            int ci;
+            if (menu_row_is_cheat(m->row, &ci)) {
+                int ahora = g_cheats->is_enabled(ci);
+                int quiero = (d > 0) ? 1 : 0;
+                if (ahora != quiero) {
+                    g_cheats->set_enabled(ci, quiero);
+                    changed = 1;
+                }
+            }
+            break;
+        }
         }
         if (changed) {
             m->dirty = 1;
@@ -133,10 +176,16 @@ int menu_handle(Menu *m, Config *c, MenuAction a) {
         break;
     }
     case MENU_ACT_ACCEPT:
-        if (m->row == ROW_CLOSE) {
+        if (menu_row_is_close(m->row)) {
             m->state = MENU_CLOSED;
         } else if (menu_row_is_key(m->row)) {
             m->state = MENU_WAITING_KEY;
+        } else {
+            int ci;
+            if (menu_row_is_cheat(m->row, &ci)) {
+                g_cheats->set_enabled(ci, !g_cheats->is_enabled(ci));
+                m->dirty = 1;
+            }
         }
         break;
     case MENU_ACT_CANCEL:
@@ -186,10 +235,26 @@ int menu_assign_key(Menu *m, Config *c, const char *key_name) {
 int menu_row_text(const Menu *m, const Config *c, int row,
                   char *out_label, int label_size,
                   char *out_value, int value_size) {
-    if (row < 0 || row >= MENU_ROW_COUNT || label_size <= 0 || value_size <= 0) {
+    if (row < 0 || row >= menu_row_count() || label_size <= 0 || value_size <= 0) {
         return 0;
     }
     out_value[0] = '\0';
+
+    if (menu_row_is_close(row)) {
+        snprintf(out_label, (size_t)label_size, "Volver al juego");
+        return 1;
+    }
+
+    {
+        int ci;
+        if (menu_row_is_cheat(row, &ci)) {
+            const char *n = g_cheats->name(ci);
+            snprintf(out_label, (size_t)label_size, "%s", (n && n[0]) ? n : "(sin nombre)");
+            snprintf(out_value, (size_t)value_size, "%s",
+                     g_cheats->is_enabled(ci) ? "SI" : "no");
+            return 1;
+        }
+    }
 
     if (menu_row_is_key(row)) {
         const char *asignada;
@@ -247,9 +312,7 @@ int menu_row_text(const Menu *m, const Config *c, int row,
         snprintf(out_label, (size_t)label_size, "Colchon de audio");
         snprintf(out_value, (size_t)value_size, "%d ms", c->audio_latency_ms);
         return 1;
-    case ROW_CLOSE:
-        snprintf(out_label, (size_t)label_size, "Volver al juego");
-        return 1;
+
     default:
         return 0;
     }
@@ -268,8 +331,11 @@ const char *menu_hint(const Menu *m) {
     if (menu_row_is_key(m->row)) {
         return "Flechas: moverse - ENTER: cambiar tecla - ESC: salir";
     }
-    if (m->row == MENU_ROW_COUNT - 1) {
+    if (menu_row_is_close(m->row)) {
         return "ENTER: volver al juego - ESC: salir";
+    }
+    if (menu_row_is_cheat(m->row, NULL)) {
+        return "ENTER o izq/der: prender o apagar - ESC: salir";
     }
     return "Arriba/abajo: moverse - izq/der: cambiar - ESC: salir";
 }
@@ -331,7 +397,7 @@ void menu_render(const Menu *m, const Config *c, uint32_t *px, int w, int h) {
 
     int first = m->top;
     int last = first + MENU_VISIBLE_ROWS;
-    if (last > MENU_ROW_COUNT) { last = MENU_ROW_COUNT; }
+    if (last > menu_row_count()) { last = menu_row_count(); }
     for (int r = first; r < last; r++) {
         char label[48], value[48];
         if (!menu_row_text(m, c, r, label, sizeof(label),
@@ -360,7 +426,7 @@ void menu_render(const Menu *m, const Config *c, uint32_t *px, int w, int h) {
     if (first > 0) {
         draw_text(px, w, h, marca_x, MENU_PANEL_Y + 3, "[", 0xFFFFD040u);
     }
-    if (last < MENU_ROW_COUNT) {
+    if (last < menu_row_count()) {
         draw_text(px, w, h, marca_x, hint_y, "]", 0xFFFFD040u);
     }
 

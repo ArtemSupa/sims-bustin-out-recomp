@@ -45,3 +45,9 @@ Thumbs.db
 
 # Configuracion local del jugador: el juego la crea sola la primera vez.
 sims_config.ini
+
+# Cheats del jugador: son suyos, no del repo.
+sims_cheats.txt
+
+# Capturas de pantalla (F12).
+captura_*.bmp

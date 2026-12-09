@@ -2,6 +2,92 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — Motor de cheats: escrituras por frame, con la validación que evita confundir un typo con un bug del emulador
+
+El usuario pregunto si se podian agregar cheats. En esta arquitectura es de
+lo mas natural: **todos los accesos a memoria pasan por el bus**, asi que un
+cheat es escribir un valor por el mismo camino que usa el juego.
+
+### Una vez por frame, no una vez
+
+Es como funcionan los cheats en cualquier emulador, y el motivo es el juego:
+su propio codigo recalcula y pisa esas variables todo el tiempo. Un "dinero
+infinito" escrito una sola vez dura hasta que el juego vuelva a tocar esa
+direccion, o sea nada. Escribiendolo cada frame, gana el cheat.
+
+Se aplica justo ANTES de componer la imagen, que es el mismo punto donde el
+runtime devuelve el control: asi lo que se ve ya refleja los valores
+forzados.
+
+### Solo RAM, y eso es una decisión, no una limitación
+
+Se aceptan EWRAM, IWRAM, paleta, VRAM y OAM. Se rechazan:
+
+- **La ROM**, que es de solo lectura. Aceptar una escritura ahi no haria
+  nada y esconderia el error de tipeo.
+- **Los registros de I/O** (`0x04000000`). Una direccion equivocada ahi
+  puede disparar un DMA o reprogramar un timer, y el sintoma seria
+  **indistinguible de un bug del emulador**. Perseguir eso cuesta horas, y
+  ya paso suficientes veces en este proyecto como para no querer agregar una
+  fuente nueva.
+
+El cheat con una direccion invalida no carga, y el aviso dice exactamente
+por que.
+
+### La dirección es hexa, el valor no: lo encontró el test
+
+La primera version leia los dos campos igual: decimal salvo marca
+explicita. Con eso, `02002004 = 7` -- la forma en que se escribe una
+direccion de cheat en todos lados -- se interpretaba como decimal y daba
+`0x001E8C54`, una direccion que ni siquiera es RAM. El cheat se rechazaba y
+el usuario no tendria forma de entender por que.
+
+Ahora la **direccion** siempre se lee en hexadecimal (con o sin `0x`), que
+es la convencion universal de los cheats de consola, y el **valor** se lee
+en decimal salvo que lleve `0x` o `h`. Asi "999999" de dinero y "0xFF" de un
+contador se escriben cada uno como uno espera.
+
+Lo encontro el test del motor en la primera corrida.
+
+### El menú no conoce el motor de cheats
+
+Los cheats aparecen como filas al final del menu (antes de "volver al
+juego", que tiene que quedar ultimo o el menu se lee como si terminara en el
+medio). Pero `menu.c` **no incluye** `cheat.h`: se lo pregunta a un
+proveedor (`MenuCheats`) que la capa de plataforma llena con el motor real.
+
+Es por la misma razon de siempre en este proyecto: `menu.c` no depende de
+SDL ni del runtime, asi que sus tests corren sin la ROM y sin el bus. El
+test de las filas de cheats usa un proveedor de mentira.
+
+### Diagnóstico: "no me funciona el cheat"
+
+Es la duda mas comun, asi que el juego la contesta solo. A los ~10 segundos
+imprime cuantas escrituras llevan hechas los cheats:
+
+- **cero** -> el cheat esta apagado, o su direccion se rechazo al cargar
+  (el aviso de carga lo dice);
+- **alto y sin embargo no pasa nada** -> la direccion esta mal y hay que
+  buscar otra.
+
+Verificado de punta a punta: 600 escrituras en 600 frames, exactamente una
+por frame.
+
+### Lo que todavía no hay, y es lo que de verdad falta
+
+**De donde salen las direcciones.** Hoy hay que saberlas. Las dos formas de
+conseguirlas:
+
+1. **Codigos de internet.** Los de GBA son GameShark/Action Replay v3, que
+   vienen cifrados; haria falta implementar el descifrado.
+2. **Buscarlas uno mismo**, al estilo Cheat Engine: volcar la RAM, cambiar
+   el valor en el juego, volcar de nuevo y quedarse con las direcciones que
+   cambiaron como corresponde. Encaja bien con las herramientas que ya
+   existen en `tools/` y no depende de nadie.
+
+La segunda es la que hace que los cheats sean auto-suficientes, y es el
+proximo paso natural.
+
 ## 2026-12-08 — Los "4 crashes latentes" no eran crashes: la herramienta gritaba lobo
 
 El usuario pidio cerrar los cuatro saltos de cola pendientes, que se le

@@ -12,6 +12,7 @@
 #include "audio_ring.h"
 #include "bus.h"
 #include "save.h"
+#include "cheat.h"
 #include "config.h"
 #include "menu.h"
 #include "font.h"
@@ -99,6 +100,72 @@ static void config_open(void) {
 static void config_persist(void) {
     if (config_save(&g_cfg, g_cfg_path) < 0) {
         fprintf(stderr, "config: no se pudo escribir %s\n", g_cfg_path);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Cheats (sims_cheats.txt)                                            */
+/* ------------------------------------------------------------------ */
+/* El motor vive en src/runtime/cheat.c, sin SDL y con tests propios. Aca
+ * se decide donde esta el archivo, se aplican las escrituras una vez por
+ * frame, y se le da al menu un proveedor para listarlos y prenderlos.
+ *
+ * Por que una vez por frame: es como funcionan los cheats de verdad. El
+ * juego recalcula sus variables constantemente, asi que un valor escrito
+ * una sola vez dura hasta que el juego vuelva a tocar esa direccion.
+ *
+ * Donde se aplican: justo ANTES de presentar el frame, que es el mismo
+ * punto donde el runtime devuelve el control. */
+static char g_cheats_path[1024];
+
+static int   cheats_count(void)            { return cheat_count(); }
+static const char *cheats_name(int i)      { const Cheat *c = cheat_at(i); return c ? c->name : ""; }
+static int   cheats_is_enabled(int i)      { const Cheat *c = cheat_at(i); return c ? c->enabled : 0; }
+static void  cheats_set_enabled(int i, int e) { cheat_set_enabled(i, e); }
+
+static const MenuCheats CHEATS_PARA_EL_MENU = {
+    cheats_count, cheats_name, cheats_is_enabled, cheats_set_enabled
+};
+
+static void cheats_open(void) {
+    const char *env = getenv("SIMS_CHEATS");
+    snprintf(g_cheats_path, sizeof(g_cheats_path), "%s",
+             (env && env[0]) ? env : "sims_cheats.txt");
+
+    cheat_reset();
+    int n = cheat_load_file(g_cheats_path);
+    if (n > 0) {
+        int activos = 0;
+        for (int i = 0; i < cheat_count(); i++) {
+            if (cheat_at(i)->enabled) { activos++; }
+        }
+        fprintf(stderr, "cheats: %d cargados de %s (%d activos)\n",
+                n, g_cheats_path, activos);
+    } else if (n < 0) {
+        fprintf(stderr, "cheats: %s existe pero no se pudo leer\n", g_cheats_path);
+    }
+    /* Si no hay archivo no se crea uno: un archivo de cheats vacio no le
+     * dice nada a nadie, y el menu ya muestra que no hay ninguno. El
+     * formato esta documentado en src/runtime/cheat.h y en el archivo que
+     * se escribe al prender el primero. */
+    menu_set_cheats(&CHEATS_PARA_EL_MENU);
+}
+
+/* Al cerrar, decir cuantas escrituras se hicieron. Sirve para la duda mas
+ * comun con un cheat: "no funciona, por que". Si el contador es cero, el
+ * cheat esta apagado o la direccion se rechazo al cargar; si es alto y
+ * igual no pasa nada, la direccion esta mal y hay que buscar otra. */
+static void cheats_report(void) {
+    if (cheat_count() == 0) {
+        return;
+    }
+    fprintf(stderr, "cheats: %llu escritura(s) aplicadas en total\n",
+            (unsigned long long)cheat_pokes_applied());
+}
+
+static void cheats_persist(void) {
+    if (cheat_count() > 0 && cheat_save_file(g_cheats_path) < 0) {
+        fprintf(stderr, "cheats: no se pudo escribir %s\n", g_cheats_path);
     }
 }
 
@@ -444,6 +511,7 @@ void platform_init(const char *window_title, const char *rom_path) {
     }
     config_open();
     menu_init(&g_menu);
+    cheats_open();
     record_open();
     save_open(rom_path);
     audio_open();
@@ -714,6 +782,7 @@ static void menu_on_keydown(const SDL_KeyboardEvent *kb) {
         menu_handle(&g_menu, &g_cfg, a);
         if (!menu_is_open(&g_menu) && g_menu.dirty) {
             config_persist();
+            cheats_persist();
             g_menu.dirty = 0;
             menu_apply_live();
         }
@@ -731,7 +800,7 @@ static void menu_run(uint32_t (*px)[GBA_SCREEN_WIDTH]) {
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) {
                 /* La partida primero, igual que en el camino normal. */
-                if (g_menu.dirty) { config_persist(); }
+                if (g_menu.dirty) { config_persist(); cheats_persist(); }
                 save_close();
                 platform_shutdown();
                 bus_shutdown();
@@ -805,6 +874,10 @@ void platform_present_and_poll(CpuState *cpu) {
         }
     }
 
+    /* Los cheats se aplican una vez por frame, antes de componer la
+     * imagen: asi lo que se ve ya refleja los valores forzados. */
+    cheat_apply();
+
     static uint16_t fb[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
     compositor_render_frame(fb);
 
@@ -858,6 +931,7 @@ void platform_present_and_poll(CpuState *cpu) {
         menu_run(rgb);
         if (g_menu.dirty) {
             config_persist();
+            cheats_persist();
             g_menu.dirty = 0;
             menu_apply_live();
         }
@@ -916,6 +990,13 @@ void platform_present_and_poll(CpuState *cpu) {
     if (++g_frame_count % 600u == 0u) {
         audio_report_stats();
     }
+    /* Una sola vez, a los ~10 segundos: cuantas escrituras llevan hechas
+     * los cheats. Responde la duda mas comun ("no me funciona") sin tener
+     * que cerrar el juego para verlo: si el contador es cero, el cheat
+     * esta apagado o su direccion se rechazo al cargar. */
+    if (g_frame_count == 600u) {
+        cheats_report();
+    }
 
     /* Vuelca la partida cuando la rafaga de escrituras del juego termino. */
     save_tick();
@@ -926,6 +1007,7 @@ void platform_shutdown(void) {
      * asi que llamarlo aca ademas de en el SDL_QUIT es gratis y cubre
      * cualquier otra via de salida. */
     save_close();
+    cheats_report();
     if (g_audio_device) {
         /* Desenganchar ANTES de cerrar: si el emulador siguiera
          * empujando muestras a un dispositivo cerrado, escribiria sobre
