@@ -202,8 +202,13 @@ int main(void) {
         CHECK("tras el hipo: no volvio a re-cebar", r.refills, 1);
     }
 
-    /* --- 6. Anillo lleno: descarta el cuadro NUEVO y no toca el indice
-     * de lectura (que seria una carrera con el hilo de la placa). --- */
+    /* --- 6. TECHO DE LATENCIA: produciendo sin parar, el nivel NO se va
+     * al tamanio del anillo. Antes si, y ese era el bug del turbo: con el
+     * emulador produciendo 4x mas rapido que la placa, el anillo se
+     * llenaba hasta 32767 cuadros (2 segundos) y al volver a velocidad
+     * normal esos 2 segundos se seguian reproduciendo mientras el juego ya
+     * habia avanzado. El usuario lo reporto exacto: "cuando dejo de
+     * apretar turbo, el audio se desfasa de lo que va pasando". --- */
     {
         AudioRing r;
         audio_ring_init(&r, 1024u, BLOCK);
@@ -211,26 +216,58 @@ int main(void) {
         for (uint32_t i = 0; i < AUDIO_RING_FRAMES + 100u; i++) {
             audio_ring_push(&r, (int16_t)i, (int16_t)-(int16_t)i);
         }
-        CHECK("lleno: hubo descartes", r.dropped, 101);
-        CHECK("lleno: el indice de lectura no se movio", r.read, read_antes);
-        CHECK("lleno: el nivel es el maximo representable",
-              audio_ring_level(&r), AUDIO_RING_FRAMES - 1u);
+        check_true("techo: el nivel queda acotado, no llena el anillo",
+                   audio_ring_level(&r) <= r.target * 2u);
+        check_true("techo: y el acotado es de verdad chico en tiempo",
+                   audio_ring_level(&r) * 1000u / 16384u <= 200u);
+        check_true("techo: hubo descartes", r.dropped > 0);
+        CHECK("techo: el indice de lectura no se movio", r.read, read_antes);
 
-        /* Y lo que sale es el PRINCIPIO de lo que entro, no el final: lo
-         * que se descarto es la cola. Con el anillo tan por encima del
-         * objetivo la correccion de deriva saltea unos pocos cuadros, asi
-         * que no se exige que el primero sea exactamente el 0 -- se exige
-         * que arranque cerca del principio y que la secuencia sea
-         * contigua (si se hubiera descartado la cabeza, los valores
-         * arrancarian cerca de 32768). */
+        /* Lo que se descarta es lo NUEVO, asi que lo que sale sigue siendo
+         * el principio de lo que entro y en orden. */
         audio_ring_pull(&r, g_out, 16u);
-        check_true("lleno: lo que sale arranca cerca del principio",
+        check_true("techo: lo que sale arranca cerca del principio",
                    g_out[0] >= 0 && g_out[0] < 64);
         int contigua = 1;
         for (uint32_t i = 1; i < 16u; i++) {
             if (g_out[i * 2u] != (int16_t)(g_out[0] + (int16_t)i)) { contigua = 0; }
         }
-        check_true("lleno: la secuencia que sale es contigua", contigua);
+        check_true("techo: la secuencia que sale es contigua", contigua);
+    }
+
+    /* --- 6b. TURBO: el productor va 4x mas rapido un rato y despues
+     * vuelve a la normalidad. Lo que importa es cuanto retraso queda
+     * cuando vuelve -- eso es lo que el usuario escucha como desfase. --- */
+    {
+        AudioRing r;
+        audio_ring_init(&r, 1024u, BLOCK);
+        while (r.filling) { audio_ring_push(&r, 1, -1); }
+
+        run(&r, 300u, BURST, 4000u, 1000u);  /* turbo 4x durante ~10 s */
+        check_true("turbo: el retraso queda acotado por el techo",
+                   audio_ring_level(&r) <= r.target * 2u);
+
+        /* Sin resincronizar, volver a 1x deja el retraso ahi un buen rato:
+         * la correccion suave son ~8 cuadros por bloque. */
+        uint32_t sin_resync = audio_ring_level(&r);
+        run(&r, 30u, BURST, 1000u, 1000u);
+        check_true("sin resincronizar, el retraso baja MUY despacio",
+                   audio_ring_level(&r) > r.target);
+
+        /* Con la resincronizacion, el retraso se va de una. */
+        audio_ring_request_resync(&r);
+        run(&r, 1u, BURST, 1000u, 1000u);
+        check_true("resincronizar deja el nivel en el objetivo",
+                   audio_ring_level(&r) <= r.target + BURST);
+        CHECK("y queda anotado", r.resyncs, 1);
+        check_true("la resincronizacion sirvio de algo",
+                   sin_resync > audio_ring_level(&r));
+
+        /* Y despues sigue andando limpio. */
+        uint64_t held_antes = r.held;
+        run(&r, 500u, BURST, 1000u, 1000u);
+        CHECK("tras resincronizar: ni un cuadro sostenido",
+              r.held - held_antes, 0);
     }
 
     /* --- 7. Sostener, no chasquear: sin un solo cuadro producido, la
@@ -253,7 +290,10 @@ int main(void) {
                "sostener ni un cuadro, deriva realista corregida con menos "
                "de 2 cuadros por mil, deriva extrema (0,5%%) en los dos "
                "sentidos sin vaciarse ni desbordar, re-cebado unico tras un "
-               "hipo del sistema, y descarte seguro con el anillo lleno\n");
+               "hipo del sistema, techo de latencia que acota el retraso "
+               "cuando el emulador produce de mas (el turbo), y "
+               "resincronizacion que lo borra de una al volver a velocidad "
+               "normal\n");
         return 0;
     }
     printf("%d test(s) fallaron\n", g_failures);

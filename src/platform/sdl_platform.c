@@ -162,13 +162,15 @@ static void audio_report_stats(void) {
     fprintf(stderr,
             "audio: %llu cuadros a la placa; deriva: %llu repetidos / %llu "
             "salteados; %llu sostenidos sin datos; %llu re-cebados; %llu "
-            "descartados por anillo lleno; colchon objetivo %u cuadros (%.0f ms)\n",
+            "descartados por techo de latencia; %llu resincronizaciones; "
+            "colchon objetivo %u cuadros (%.0f ms)\n",
             (unsigned long long)g_audio.out,
             (unsigned long long)g_audio.dup,
             (unsigned long long)g_audio.skip,
             (unsigned long long)g_audio.held,
             (unsigned long long)g_audio.refills,
             (unsigned long long)g_audio.dropped,
+            (unsigned long long)g_audio.resyncs,
             g_audio.target, (double)g_audio.target * 1000.0 / AUDIO_HZ);
 }
 
@@ -790,8 +792,17 @@ void platform_present_and_poll(CpuState *cpu) {
      * que funcione mientras se la mantiene apretada. */
     {
         const uint8_t *ks = SDL_GetKeyboardState(NULL);
+        int antes = g_turbo;
         g_turbo = (g_hotkey[CFG_HK_TURBO] != SDL_SCANCODE_UNKNOWN &&
                    ks[g_hotkey[CFG_HK_TURBO]]) ? 1 : 0;
+        if (antes && !g_turbo) {
+            /* Al SOLTAR el turbo hay audio acumulado de mas: con el techo
+             * del anillo son ~130 ms, pero corregirlos de a un cuadro por
+             * bloque tardaria segundos y mientras tanto el sonido va
+             * atrasado respecto de lo que se ve. Se tira el exceso de una.
+             * Cuesta un salto audible, una vez. */
+            audio_ring_request_resync(&g_audio);
+        }
     }
 
     static uint16_t fb[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];

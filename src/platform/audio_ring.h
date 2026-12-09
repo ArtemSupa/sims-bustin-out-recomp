@@ -63,17 +63,37 @@ typedef struct {
     uint64_t skip;             /* salteados por correccion de deriva */
     uint64_t held;             /* sostenidos por falta de datos */
     uint64_t refills;          /* veces que hubo que re-cebar */
-    uint64_t dropped;          /* descartados por anillo lleno */
+    uint64_t dropped;          /* descartados por techo de latencia */
+    uint64_t resyncs;          /* veces que se tiro el exceso de una */
+    volatile int resync;       /* 1 = tirar el exceso en el proximo pull */
 } AudioRing;
 
 /* `target_frames` se acota a algo util: nunca menos de un bloque mas una
  * rafaga del productor, nunca mas de la mitad del anillo. */
 void audio_ring_init(AudioRing *r, uint32_t target_frames, uint32_t block_frames);
 
-/* Productor. Si el anillo esta lleno descarta el cuadro NUEVO (no el
- * viejo: tocar el indice de lectura desde aca seria una carrera) y nunca
- * bloquea al emulador. */
+/* Productor. Si el nivel ya paso el TECHO de latencia descarta el cuadro
+ * NUEVO (no el viejo: tocar el indice de lectura desde aca seria una
+ * carrera) y nunca bloquea al emulador.
+ *
+ * El techo importa y no estaba: antes solo se descartaba con el anillo
+ * LITERALMENTE lleno, o sea con 2 segundos de audio acumulado. Cuando el
+ * emulador produce mas rapido que la placa -- con el turbo, por ejemplo --
+ * el anillo se llenaba hasta ahi y al volver a velocidad normal esos 2
+ * segundos se seguian reproduciendo mientras el juego ya habia avanzado.
+ * El usuario lo reporto exacto (2026-12-08): "cuando dejo de apretar turbo,
+ * el audio se desfasa de lo que va pasando". */
 void audio_ring_push(AudioRing *r, int16_t left, int16_t right);
+
+/* Pide tirar el exceso de una, dejando el nivel en el objetivo. Para
+ * cambios de MODO (salir del turbo, volver de una pausa): ahi la latencia
+ * acumulada es un hecho consumado y corregirla de a un cuadro por bloque
+ * tardaria segundos. Cuesta un salto audible -- una vez -- en vez de
+ * segundos de desfase.
+ *
+ * La llama el productor, pero el trabajo lo hace el consumidor en el
+ * proximo `pull`: el indice de lectura tiene un solo duenio. */
+void audio_ring_request_resync(AudioRing *r);
 
 /* Consumidor. Escribe `frames` cuadros intercalados (L,R,L,R...) en
  * `out`. Nunca deja el buffer sin escribir: si no hay datos sostiene el

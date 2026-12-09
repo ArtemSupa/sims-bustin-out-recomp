@@ -36,10 +36,19 @@ void audio_ring_set_target(AudioRing *r, uint32_t target_frames, uint32_t block_
     }
 }
 
+void audio_ring_request_resync(AudioRing *r) {
+    r->resync = 1;
+}
+
 void audio_ring_push(AudioRing *r, int16_t left, int16_t right) {
     uint32_t w = r->write;
     uint32_t next = (w + 1u) & RING_MASK;
-    if (next == r->read) {
+    /* Techo de latencia: por encima de esto el cuadro nuevo se tira. Lo que
+     * se acumule de mas no es audio que alguien vaya a querer escuchar, es
+     * retraso. Se deja el doble del objetivo para que la correccion suave
+     * tenga lugar de actuar primero y esto no se dispare nunca en juego
+     * normal (ahi el nivel oscila entre target-rafaga y target+rafaga). */
+    if (next == r->read || audio_ring_level(r) >= r->target * 2u) {
         r->dropped++;
         return;
     }
@@ -56,6 +65,20 @@ void audio_ring_push(AudioRing *r, int16_t left, int16_t right) {
 void audio_ring_pull(AudioRing *r, int16_t *out, uint32_t frames) {
     if (frames == 0u) { return; }
     r->out += frames;
+
+    /* Resincronizacion pedida: tirar el exceso de una. Se hace ANTES de
+     * todo lo demas para que el bloque que sale ya tenga la latencia
+     * correcta. */
+    if (r->resync) {
+        r->resync = 0;
+        uint32_t level = audio_ring_level(r);
+        if (level > r->target) {
+            uint32_t exceso = level - r->target;
+            r->read = (r->read + exceso) & RING_MASK;
+            r->skip += exceso;
+            r->resyncs++;
+        }
+    }
 
     /* Todavia juntando colchon: sostener sin consumir. */
     if (r->filling) {

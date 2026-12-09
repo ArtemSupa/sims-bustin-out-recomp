@@ -2,6 +2,52 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — El turbo desfasaba el audio: faltaba un techo de latencia
+
+El usuario, probando el turbo recien agregado: *"el turbo no funciona bien,
+cuando dejo de apretar turbo, el audio se desfasa de lo que va pasando"*.
+
+### La causa
+
+Con turbo a 4x el emulador produce audio cuatro veces mas rapido, pero la
+placa lo consume a 16384 Hz igual que siempre. El anillo crecia **hasta
+llenarse: 32767 cuadros, 2 segundos de audio acumulado**. Al soltar el
+turbo, esos 2 segundos se seguian reproduciendo mientras el juego ya habia
+avanzado.
+
+El anillo solo descartaba con el buffer LITERALMENTE lleno, que para el
+caso de "el productor va mas rapido" es una proteccion que llega
+tardisimo. La correccion suave de deriva (8 cuadros por bloque, 1,5%) no
+tiene ninguna chance contra una sobreproduccion del 300%.
+
+### El arreglo, en dos niveles
+
+1. **Techo de latencia en el productor.** Por encima del doble del colchon
+   objetivo (~130 ms) el cuadro nuevo se descarta. Lo que se acumule de mas
+   no es audio que alguien vaya a querer escuchar, es retraso. El techo
+   esta por encima de la oscilacion normal (objetivo +- una rafaga), asi
+   que en juego normal no se dispara nunca -- los tests lo verifican.
+2. **Resincronizacion al soltar el turbo.** Aun con el techo quedan ~130 ms
+   de mas, y corregirlos de a 8 cuadros por bloque tarda segundos. Un
+   cambio de MODO es el momento correcto para tirar el exceso de una:
+   cuesta un salto audible una sola vez, en vez de segundos de desfase.
+
+La resincronizacion la **pide** el productor pero la **hace** el
+consumidor, en el proximo `pull`: el indice de lectura tiene un solo
+duenio y esa disciplina no se rompe ni por una funcion de conveniencia.
+
+### Por que no simplemente silenciar el audio con turbo
+
+Es lo que hacen varios emuladores, y es mas simple. Se descarto porque el
+audio acelerado es informacion util -- se oye cuando termina un dialogo o
+arranca otra musica, y eso ayuda a saber cuando soltar el turbo. Con el
+techo puesto, el costo de mantenerlo es cero.
+
+**Verificado con un test que simula turbo 4x durante ~10 segundos y despues
+vuelve a velocidad normal**, y que falla con el codigo viejo puesto de
+nuevo (sin techo, el nivel se iba al tamanio del anillo).
+
+
 ## 2026-12-08 — Más opciones de configuración, y el tamaño de ventana se aplica al instante
 
 El usuario confirmo que el menu funciona (*"pude cambiar los botones, la
