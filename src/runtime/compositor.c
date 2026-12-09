@@ -52,12 +52,25 @@ static uint8_t g_layer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
  * habilitadas queda todo en WIN_MASK_ALL y no cambia nada. */
 static uint8_t g_win[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
 
+/* El pixel que quedo JUSTO DEBAJO del visible, color y capa. Lo necesita
+ * el alpha blending, que mezcla uno con otro (ver blend.h).
+ *
+ * Como se compone de atras hacia adelante y cada capa solo pisa lo que ya
+ * estaba, guardar el valor anterior en CADA escritura deja al final
+ * exactamente el segundo de arriba: el ultimo que se piso es el que
+ * estaba abajo del que gano. No hace falta ordenar ni recordar mas de un
+ * nivel. */
+static uint16_t g_under_color[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
+static uint8_t  g_under_layer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
+
 static void composite_bg_layer(int bg_index, uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]) {
     bg_render_text_layer(bg_index, g_bg_temp);
     for (int y = 0; y < GBA_SCREEN_HEIGHT; y++) {
         for (int x = 0; x < GBA_SCREEN_WIDTH; x++) {
             if (g_bg_temp[y][x] != BG_PIXEL_TRANSPARENT
                     && (g_win[y][x] & (uint8_t)(1u << bg_index))) {
+                g_under_color[y][x] = framebuffer[y][x];
+                g_under_layer[y][x] = g_layer[y][x];
                 framebuffer[y][x] = g_bg_temp[y][x];
                 /* BLEND_LAYER_BG0..BG3 son 0..3, igual que bg_index. */
                 g_layer[y][x] = (uint8_t)bg_index;
@@ -98,6 +111,13 @@ void compositor_render_frame(uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_
         for (int x = 0; x < GBA_SCREEN_WIDTH; x++) {
             framebuffer[y][x] = backdrop;
             g_layer[y][x] = BLEND_LAYER_BD;
+            /* Debajo del backdrop no hay nada: el propio backdrop es el
+             * fondo de todo. Dejarlo asi (y no en cero) hace que un alpha
+             * contra "nada" de el backdrop, que es lo que hace el
+             * hardware -- el backdrop es una capa de pleno derecho y
+             * tiene su bit en BLDCNT. */
+            g_under_color[y][x] = backdrop;
+            g_under_layer[y][x] = BLEND_LAYER_BD;
         }
     }
 
@@ -128,12 +148,13 @@ void compositor_render_frame(uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_
                     continue;
                 }
                 obj_render_sprite_ex(obj_index, framebuffer, g_layer, BLEND_LAYER_OBJ,
-                                     g_win, WIN_BIT_OBJ);
+                                     g_win, WIN_BIT_OBJ,
+                                     g_under_color, g_under_layer);
             }
         }
     }
 
     /* Efectos de color (GBATEK): se aplican DESPUÉS de componer todas las
      * capas, sobre el píxel que quedó visible arriba de todo. */
-    blend_apply_frame(framebuffer, g_layer, g_win);
+    blend_apply_frame(framebuffer, g_layer, g_win, g_under_color, g_under_layer);
 }

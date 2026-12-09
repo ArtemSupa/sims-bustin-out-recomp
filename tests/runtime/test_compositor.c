@@ -15,6 +15,7 @@
 #include "bg_render.h"
 #include "obj_render.h"
 #include "compositor.h"
+#include "blend.h"
 
 #ifndef ROM_PATH
 #define ROM_PATH "rom/baserom.gba"
@@ -50,7 +51,28 @@ static void clear_all(void) {
     for (uint32_t off = 0; off < 0x400u; off += 4u) {
         mem_write32(0x07000000u + off, 0u);
     }
+    /* ...y despues DESHABILITAR los 128 sprites, porque una entrada de
+     * OAM en cero NO es "no hay sprite": es un sprite perfectamente
+     * valido en (0,0), tile 0, prioridad 0 (GBATEK -- el bit de
+     * deshabilitado es attr0 bit9, y vale 0). Con OAM a cero, cualquier
+     * escenario que dibuje algo en el tile 0 de OBJ VRAM tiene 128
+     * sprites encimados en la esquina, todos con la prioridad mas alta.
+     *
+     * Los escenarios que ya existian pasaban igual porque sus sprites
+     * dibujaban exactamente lo mismo que los fantasmas, asi que la
+     * diferencia no se notaba. El primer escenario que puso un sprite
+     * con prioridad 1 debajo de un fondo se encontro con que ganaba el
+     * sprite, y la causa no tenia nada que ver con lo que probaba. */
+    for (int i = 0; i < 128; i++) {
+        mem_write16(OAM_BASE + (uint32_t)i * OAM_ENTRY_STRIDE, UINT16_C(0x0200));
+    }
     mem_write16(REG_DISPCNT, 0);
+    /* Sin esto, el BLDCNT que deje un escenario se le aplica al
+     * siguiente y los colores esperados dejan de cerrar por una razon
+     * que no tiene nada que ver con lo que ese escenario prueba. */
+    mem_write16(REG_BLDCNT, 0);
+    mem_write16(REG_BLDALPHA, 0);
+    mem_write16(REG_BLDY, 0);
 }
 
 static void setup_bg(int bg_index, uint32_t char_block, uint32_t screen_block, uint32_t priority) {
@@ -193,13 +215,66 @@ int main(void) {
     check_true("...y no deja ver el backdrop negro",
                g_fb[0][0] != 0x0000u);
 
+    /* ── Alpha blending de punta a punta ───────────────────────────
+     *
+     * Lo que esto prueba, y que los tests de blend.c NO pueden probar:
+     * que el compositor CONSERVE el pixel que quedo debajo. La formula
+     * se testea aparte con arreglos armados a mano; aca el "de abajo"
+     * lo tiene que producir la composicion real, y esa contabilidad es
+     * la parte que mas facil sale mal (se escribe en dos lugares
+     * distintos, composite_bg_layer y obj_render).
+     *
+     * El escenario es el REAL del juego: BLDCNT=0x1042 (target1=BG1,
+     * target2=OBJ) con BLDALPHA=0x0808. Un sprite de prioridad 1 y BG1
+     * de prioridad 0 encima: el compositor dibuja de atras hacia
+     * adelante, asi que el sprite va primero y BG1 lo pisa.
+     *
+     * Rojo puro arriba (31,0,0) sobre azul puro abajo (0,0,31), al 50%,
+     * da (15,0,15). Elegidos asi a proposito: si la contabilidad del
+     * "de abajo" estuviera rota el resultado seria rojo puro (sin
+     * mezclar) o violeta a medias con el backdrop, y los tres valores
+     * se distinguen de un vistazo. */
+    clear_all();
+    mem_write16(REG_DISPCNT, (uint16_t)(0x0200u | 0x1000u)); /* modo0, BG1 + OBJ */
+    setup_bg(1, 0u, 16u, 0u);                     /* BG1 prioridad 0 (arriba) */
+    mem_write16(BG_PALETTE_BASE, 0x0000u);        /* backdrop negro */
+    mem_write16(BG_PALETTE_BASE + 1u * 2u, 0x001Fu);   /* BG1: rojo puro */
+    set_bg_tile_pixel(0u, 0u, 0, 0, 1u);
+    mem_write16(OBJ_PALETTE_BASE + 1u * 2u, 0x7C00u);  /* OBJ: azul puro */
+    set_obj_tile_pixel(0u, 0, 0, 1u);
+    set_oam(0, 0u /*Y=0*/, 0u /*X=0*/, 0x0400u /*tile0, prioridad1*/);
+    mem_write16(REG_BLDCNT, 0x1042u);
+    mem_write16(REG_BLDALPHA, 0x0808u);
+    memset(g_fb, 0xAA, sizeof(g_fb));
+    compositor_render_frame(g_fb);
+    CHECK("alpha real: BG1 rojo sobre sprite azul al 50% da (15,0,15)",
+          g_fb[0][0], 0x3C0Fu);
+
+    /* Mismo escenario SIN el sprite: debajo de BG1 queda el backdrop,
+     * que no es segundo target, asi que BG1 se dibuja OPACO. Es la
+     * mitad del contrato que mas facil se pierde: si se mezclara contra
+     * lo que haya, todo BG1 saldria semitransparente siempre. */
+    clear_all();
+    mem_write16(REG_DISPCNT, (uint16_t)(0x0200u | 0x1000u));
+    setup_bg(1, 0u, 16u, 0u);
+    mem_write16(BG_PALETTE_BASE, 0x0000u);
+    mem_write16(BG_PALETTE_BASE + 1u * 2u, 0x001Fu);
+    set_bg_tile_pixel(0u, 0u, 0, 0, 1u);
+    mem_write16(REG_BLDCNT, 0x1042u);
+    mem_write16(REG_BLDALPHA, 0x0808u);
+    memset(g_fb, 0xAA, sizeof(g_fb));
+    compositor_render_frame(g_fb);
+    CHECK("alpha real: BG1 sobre el backdrop (no es target2) queda opaco",
+          g_fb[0][0], 0x001Fu);
+
     bus_shutdown();
 
     if (g_failures == 0) {
         printf("OK: compositor multi-capa -- backdrop real, prioridad "
                "entre fondos, empate BG vs OBJ (gana el sprite), "
-               "prioridad y empate entre sprites, y BG2 afin NO dibujado "
-               "en modo1\n");
+               "prioridad y empate entre sprites, BG2 afin NO dibujado "
+               "en modo1, y alpha blending real con el pixel de abajo que "
+               "produce la composicion\n");
         return 0;
     }
     printf("%d test(s) fallaron\n", g_failures);

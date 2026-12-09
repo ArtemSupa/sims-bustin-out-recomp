@@ -117,7 +117,7 @@ int main(void) {
     }
     mem_write16(REG_BLDCNT, 0x00BFu); /* efecto 2 (brighten), target1 = las 6 capas */
     mem_write16(REG_BLDY, 6u);
-    blend_apply_frame(g_fb, g_layer, NULL);
+    blend_apply_frame(g_fb, g_layer, NULL, NULL, NULL);
     CHECK("BLDCNT=0x00bf EVY=6: el backdrop se aclara", g_fb[0][0], brightened);
     CHECK("BLDCNT=0x00bf EVY=6: se aclara todo el frame, no solo el origen",
           g_fb[GBA_SCREEN_HEIGHT - 1][GBA_SCREEN_WIDTH - 1], brightened);
@@ -125,7 +125,7 @@ int main(void) {
     /* Caso 2: EVY=0 (fundido terminado). No debe tocar nada. */
     g_fb[0][0] = base;
     mem_write16(REG_BLDY, 0u);
-    blend_apply_frame(g_fb, g_layer, NULL);
+    blend_apply_frame(g_fb, g_layer, NULL, NULL, NULL);
     CHECK("EVY=0: el frame queda intacto", g_fb[0][0], base);
 
     /* Caso 3: máscara de primer target. Solo BG1 seleccionada (bit1):
@@ -137,7 +137,7 @@ int main(void) {
     g_fb[10][12] = base; g_layer[10][12] = BLEND_LAYER_OBJ;
     mem_write16(REG_BLDCNT, (uint16_t)((BLEND_EFFECT_BRIGHTEN << BLDCNT_EFFECT_SHIFT) | 0x0002u));
     mem_write16(REG_BLDY, 6u);
-    blend_apply_frame(g_fb, g_layer, NULL);
+    blend_apply_frame(g_fb, g_layer, NULL, NULL, NULL);
     CHECK("target1=BG1: el pixel de BG1 se aclara", g_fb[10][10], brightened);
     CHECK("target1=BG1: el pixel de BG0 NO se toca", g_fb[10][11], base);
     CHECK("target1=BG1: el pixel de OBJ NO se toca", g_fb[10][12], base);
@@ -146,32 +146,113 @@ int main(void) {
     g_fb[20][20] = base; g_layer[20][20] = BLEND_LAYER_BD;
     mem_write16(REG_BLDCNT, 0x003Fu); /* efecto 0, todas las capas */
     mem_write16(REG_BLDY, 16u);
-    blend_apply_frame(g_fb, g_layer, NULL);
+    blend_apply_frame(g_fb, g_layer, NULL, NULL, NULL);
     CHECK("efecto 0 (ninguno): el frame queda intacto", g_fb[20][20], base);
 
     /* Caso 5: oscurecido real sobre todo el frame. */
     g_fb[30][30] = rgb5(16, 16, 16); g_layer[30][30] = BLEND_LAYER_BD;
     mem_write16(REG_BLDCNT, (uint16_t)((BLEND_EFFECT_DARKEN << BLDCNT_EFFECT_SHIFT) | 0x003Fu));
     mem_write16(REG_BLDY, 8u);
-    blend_apply_frame(g_fb, g_layer, NULL);
+    blend_apply_frame(g_fb, g_layer, NULL, NULL, NULL);
     CHECK("efecto 3 (darken) EVY=8 sobre (16,16,16) da (8,8,8)",
           g_fb[30][30], rgb5(8, 8, 8));
 
-    /* Caso 6: alpha blending está deferido a propósito -- tiene que
-     * dejar el frame intacto (y avisar una vez por stderr), no producir
-     * un color inventado. */
+    /* Caso 6: alpha sin el pixel de abajo (como lo llama un test de capa
+     * suelta) -- tiene que dejar el frame intacto y avisar, no mezclar
+     * contra basura. */
     g_fb[40][40] = base; g_layer[40][40] = BLEND_LAYER_BD;
     mem_write16(REG_BLDCNT, (uint16_t)((BLEND_EFFECT_ALPHA << BLDCNT_EFFECT_SHIFT) | 0x003Fu));
     mem_write16(REG_BLDALPHA, 0x0808u);
     mem_write16(REG_BLDY, 16u);
-    blend_apply_frame(g_fb, g_layer, NULL);
-    CHECK("efecto 1 (alpha, deferido): el frame queda intacto, no inventa color",
+    blend_apply_frame(g_fb, g_layer, NULL, NULL, NULL);
+    CHECK("alpha sin pixel de abajo: el frame queda intacto, no inventa color",
           g_fb[40][40], base);
+
+    /* ---------------------------------------------------------------
+     * Alpha blending (GBATEK, efecto 1)
+     *
+     * Este juego lo usa el 44% de los frames DENTRO de la partida:
+     * BLDCNT=0x1042 (target1=BG1, target2=OBJ) con BLDALPHA=0x0808, o
+     * sea BG1 mezclado al 50% con los sprites de abajo. El arranque y
+     * los menus no lo piden nunca, que es por lo que se creyo durante
+     * un mes que el juego no lo usaba.
+     * --------------------------------------------------------------- */
+
+    /* La formula sola. GBATEK: I = MIN(31, I_arriba*EVA + I_abajo*EVB),
+     * con EVA/EVB en dieciseisavos y la division DESPUES de sumar. */
+    CHECK("alpha 50/50 de (31,0,0) sobre (0,0,31) da (15,0,15)",
+          blend_alpha(rgb5(31, 0, 0), rgb5(0, 0, 31), 8, 8), rgb5(15, 0, 15));
+    /* El caso que distingue dividir antes de dividir despues: si cada
+     * termino se dividiera por separado daria 15+15=30, no 31. */
+    CHECK("alpha 50/50 de (31,31,31) sobre (31,31,31) da (31,31,31), no 30",
+          blend_alpha(rgb5(31, 31, 31), rgb5(31, 31, 31), 8, 8), rgb5(31, 31, 31));
+    CHECK("EVA=16 EVB=0: queda el de arriba tal cual",
+          blend_alpha(rgb5(13, 7, 29), rgb5(0, 31, 0), 16, 0), rgb5(13, 7, 29));
+    CHECK("EVA=0 EVB=16: queda el de abajo tal cual",
+          blend_alpha(rgb5(13, 7, 29), rgb5(0, 31, 0), 0, 16), rgb5(0, 31, 0));
+    /* Saturacion: EVA+EVB > 16 se pasa de 31 y hay que recortar. Sin el
+     * MIN, el desborde de 5 bits se mete en el canal de al lado. */
+    CHECK("EVA=16 EVB=16 sobre dos colores claros satura en 31",
+          blend_alpha(rgb5(20, 20, 20), rgb5(20, 20, 20), 16, 16), rgb5(31, 31, 31));
+    /* Los coeficientes son de 5 bits pero se saturan a 16 (GBATEK:
+     * "17..31 = 16/16"). 31 tiene que comportarse igual que 16. */
+    CHECK("EVA=31 se trata como 16",
+          blend_alpha(rgb5(10, 10, 10), rgb5(0, 0, 0), 31, 0), rgb5(10, 10, 10));
+
+    /* Ahora sobre un frame, con las condiciones de capa reales. */
+    static uint16_t under_c[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
+    static uint8_t  under_l[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
+    const uint16_t arriba = rgb5(31, 0, 0);
+    const uint16_t abajo  = rgb5(0, 0, 31);
+    const uint16_t mezcla = rgb5(15, 0, 15);
+
+    for (int y = 0; y < GBA_SCREEN_HEIGHT; y++) {
+        for (int x = 0; x < GBA_SCREEN_WIDTH; x++) {
+            g_fb[y][x] = arriba;
+            g_layer[y][x] = BLEND_LAYER_BG1;
+            under_c[y][x] = abajo;
+            under_l[y][x] = BLEND_LAYER_OBJ;
+        }
+    }
+    /* El valor REAL que escribe el juego. */
+    mem_write16(REG_BLDCNT, 0x1042u);
+    mem_write16(REG_BLDALPHA, 0x0808u);
+    blend_apply_frame(g_fb, g_layer, NULL, under_c, under_l);
+    CHECK("BLDCNT=0x1042 BLDALPHA=0x0808: BG1 sobre OBJ se mezcla al 50%",
+          g_fb[5][5], mezcla);
+
+    /* Las DOS condiciones tienen que cumplirse. Un pixel de BG1 con algo
+     * que NO es segundo target debajo se dibuja opaco: si solo se mirara
+     * target1 (como en los efectos de brillo) esto se mezclaria igual, y
+     * medio juego saldria semitransparente. */
+    g_fb[6][6] = arriba; g_layer[6][6] = BLEND_LAYER_BG1;
+    under_c[6][6] = abajo; under_l[6][6] = BLEND_LAYER_BG3;   /* no es target2 */
+    g_fb[7][7] = arriba; g_layer[7][7] = BLEND_LAYER_BG0;     /* no es target1 */
+    under_c[7][7] = abajo; under_l[7][7] = BLEND_LAYER_OBJ;
+    blend_apply_frame(g_fb, g_layer, NULL, under_c, under_l);
+    CHECK("de abajo no es segundo target: queda opaco", g_fb[6][6], arriba);
+    CHECK("de arriba no es primer target: queda opaco", g_fb[7][7], arriba);
+
+    /* La mascara de ventanas apaga los efectos por region igual que con
+     * el brillo (bit 5 de WININ/WINOUT). */
+    static uint8_t win[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
+    for (int y = 0; y < GBA_SCREEN_HEIGHT; y++) {
+        for (int x = 0; x < GBA_SCREEN_WIDTH; x++) {
+            g_fb[y][x] = arriba;
+            g_layer[y][x] = BLEND_LAYER_BG1;
+            under_c[y][x] = abajo;
+            under_l[y][x] = BLEND_LAYER_OBJ;
+            win[y][x] = (uint8_t)((x < 100) ? 0xFF : (0xFF & ~0x20));
+        }
+    }
+    blend_apply_frame(g_fb, g_layer, win, under_c, under_l);
+    CHECK("con el bit de efectos encendido se mezcla", g_fb[8][50], mezcla);
+    CHECK("con el bit de efectos apagado NO se mezcla", g_fb[8][150], arriba);
 
     bus_shutdown();
 
     if (g_failures == 0) {
-        printf("OK: efectos de color -- formula de GBATEK (brighten/darken, "
+        printf("OK: efectos de color -- alpha + formula de GBATEK (brighten/darken, "
                "bordes y saturacion del coeficiente), dos valores MEDIDOS "
                "contra hardware real con EVY=6, mascara de primer target "
                "de BLDCNT, y alpha blending deferido sin inventar color\n");

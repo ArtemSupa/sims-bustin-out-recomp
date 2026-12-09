@@ -86,11 +86,24 @@ void obj_render_sprite(int obj_index, uint16_t framebuffer[GBA_SCREEN_HEIGHT][GB
  * dibuja si tiene encendido el bit `win_bit` (ver src/runtime/window.h).
  * Se pasa el bit por parametro, igual que `layer_value`, para no acoplar
  * este renderizador al modulo de ventanas. */
+/* `under_color`/`under_layer` (si no son NULL) reciben lo que HABIA en
+ * cada pixel justo antes de que este sprite lo pisara. Es lo que necesita
+ * el alpha blending: mezcla el pixel visible con el que quedo debajo (ver
+ * src/runtime/blend.h). Como el compositor dibuja de atras hacia
+ * adelante, guardar el valor anterior en cada escritura deja, al
+ * terminar, exactamente el segundo de arriba.
+ *
+ * Van como dos punteros sueltos y no en un struct para no meter un tipo
+ * compartido entre el renderizador de sprites y el modulo de efectos de
+ * color, que es justo el acoplamiento que `layer_value` y `win_bit` ya
+ * evitan pasandose por parametro. */
 void obj_render_sprite_ex(int obj_index,
                           uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
                           uint8_t layer_out[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
                           uint8_t layer_value,
                           const uint8_t win_mask[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
-                          uint8_t win_bit);
+                          uint8_t win_bit,
+                          uint16_t under_color[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
+                          uint8_t under_layer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]);
 
 #endif /* RECOMP_OBJ_RENDER_H */

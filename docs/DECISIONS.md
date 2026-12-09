@@ -10007,3 +10007,86 @@ al cwd.
 `*.ips`). Una paleta modificada es la paleta original con unos bits
 cambiados, o sea datos de la ROM: CLAUDE.md principio 5. Las herramientas
 si van al repo.
+## 2026-12-09 — Alpha blending implementado, y por que NO se ve nada todavia
+
+**Decision:** se implementa el efecto 1 de BLDCNT (alpha blending) con la
+formula de GBATEK, y el compositor pasa a conservar el pixel que queda
+JUSTO DEBAJO del visible. Se saca el aviso de "no implementado".
+
+**Que lo disparo.** Durante un mes `blend.h` afirmaba que "este juego
+nunca lo usa (BLDCNT vale siempre 0x00bf)". Era cierto de lo unico que se
+habia medido -- el arranque y los menus -- y falso del juego. Con el
+harness cargando la partida guardada (ver la entrada anterior), medido
+sobre 3200 frames de partida real:
+
+    BLDCNT=0x1042  efecto 1 = ALPHA, target1=BG1, target2=OBJ   44%
+    BLDCNT=0x00ff  efecto 3 = Brightness Decrease, todas        31%
+    BLDCNT=0x00c2  efecto 3, solo BG1                            8%
+    BLDCNT=0x00bf  efecto 2 = Brightness Increase, todas         6%
+
+con `BLDALPHA=0x0808` (EVA=8, EVB=8). Leccion: "este juego nunca usa X"
+solo se puede afirmar de lo que se midio.
+
+**Como se consigue el pixel de abajo.** El compositor pinta de atras hacia
+adelante, cada capa pisando lo que ya estaba. Entonces guardar el valor
+anterior en CADA escritura deja, al terminar, exactamente el segundo de
+arriba: el ultimo que se piso es el que estaba debajo del que gano. No
+hace falta ordenar nada ni recordar mas de un nivel. Se escribe en los dos
+lugares que componen -- `composite_bg_layer()` y `obj_render_sprite_ex()`,
+que gana dos parametros nullables.
+
+**La formula.** GBATEK: `I = MIN(31, I_1st*EVA + I_2nd*EVB)` con EVA/EVB
+en dieciseisavos. La division por 16 va DESPUES de sumar los dos terminos,
+no en cada uno por separado: `(31*8 + 31*8)/16 = 31` contra
+`31*8/16 + 31*8/16 = 30`, un tono perdido en todos los claros al 50%. El
+primer borrador lo tenia al reves. Se corrigio verificando contra las dos
+implementaciones de referencia que este proyecto ya usa como autoridad:
+mGBA (`_mix`) y NanoBoyAdvance (`blend`), que dividen despues de sumar.
+
+**LO QUE NO SE PUEDE AFIRMAR, Y ES LA PARTE IMPORTANTE DE ESTA ENTRADA.**
+Con el efecto implementado, el framebuffer del juego **no cambia ni un
+pixel**. Medido aislando el efecto (mismo binario, con la rama de alpha
+anulada y sin anular, 4 frames comparados): 0 de 38400 pixeles de
+diferencia.
+
+La causa esta medida, no supuesta. GBATEK pide DOS condiciones: que la
+capa de arriba sea 1st target Y que la de justo abajo sea 2nd target. En
+el frame 2400:
+
+    BG1 sobre BG2: 3739      OBJ sobre BG2: 1471
+    BG1 sobre BD:   736      OBJ sobre OBJ:  156
+    BG0 sobre BG2: 9566      BG2 sobre BD: 22211
+    BG0 sobre BG1:  521
+    -> BG1 sobre OBJ: CERO
+
+y el motivo de que sea cero: **BG1 tiene prioridad 2 y los 11 sprites
+habilitados tambien tienen prioridad 2**. A igual prioridad el sprite gana
+sobre cualquier fondo (GBATEK), asi que BG1 nunca puede quedar encima de
+un OBJ. Tampoco hay sprites en modo semi-transparente (todos modo 0), que
+seria la otra via por la que el hardware fuerza un alpha. Muestreado cada
+50 frames en todo el rango donde BLDCNT pide alpha (1780-3200): siempre
+cero coincidencias.
+
+O sea: **el juego configura un alpha que su propia geometria de capas no
+puede disparar.** Eso es perfectamente posible -- un registro que quedo
+seteado y no aplica -- pero NO esta verificado contra hardware real. Si
+nuestra regla de empate o nuestras prioridades estuvieran mal, el hardware
+podria mostrar una mezcla que nosotros no. Queda como la pregunta abierta
+de esta entrada, y se cierra comparando contra BizHawk con la misma
+partida y el mismo input.
+
+Lo que si se verifico: la formula (6 casos contra GBATEK, incluido el de
+saturacion y el que distingue dividir antes de dividir despues), las dos
+condiciones de capa, la mascara de ventanas, y la contabilidad del pixel
+de abajo de punta a punta en el compositor (un sprite dibujado debajo de
+BG1 produce la mezcla; el mismo BG1 sobre el backdrop queda opaco).
+
+**Subproducto: un test que pasaba por accidente.** Al armar el escenario
+de alpha en `test_compositor.c` el sprite le ganaba a un fondo de
+prioridad mayor. La causa no tenia nada que ver con el alpha: `clear_all()`
+dejaba los 128 slots de OAM en cero, y una entrada de OAM en cero **no es
+"no hay sprite"** -- es un sprite valido en (0,0), tile 0, prioridad 0.
+Habia 127 sprites fantasma encimados en la esquina. Los escenarios que ya
+existian pasaban igual porque sus sprites dibujaban exactamente lo mismo
+que los fantasmas. Ahora `clear_all()` los deshabilita (attr0 bit9), y
+cada escenario prueba lo que dice que prueba.

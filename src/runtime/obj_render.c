@@ -45,7 +45,7 @@ static uint16_t sample_obj_pixel(
 }
 
 void obj_render_sprite(int obj_index, uint16_t framebuffer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]) {
-    obj_render_sprite_ex(obj_index, framebuffer, NULL, 0u, NULL, 0u);
+    obj_render_sprite_ex(obj_index, framebuffer, NULL, 0u, NULL, 0u, NULL, NULL);
 }
 
 void obj_render_sprite_ex(int obj_index,
@@ -53,7 +53,9 @@ void obj_render_sprite_ex(int obj_index,
                           uint8_t layer_out[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
                           uint8_t layer_value,
                           const uint8_t win_mask[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
-                          uint8_t win_bit) {
+                          uint8_t win_bit,
+                          uint16_t under_color[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH],
+                          uint8_t under_layer[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH]) {
     uint32_t base  = OAM_BASE + (uint32_t)obj_index * OAM_ENTRY_STRIDE;
     uint16_t attr0 = mem_read16(base + 0u);
     uint16_t attr1 = mem_read16(base + 2u);
@@ -142,6 +144,8 @@ void obj_render_sprite_ex(int obj_index,
                             width_tiles, units_per_tile, map_1d, is_8bpp, pal_bank);
                         if (color == BG_PIXEL_TRANSPARENT) continue;
                         if (win_mask && !(win_mask[sy][sx] & (uint8_t)(1u << win_bit))) continue;
+                        if (under_color) under_color[sy][sx] = framebuffer[sy][sx];
+                        if (under_layer && layer_out) under_layer[sy][sx] = layer_out[sy][sx];
                         framebuffer[sy][sx] = color;
                         if (layer_out) layer_out[sy][sx] = layer_value;
                     }
@@ -215,6 +219,8 @@ void obj_render_sprite_ex(int obj_index,
                     width_tiles, units_per_tile, map_1d, is_8bpp, pal_bank);
                 if (color == BG_PIXEL_TRANSPARENT) continue;
                 if (win_mask && !(win_mask[sy][sx] & (uint8_t)(1u << win_bit))) continue;
+                if (under_color) under_color[sy][sx] = framebuffer[sy][sx];
+                if (under_layer && layer_out) under_layer[sy][sx] = layer_out[sy][sx];
                 framebuffer[sy][sx] = color;
                 if (layer_out) layer_out[sy][sx] = layer_value;
             }

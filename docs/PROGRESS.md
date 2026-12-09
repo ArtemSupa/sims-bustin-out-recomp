@@ -2,6 +2,86 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-09) — 31 funciones lifteadas y alpha blending implementado
+
+Con el harness llegando al juego de verdad (entrada anterior), las dos
+cosas que faltaban dejaron de ser invisibles.
+
+### 31 funciones que corrian interpretadas, ahora lifteadas
+
+Medido en 3200 frames de la partida real del usuario: 34 direcciones de
+la ROM caian al interprete. Se lifteron las 31 alcanzables con
+`discover_and_lift.py` (una por vez, como pide la herramienta); las 3
+restantes caen en la zona alta de IWRAM (`0x03002a20`, `0x03005e60`,
+`0x03007160`), que es donde vive la pila, y siguen sin diagnosticar.
+
+Las 31 verificadas una por una: todas terminan en un retorno real, que es
+la senial de que los limites no estan cortados (ver "metadatos de funcion
+mal puestos", la clase de bug que mas veces freno este proyecto).
+
+**Y eso destapa mas**: con esas 31 corriendo nativas el juego llega mas
+lejos y aparecen **54 direcciones nuevas** sin liftear. Es lo esperable --
+cada vuelta pela una capa. Tambien aparecieron 3 desbalances de pila
+nuevos (`func_080250ac` +20, `func_08026eec` +52, `func_08002030` +20) que
+hay que mirar: pueden ser puntos de entrada secundarios legitimos, como el
+`+84` ya documentado de `func_030034b0`, o limites mal puestos.
+
+### Alpha blending (BLDCNT efecto 1)
+
+Implementado con la formula de GBATEK. El compositor ahora conserva el
+pixel que queda justo debajo del visible, que es lo que faltaba: se guarda
+el valor anterior en cada escritura, y como se pinta de atras hacia
+adelante eso deja exactamente el segundo de arriba.
+
+Medido en la partida real: el juego pide alpha el **44% de los frames**
+(`BLDCNT=0x1042`, target1=BG1, target2=OBJ, `BLDALPHA=0x0808`). El
+comentario de `blend.h` que decia "este juego nunca lo usa" era cierto del
+arranque y los menus, y falso del juego.
+
+**Pero el framebuffer no cambia ni un pixel, y la razon esta medida:**
+GBATEK pide que la capa de arriba sea 1st target Y la de abajo 2nd target.
+BG1 tiene prioridad 2 y los 11 sprites habilitados tambien, y a igual
+prioridad el sprite gana sobre cualquier fondo -- asi que BG1 nunca queda
+encima de un OBJ. Cero coincidencias, muestreado cada 50 frames en todo el
+rango donde el juego pide alpha. Tampoco hay sprites semi-transparentes.
+
+O sea que el juego configura un alpha que su propia geometria de capas no
+puede disparar. Es posible y no es raro, **pero no esta verificado contra
+hardware real**: si nuestra regla de empate o nuestras prioridades
+estuvieran mal, el hardware podria mostrar una mezcla que nosotros no. Esa
+es la pregunta abierta; se cierra comparando contra BizHawk con la misma
+partida y el mismo input.
+
+Si verificado: la formula (6 casos de GBATEK, incluido el que distingue
+dividir antes de dividir despues de sumar -- el primer borrador lo tenia
+al reves y se corrigio contra mGBA y NanoBoyAdvance), las dos condiciones
+de capa, la mascara de ventanas, y la contabilidad del pixel de abajo de
+punta a punta en el compositor.
+
+### Un test que pasaba por accidente
+
+`clear_all()` de `test_compositor.c` dejaba los 128 slots de OAM en cero, y
+una entrada de OAM en cero **no es "no hay sprite"**: es un sprite valido
+en (0,0), tile 0, prioridad 0. Habia 127 sprites fantasma apilados en la
+esquina. Los escenarios viejos pasaban igual porque sus sprites dibujaban
+lo mismo que los fantasmas; el primero que puso un sprite de prioridad 1
+debajo de un fondo se encontro con que ganaba el sprite. Ahora se
+deshabilitan, y cada escenario prueba lo que dice.
+
+### Estado
+
+146/146 tests.
+
+### Proximos pasos
+
+1. Las **54 direcciones nuevas** sin liftear (segunda vuelta del mismo
+   proceso) y los 3 desbalances de pila nuevos.
+2. Las 3 direcciones de IWRAM alto (`0x03002a20`, `0x03005e60`,
+   `0x03007160`), sin diagnosticar desde hace semanas.
+3. **Verificar el alpha contra BizHawk** con la misma partida: es la
+   unica forma de saber si "no se ve nada" es correcto o es que nuestras
+   prioridades difieren del hardware.
+
 ## (2026-12-09) — Mods: funcionan sobre los DATOS de la ROM, verificado en el framebuffer
 
 Hay motor de mods. Un mod parchea la copia de la ROM que vive en memoria,
