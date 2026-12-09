@@ -2,6 +2,60 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — Cheats
+
+El usuario pregunto si se podian agregar. Si, y encaja natural: todos los
+accesos a memoria pasan por el bus.
+
+**Como funciona.** `sims_cheats.txt` al lado del ejecutable
+(`SIMS_CHEATS=<ruta>` lo cambia):
+
+```
+[Dinero al maximo]
+activo = 1
+02001234:32 = 999999
+```
+
+La DIRECCION siempre se lee en hexadecimal; el VALOR en decimal salvo que
+lleve `0x` o `h`. Las escrituras se aplican **una vez por frame**, que es lo
+que las hace servir: el juego recalcula sus variables todo el tiempo.
+
+Aparecen en el menu (ESC) como filas al final, y se prenden con ENTER o con
+las flechas. Al salir del menu se guarda que quedo activo y que no.
+
+**Solo RAM**: EWRAM, IWRAM, paleta, VRAM y OAM. La ROM y los registros de
+I/O se rechazan a proposito -- una direccion mal tipeada en I/O puede
+disparar un DMA, y ese sintoma es indistinguible de un bug del emulador.
+
+**Diagnostico incluido:** a los ~10 segundos el juego imprime cuantas
+escrituras llevan hechas los cheats. Cero = apagado o direccion rechazada;
+alto y sin efecto = la direccion esta mal.
+
+### Lo que falta, y es lo que de verdad importa
+
+**De donde salen las direcciones.** Hoy hay que saberlas. Dos caminos:
+
+1. **Codigos de internet**: los de GBA son GameShark/Action Replay v3,
+   cifrados. Haria falta implementar el descifrado.
+2. **Buscarlas uno mismo**, estilo Cheat Engine: volcar la RAM, cambiar el
+   valor en el juego, volcar de nuevo, quedarse con las direcciones que
+   cambiaron como corresponde. Encaja con las herramientas que ya hay en
+   `tools/` y no depende de nadie.
+
+La segunda es la que hace los cheats auto-suficientes, y es el proximo paso
+natural de esta linea.
+
+### Proximos pasos del proyecto
+
+Sin cambios en el resto. Ya **no hay crashes conocidos pendientes**. Las
+lineas abiertas son: buscador de memoria para cheats; los 130 funciones que
+la partida real interpreta (`traces/partida_interp.log`, cobertura y
+velocidad, no bugs); los despachos a la zona de pila de IWRAM; alpha
+blending (`BLDCNT=0x1042`); y las entradas espurias del CSV.
+
+---
+
+
 ## (2026-12-08) — Los "4 crashes latentes" no eran crashes. Herramienta corregida y 7 funciones lifteadas
 
 El usuario pidio cerrar los cuatro saltos de cola pendientes, que se le
