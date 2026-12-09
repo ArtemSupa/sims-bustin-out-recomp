@@ -2,6 +2,92 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — Más opciones de configuración, y el tamaño de ventana se aplica al instante
+
+El usuario confirmo que el menu funciona (*"pude cambiar los botones, la
+resolucion y pude grabar y cargar dentro del juego"*) y reporto un defecto
+real: *"cuando cambias el tamanio, no se hace enseguida, hay que cerrar el
+exe y volver a abrirlo"*. Pidio ademas mas opciones, nombrando fps y
+mostrar fps, y dijo que quiere hacer mods mas adelante.
+
+### El tamaño de ventana no tenía por qué pedir reinicio
+
+No habia ningun motivo tecnico: `SDL_SetWindowSize` y
+`SDL_SetWindowFullscreen` lo hacen en el momento, y como el renderer tiene
+un tamanio logico fijo de 240x160 (`SDL_RenderSetLogicalSize`), el juego se
+reescala solo. Lo unico que todavia pide reiniciar es **prender o apagar el
+audio**, porque ahi hay que abrir o cerrar el dispositivo de la placa.
+
+### Qué opciones se agregaron, y por qué esas
+
+El usuario dijo "agrega las que creas". El criterio fue: cosas que cambian
+como se juega o como se trabaja, no opciones por tenerlas.
+
+| Opcion | Por que |
+|---|---|
+| **Pantalla completa** | La companera natural del tamanio de ventana, y ya que este se aplica en vivo, esta tambien. |
+| **Mostrar FPS** | Pedido. Ademas dice si la maquina llega a los 59,73 Hz del GBA, que hasta ahora solo se sabia leyendo el log. |
+| **Escalado nitido / suave** | A 3x o 4x la diferencia se nota muchisimo. Por defecto nitido: es un juego de pixeles. |
+| **Tecla de turbo** (mantener) | En este juego se espera a que pasen cosas. Acelerar es, de lejos, lo que mas cambia la experiencia. |
+| **Velocidad del turbo** (2x a 16x) | Que cada uno elija; 4x por defecto. |
+| **Tecla de pausa** | Barato y util, y reusa el mismo mecanismo que el menu. |
+| **Tecla de captura de pantalla** | Para los mods que el usuario dijo que quiere hacer, y para este proyecto: las capturas son como se verifica lo visual. |
+
+Las cuatro teclas del emulador (menu, turbo, pausa, captura) viven en una
+lista **aparte** de los botones del GBA. La lista de botones tiene que
+seguir siendo exactamente la del GBA y en el mismo orden que los CSV de
+input, que ya se usa en tres lugares.
+
+**Escape siempre abre el menu**, ademas de la tecla configurada: si alguien
+se reasigna la tecla del menu a algo raro, no se queda sin forma de entrar.
+
+### Detalles con motivo
+
+- **Turbo**: no cambia el reloj simulado, acorta el periodo entre frames de
+  pared. El audio sale acelerado y el anillo descarta lo que sobra, que es
+  exactamente para lo que esta esa rama.
+- **Pausa**: no hace falta mecanismo nuevo. Igual que el menu, se queda
+  dando vueltas sin devolver el control al juego.
+- **Captura**: guarda el framebuffer del GBA tal cual, **240x160**, sin la
+  escala de la ventana. Una captura sirve para mirar PIXELES (comparar
+  contra hardware, documentar un mod) y agrandarla no agrega informacion.
+  Formato BMP porque SDL lo escribe con una llamada, sin dependencias.
+- **Remapear ahora mira las dos listas.** Una tecla que fuera a la vez
+  boton "B" y "turbo" responderia a las dos cosas, y eso jugando es muy
+  dificil de entender.
+
+### El menú ya no entra en pantalla: desplazamiento
+
+De 15 filas paso a 23, y en 160 pixeles entran 15. El menu ahora se
+desplaza siguiendo al cursor, **lo minimo necesario** (saltar la lista
+entera hace perder la referencia de donde estaba uno), con marcas `[` y `]`
+en las esquinas para que se vea que hay mas.
+
+### Dos defectos encontrados MIRANDO el render, y el test que los evita
+
+Renderizar el menu a una imagen y mirarlo mostro dos cosas que ningun test
+de logica podia ver:
+
+1. La marca de "hay mas abajo" se dibujaba al lado de las filas y **chocaba
+   con la columna de valores**: se leia `3X (720X480)>`. Se movieron a la
+   linea del titulo y a la de ayuda.
+2. Una linea de ayuda media 243 px en un panel de 217 y **se cortaba
+   contra el borde**: se veia `... - ESC: SA`.
+
+De ahi salio `menu_panel_inner_width()` y un test que mide **cada** linea de
+ayuda en todos los estados, y **cada** par etiqueta+valor, contra el ancho
+real del panel. Verificado que falla con el texto largo de antes (243 px
+contra 217). Es la clase de cosa que de otro modo descubre el usuario.
+
+### Y un riesgo propio, corregido antes de integrar
+
+Cambiar el filtro de escalado obliga a recrear la textura. La primera
+version destruia la vieja y despues creaba la nueva: si
+`SDL_CreateTexture` fallaba, el proximo `SDL_UpdateTexture` escribia sobre
+NULL y el juego se caia **por un cambio de configuracion**. Ahora se crea
+la nueva primero y la vieja solo se destruye si la nueva salio.
+
+
 ## 2026-12-08 — Menú de configuración en pantalla, con la lógica fuera de SDL para poder probarla
 
 El usuario eligio un menu DENTRO del juego antes que una ventana aparte.

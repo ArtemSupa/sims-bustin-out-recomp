@@ -29,9 +29,25 @@ enum {
     CFG_BTN_SELECT, CFG_BTN_START
 };
 
+/* Teclas que NO son botones del GBA: acciones del emulador. Van aparte de
+ * los botones a proposito, para que la lista de botones siga siendo
+ * exactamente la del GBA y en el mismo orden que los CSV de input. */
+#define CFG_HOTKEY_COUNT 4
+enum {
+    CFG_HK_MENU = 0,    /* abrir el menu */
+    CFG_HK_TURBO,       /* mantener apretada para acelerar */
+    CFG_HK_PAUSE,       /* pausar / reanudar */
+    CFG_HK_SCREENSHOT   /* guardar una captura */
+};
+
 typedef struct {
     char keys[CFG_BUTTON_COUNT][CFG_KEYNAME_MAX];
+    char hotkeys[CFG_HOTKEY_COUNT][CFG_KEYNAME_MAX];
     int  scale;             /* 1..6; tamanio de la ventana = 240x160 * scale */
+    int  fullscreen;        /* 0 o 1 */
+    int  smooth_scaling;    /* 0 = nitido (pixel), 1 = suavizado */
+    int  show_fps;          /* 0 o 1; contador en pantalla */
+    int  turbo_speed;       /* 2..16; cuantas veces mas rapido con turbo */
     int  audio_enabled;     /* 0 o 1 */
     int  audio_latency_ms;  /* 15..500; colchon del anillo de audio */
     int  audio_volume;      /* 0..100 */
@@ -44,6 +60,9 @@ void config_defaults(Config *c);
 /* Nombre legible del boton `i` ("A", "Start", "Arriba"...), para el menu y
  * para las claves del archivo. Devuelve NULL si `i` esta fuera de rango. */
 const char *config_button_label(int i);
+
+/* Idem para las teclas de accion del emulador. */
+const char *config_hotkey_label(int i);
 
 /* Carga `path` sobre `c`. `c` tiene que venir ya con los valores por
  * defecto (config_defaults): lo que el archivo no diga, o diga mal, queda

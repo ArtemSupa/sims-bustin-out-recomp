@@ -21,6 +21,23 @@ static const struct {
     { "boton_start",   "Start" },
 };
 
+static const struct {
+    const char *key;
+    const char *label;
+} HOTKEYS[CFG_HOTKEY_COUNT] = {
+    { "tecla_menu",     "Abrir el menu" },
+    { "tecla_turbo",    "Turbo (mantener)" },
+    { "tecla_pausa",    "Pausa" },
+    { "tecla_captura",  "Captura de pantalla" },
+};
+
+/* Por defecto: Escape para el menu (ademas, Escape SIEMPRE abre el menu
+ * aunque se reasigne, para no quedarse sin salida), Tab para turbo como en
+ * casi todos los emuladores, P de pausa y F12 de captura. */
+static const char *DEFAULT_HOTKEYS[CFG_HOTKEY_COUNT] = {
+    "Escape", "Tab", "P", "F12",
+};
+
 /* Teclas por defecto: las que el juego venia usando desde el primer build
  * jugable. Son nombres de SDL (SDL_GetScancodeName). */
 static const char *DEFAULT_KEYS[CFG_BUTTON_COUNT] = {
@@ -34,10 +51,24 @@ void config_defaults(Config *c) {
     for (int i = 0; i < CFG_BUTTON_COUNT; i++) {
         snprintf(c->keys[i], CFG_KEYNAME_MAX, "%s", DEFAULT_KEYS[i]);
     }
+    for (int i = 0; i < CFG_HOTKEY_COUNT; i++) {
+        snprintf(c->hotkeys[i], CFG_KEYNAME_MAX, "%s", DEFAULT_HOTKEYS[i]);
+    }
     c->scale = 3;
+    c->fullscreen = 0;
+    c->smooth_scaling = 0;  /* nitido: es un juego de pixeles */
+    c->show_fps = 0;
+    c->turbo_speed = 4;
     c->audio_enabled = 1;
     c->audio_latency_ms = 60;
     c->audio_volume = 100;
+}
+
+const char *config_hotkey_label(int i) {
+    if (i < 0 || i >= CFG_HOTKEY_COUNT) {
+        return NULL;
+    }
+    return HOTKEYS[i].label;
 }
 
 const char *config_button_label(int i) {
@@ -121,6 +152,12 @@ int config_load(Config *c, const char *path) {
                 break;
             }
         }
+        for (int i = 0; i < CFG_HOTKEY_COUNT && !matched; i++) {
+            if (strcmp(key, HOTKEYS[i].key) == 0) {
+                snprintf(c->hotkeys[i], CFG_KEYNAME_MAX, "%s", val);
+                matched = 1;
+            }
+        }
         if (matched) {
             continue;
         }
@@ -132,6 +169,14 @@ int config_load(Config *c, const char *path) {
             c->audio_latency_ms = parse_int_range(val, 15, 500, c->audio_latency_ms);
         } else if (strcmp(key, "audio_volumen") == 0) {
             c->audio_volume = parse_int_range(val, 0, 100, c->audio_volume);
+        } else if (strcmp(key, "pantalla_completa") == 0) {
+            c->fullscreen = parse_int_range(val, 0, 1, c->fullscreen);
+        } else if (strcmp(key, "escalado_suave") == 0) {
+            c->smooth_scaling = parse_int_range(val, 0, 1, c->smooth_scaling);
+        } else if (strcmp(key, "mostrar_fps") == 0) {
+            c->show_fps = parse_int_range(val, 0, 1, c->show_fps);
+        } else if (strcmp(key, "turbo_velocidad") == 0) {
+            c->turbo_speed = parse_int_range(val, 2, 16, c->turbo_speed);
         }
         /* Clave desconocida: se ignora en silencio. Puede ser de una version
          * mas nueva, y borrarla seria peor. */
@@ -160,16 +205,31 @@ int config_save(const Config *c, const char *path) {
     fprintf(f, "# deja ese boton sin asignar.\n");
     fprintf(f, "\n");
     for (int i = 0; i < CFG_BUTTON_COUNT; i++) {
-        fprintf(f, "%-14s = %s\n", BUTTONS[i].key, c->keys[i]);
+        fprintf(f, "%-17s = %s\n", BUTTONS[i].key, c->keys[i]);
+    }
+    fprintf(f, "\n");
+    fprintf(f, "# Teclas del emulador (no son botones del juego).\n");
+    fprintf(f, "# Escape SIEMPRE abre el menu, aunque se reasigne: asi\n");
+    fprintf(f, "# nunca se queda uno sin forma de entrar.\n");
+    for (int i = 0; i < CFG_HOTKEY_COUNT; i++) {
+        fprintf(f, "%-17s = %s\n", HOTKEYS[i].key, c->hotkeys[i]);
     }
     fprintf(f, "\n");
     fprintf(f, "# Tamanio de la ventana: 240x160 multiplicado por esto (1 a 6).\n");
-    fprintf(f, "escala         = %d\n", c->scale);
+    fprintf(f, "escala            = %d\n", c->scale);
+    fprintf(f, "# 1 = pantalla completa.\n");
+    fprintf(f, "pantalla_completa = %d\n", c->fullscreen);
+    fprintf(f, "# 0 = pixeles nitidos, 1 = suavizado al agrandar.\n");
+    fprintf(f, "escalado_suave    = %d\n", c->smooth_scaling);
+    fprintf(f, "# 1 = muestra los cuadros por segundo en pantalla.\n");
+    fprintf(f, "mostrar_fps       = %d\n", c->show_fps);
+    fprintf(f, "# Cuantas veces mas rapido corre con la tecla de turbo (2 a 16).\n");
+    fprintf(f, "turbo_velocidad   = %d\n", c->turbo_speed);
     fprintf(f, "\n");
     fprintf(f, "# audio: 1 prendido, 0 apagado.\n");
-    fprintf(f, "audio          = %d\n", c->audio_enabled);
+    fprintf(f, "audio             = %d\n", c->audio_enabled);
     fprintf(f, "# Volumen, 0 a 100.\n");
-    fprintf(f, "audio_volumen  = %d\n", c->audio_volume);
+    fprintf(f, "audio_volumen     = %d\n", c->audio_volume);
     fprintf(f, "# Colchon de audio en milisegundos (15 a 500). Mas alto\n");
     fprintf(f, "# aguanta mejor un sistema cargado; mas bajo responde antes.\n");
     fprintf(f, "audio_latencia_ms = %d\n", c->audio_latency_ms);

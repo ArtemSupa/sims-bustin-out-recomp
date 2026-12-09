@@ -4,22 +4,59 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Las 5 filas que vienen despues de los 10 botones. */
-#define ROW_SCALE    (CFG_BUTTON_COUNT + 0)
-#define ROW_AUDIO    (CFG_BUTTON_COUNT + 1)
-#define ROW_VOLUME   (CFG_BUTTON_COUNT + 2)
-#define ROW_LATENCY  (CFG_BUTTON_COUNT + 3)
-#define ROW_CLOSE    (CFG_BUTTON_COUNT + 4)
+/* Geometria del panel. MENU_PANEL_W y _H dependen del tamanio de pantalla,
+ * asi que son macros que usan las variables `w` y `h` del que dibuja. */
+#define MENU_PANEL_X 6
+#define MENU_PANEL_Y 4
+#define MENU_PANEL_W (w - 2 * MENU_PANEL_X)
+#define MENU_PANEL_H (h - 2 * MENU_PANEL_Y)
+#define MENU_LINE_H  (FONT_H + 3)
+
+/* Nombres cortos para el layout, que vive en menu.h. */
+#define ROW_HOTKEY0    MENU_ROW_HOTKEY0
+#define ROW_OPTIONS    MENU_ROW_OPTIONS
+#define ROW_SCALE      MENU_ROW_SCALE
+#define ROW_FULLSCREEN MENU_ROW_FULLSCREEN
+#define ROW_SMOOTH     MENU_ROW_SMOOTH
+#define ROW_SHOWFPS    MENU_ROW_SHOWFPS
+#define ROW_TURBO      MENU_ROW_TURBO
+#define ROW_AUDIO      MENU_ROW_AUDIO
+#define ROW_VOLUME     MENU_ROW_VOLUME
+#define ROW_LATENCY    MENU_ROW_LATENCY
+#define ROW_CLOSE      MENU_ROW_CLOSE
+
+int menu_row_is_key(int row) {
+    return row >= 0 && row < ROW_OPTIONS;
+}
+
+/* Mantiene la fila seleccionada dentro de la ventana visible. Se desplaza
+ * lo MINIMO necesario: saltar la lista entera cuando el cursor sale por un
+ * borde hace perder la referencia de donde estaba uno. */
+static void scroll_to_cursor(Menu *m) {
+    if (m->row < m->top) {
+        m->top = m->row;
+    } else if (m->row >= m->top + MENU_VISIBLE_ROWS) {
+        m->top = m->row - MENU_VISIBLE_ROWS + 1;
+    }
+    if (m->top > MENU_ROW_COUNT - MENU_VISIBLE_ROWS) {
+        m->top = MENU_ROW_COUNT - MENU_VISIBLE_ROWS;
+    }
+    if (m->top < 0) {
+        m->top = 0;
+    }
+}
 
 void menu_init(Menu *m) {
     m->state = MENU_CLOSED;
     m->row = 0;
+    m->top = 0;
     m->dirty = 0;
 }
 
 void menu_open(Menu *m) {
     m->state = MENU_OPEN;
     m->row = 0;
+    m->top = 0;
 }
 
 void menu_close(Menu *m) {
@@ -31,7 +68,10 @@ int menu_is_open(const Menu *m) {
 }
 
 int menu_row_needs_restart(int row) {
-    return row == ROW_SCALE || row == ROW_AUDIO;
+    /* El tamanio de ventana y la pantalla completa YA se aplican al
+     * instante. Lo unico que todavia pide reiniciar es prender o apagar el
+     * audio, porque hay que abrir o cerrar el dispositivo de la placa. */
+    return row == ROW_AUDIO;
 }
 
 /* Suma `delta` a `*v` dentro de [lo,hi] SIN dar la vuelta. Para estos
@@ -66,20 +106,26 @@ int menu_handle(Menu *m, Config *c, MenuAction a) {
     switch (a) {
     case MENU_ACT_UP:
         m->row = (m->row + MENU_ROW_COUNT - 1) % MENU_ROW_COUNT;
+        scroll_to_cursor(m);
         break;
     case MENU_ACT_DOWN:
         m->row = (m->row + 1) % MENU_ROW_COUNT;
+        scroll_to_cursor(m);
         break;
     case MENU_ACT_LEFT:
     case MENU_ACT_RIGHT: {
         int d = (a == MENU_ACT_RIGHT) ? 1 : -1;
         int changed = 0;
         switch (m->row) {
-        case ROW_SCALE:   changed = bump(&c->scale, d, 1, 6); break;
-        case ROW_AUDIO:   changed = bump(&c->audio_enabled, d, 0, 1); break;
-        case ROW_VOLUME:  changed = bump(&c->audio_volume, d * 5, 0, 100); break;
-        case ROW_LATENCY: changed = bump(&c->audio_latency_ms, d * 5, 15, 500); break;
-        default: break; /* en una fila de boton, izq/der no hacen nada */
+        case ROW_SCALE:      changed = bump(&c->scale, d, 1, 6); break;
+        case ROW_FULLSCREEN: changed = bump(&c->fullscreen, d, 0, 1); break;
+        case ROW_SMOOTH:     changed = bump(&c->smooth_scaling, d, 0, 1); break;
+        case ROW_SHOWFPS:    changed = bump(&c->show_fps, d, 0, 1); break;
+        case ROW_TURBO:      changed = bump(&c->turbo_speed, d, 2, 16); break;
+        case ROW_AUDIO:      changed = bump(&c->audio_enabled, d, 0, 1); break;
+        case ROW_VOLUME:     changed = bump(&c->audio_volume, d * 5, 0, 100); break;
+        case ROW_LATENCY:    changed = bump(&c->audio_latency_ms, d * 5, 15, 500); break;
+        default: break; /* en una fila de tecla, izq/der no hacen nada */
         }
         if (changed) {
             m->dirty = 1;
@@ -89,7 +135,7 @@ int menu_handle(Menu *m, Config *c, MenuAction a) {
     case MENU_ACT_ACCEPT:
         if (m->row == ROW_CLOSE) {
             m->state = MENU_CLOSED;
-        } else if (m->row < CFG_BUTTON_COUNT) {
+        } else if (menu_row_is_key(m->row)) {
             m->state = MENU_WAITING_KEY;
         }
         break;
@@ -104,7 +150,7 @@ int menu_assign_key(Menu *m, Config *c, const char *key_name) {
     if (m->state != MENU_WAITING_KEY) {
         return 0;
     }
-    if (m->row < 0 || m->row >= CFG_BUTTON_COUNT) {
+    if (!menu_row_is_key(m->row)) {
         m->state = MENU_OPEN;
         return 0;
     }
@@ -112,15 +158,26 @@ int menu_assign_key(Menu *m, Config *c, const char *key_name) {
         m->state = MENU_OPEN; /* cancelado */
         return 0;
     }
-    /* Si esa tecla ya estaba en otro boton, se le saca: dos botones con la
-     * misma tecla hace que el juego responda a las dos cosas a la vez y es
-     * muy confuso de diagnosticar jugando. */
+    /* Si esa tecla ya estaba asignada en otro lado, se le saca -- y se mira
+     * en las DOS listas, botones y teclas del emulador. Una tecla que sea a
+     * la vez "B" y "turbo" responde a las dos cosas a la vez, y eso jugando
+     * es muy dificil de entender. */
     for (int i = 0; i < CFG_BUTTON_COUNT; i++) {
-        if (i != m->row && strcmp(c->keys[i], key_name) == 0) {
+        if (!(menu_row_is_key(m->row) && m->row == i) &&
+            strcmp(c->keys[i], key_name) == 0) {
             snprintf(c->keys[i], CFG_KEYNAME_MAX, "%s", "");
         }
     }
-    snprintf(c->keys[m->row], CFG_KEYNAME_MAX, "%s", key_name);
+    for (int i = 0; i < CFG_HOTKEY_COUNT; i++) {
+        if (m->row != ROW_HOTKEY0 + i && strcmp(c->hotkeys[i], key_name) == 0) {
+            snprintf(c->hotkeys[i], CFG_KEYNAME_MAX, "%s", "");
+        }
+    }
+    if (m->row < CFG_BUTTON_COUNT) {
+        snprintf(c->keys[m->row], CFG_KEYNAME_MAX, "%s", key_name);
+    } else {
+        snprintf(c->hotkeys[m->row - ROW_HOTKEY0], CFG_KEYNAME_MAX, "%s", key_name);
+    }
     m->dirty = 1;
     m->state = MENU_OPEN;
     return 1;
@@ -134,14 +191,22 @@ int menu_row_text(const Menu *m, const Config *c, int row,
     }
     out_value[0] = '\0';
 
-    if (row < CFG_BUTTON_COUNT) {
-        snprintf(out_label, (size_t)label_size, "%s", config_button_label(row));
+    if (menu_row_is_key(row)) {
+        const char *asignada;
+        if (row < CFG_BUTTON_COUNT) {
+            snprintf(out_label, (size_t)label_size, "%s", config_button_label(row));
+            asignada = c->keys[row];
+        } else {
+            snprintf(out_label, (size_t)label_size, "%s",
+                     config_hotkey_label(row - ROW_HOTKEY0));
+            asignada = c->hotkeys[row - ROW_HOTKEY0];
+        }
         if (m->state == MENU_WAITING_KEY && m->row == row) {
             snprintf(out_value, (size_t)value_size, "<aprieta una tecla>");
-        } else if (!c->keys[row][0]) {
+        } else if (!asignada[0]) {
             snprintf(out_value, (size_t)value_size, "(sin asignar)");
         } else {
-            snprintf(out_value, (size_t)value_size, "%s", c->keys[row]);
+            snprintf(out_value, (size_t)value_size, "%s", asignada);
         }
         return 1;
     }
@@ -151,6 +216,23 @@ int menu_row_text(const Menu *m, const Config *c, int row,
         snprintf(out_label, (size_t)label_size, "Tamanio de ventana");
         snprintf(out_value, (size_t)value_size, "%dx (%dx%d)",
                  c->scale, 240 * c->scale, 160 * c->scale);
+        return 1;
+    case ROW_FULLSCREEN:
+        snprintf(out_label, (size_t)label_size, "Pantalla completa");
+        snprintf(out_value, (size_t)value_size, "%s", c->fullscreen ? "si" : "no");
+        return 1;
+    case ROW_SMOOTH:
+        snprintf(out_label, (size_t)label_size, "Escalado");
+        snprintf(out_value, (size_t)value_size, "%s",
+                 c->smooth_scaling ? "suave" : "nitido");
+        return 1;
+    case ROW_SHOWFPS:
+        snprintf(out_label, (size_t)label_size, "Mostrar FPS");
+        snprintf(out_value, (size_t)value_size, "%s", c->show_fps ? "si" : "no");
+        return 1;
+    case ROW_TURBO:
+        snprintf(out_label, (size_t)label_size, "Velocidad del turbo");
+        snprintf(out_value, (size_t)value_size, "%dx", c->turbo_speed);
         return 1;
     case ROW_AUDIO:
         snprintf(out_label, (size_t)label_size, "Audio");
@@ -173,17 +255,23 @@ int menu_row_text(const Menu *m, const Config *c, int row,
     }
 }
 
+int menu_panel_inner_width(int w) {
+    /* El panel menos sus margenes internos, menos el lugar que se reserva
+     * a la derecha para la marca de desplazamiento. */
+    return (w - 2 * MENU_PANEL_X) - 4 - 3 - FONT_W - 1;
+}
+
 const char *menu_hint(const Menu *m) {
     if (m->state == MENU_WAITING_KEY) {
         return "Aprieta la tecla para ese boton - ESC cancela";
     }
-    if (m->row < CFG_BUTTON_COUNT) {
+    if (menu_row_is_key(m->row)) {
         return "Flechas: moverse - ENTER: cambiar tecla - ESC: salir";
     }
     if (m->row == MENU_ROW_COUNT - 1) {
         return "ENTER: volver al juego - ESC: salir";
     }
-    return "Flechas arriba/abajo: moverse - izq/der: cambiar - ESC: salir";
+    return "Arriba/abajo: moverse - izq/der: cambiar - ESC: salir";
 }
 
 /* ------------------------------------------------------------------ */
@@ -193,11 +281,6 @@ const char *menu_hint(const Menu *m) {
  * para nada -- escribe pixeles ARGB en un buffer plano. Dos, la que
  * importa: asi se puede RENDERIZAR EN UN TEST y mirar el resultado, en vez
  * de descubrir un menu ilegible apretando ESC en el juego. */
-#define MENU_PANEL_X 6
-#define MENU_PANEL_Y 4
-#define MENU_PANEL_W (w - 2 * MENU_PANEL_X)
-#define MENU_PANEL_H (h - 2 * MENU_PANEL_Y)
-#define MENU_LINE_H  (FONT_H + 3)
 
 /* Oscurece el juego sin taparlo del todo: deja ver que la partida sigue
  * ahi, detenida. */
@@ -246,7 +329,10 @@ void menu_render(const Menu *m, const Config *c, uint32_t *px, int w, int h) {
     draw_text(px, w, h, x0, y, "CONFIGURACION", 0xFFFFD040u);
     y += MENU_LINE_H + 1;
 
-    for (int r = 0; r < MENU_ROW_COUNT; r++) {
+    int first = m->top;
+    int last = first + MENU_VISIBLE_ROWS;
+    if (last > MENU_ROW_COUNT) { last = MENU_ROW_COUNT; }
+    for (int r = first; r < last; r++) {
         char label[48], value[48];
         if (!menu_row_text(m, c, r, label, sizeof(label),
                            value, sizeof(value))) {
@@ -266,8 +352,18 @@ void menu_render(const Menu *m, const Config *c, uint32_t *px, int w, int h) {
         y += MENU_LINE_H;
     }
 
-    const char *hint = menu_hint(m);
-    draw_text(px, w, h, x0, MENU_PANEL_Y + MENU_PANEL_H - FONT_H - 3, hint,
-                   0xFF80C080u);
+    /* Marcas de que hay mas arriba o mas abajo. Van en la linea del titulo
+     * y en la de ayuda, NO al lado de las filas: ahi chocaban con la
+     * columna de valores (se veia "3X (720X480)>"). */
+    int marca_x = MENU_PANEL_X + MENU_PANEL_W - 3 - FONT_W;
+    int hint_y = MENU_PANEL_Y + MENU_PANEL_H - FONT_H - 3;
+    if (first > 0) {
+        draw_text(px, w, h, marca_x, MENU_PANEL_Y + 3, "[", 0xFFFFD040u);
+    }
+    if (last < MENU_ROW_COUNT) {
+        draw_text(px, w, h, marca_x, hint_y, "]", 0xFFFFD040u);
+    }
+
+    draw_text(px, w, h, x0, hint_y, menu_hint(m), 0xFF80C080u);
 }
 

@@ -40,7 +40,13 @@ static uint64_t g_next_frame_perf = 0;
 static Config g_cfg;
 static char g_cfg_path[1024];
 static SDL_Scancode g_binding[CFG_BUTTON_COUNT];
+static SDL_Scancode g_hotkey[CFG_HOTKEY_COUNT];
 static Menu g_menu;
+
+/* Estado de las acciones del emulador. */
+static int g_paused = 0;
+static int g_turbo = 0;
+static int g_shot_count = 0;
 
 /* Mismo orden que el enum de config.h, traducido a las mascaras del
  * runtime. */
@@ -53,12 +59,15 @@ static const uint16_t BUTTON_MASKS[CFG_BUTTON_COUNT] = {
 static void config_apply_bindings(void) {
     for (int i = 0; i < CFG_BUTTON_COUNT; i++) {
         SDL_Scancode sc = SDL_GetScancodeFromName(g_cfg.keys[i]);
-        if (sc == SDL_SCANCODE_UNKNOWN) {
+        if (sc == SDL_SCANCODE_UNKNOWN && g_cfg.keys[i][0]) {
             fprintf(stderr, "config: SDL no reconoce la tecla \"%s\" para %s"
                             " -- ese boton queda sin asignar\n",
                     g_cfg.keys[i], config_button_label(i));
         }
         g_binding[i] = sc;
+    }
+    for (int i = 0; i < CFG_HOTKEY_COUNT; i++) {
+        g_hotkey[i] = SDL_GetScancodeFromName(g_cfg.hotkeys[i]);
     }
 }
 
@@ -443,6 +452,11 @@ void platform_init(const char *window_title, const char *rom_path) {
         fprintf(stderr, "platform_init: SDL_CreateWindow fallo: %s\n", SDL_GetError());
         exit(1);
     }
+    if (g_cfg.fullscreen) {
+        SDL_SetWindowFullscreen(g_window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    }
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,
+                g_cfg.smooth_scaling ? "linear" : "nearest");
     g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED);
     if (!g_renderer) {
         fprintf(stderr, "platform_init: SDL_CreateRenderer fallo: %s\n", SDL_GetError());
@@ -521,14 +535,142 @@ static uint16_t read_keys_from_keyboard(void) {
  * mientras el menu esta abierto ese hook no vuelve. El juego queda detenido
  * exactamente donde estaba, sin tocar una sola parte de su estado. */
 
-/* Aplica al instante lo que no necesita reiniciar. */
+/* Aplica al instante todo lo que se puede aplicar sin reabrir nada.
+ *
+ * El usuario reporto que el tamanio de ventana solo tomaba efecto al
+ * reiniciar el .exe (2026-12-08). No habia motivo: SDL_SetWindowSize y
+ * SDL_SetWindowFullscreen lo hacen en el momento, y como el renderer tiene
+ * un tamanio logico fijo de 240x160, el juego se reescala solo. Lo unico
+ * que todavia pide reiniciar es prender o apagar el audio, porque hay que
+ * abrir o cerrar el dispositivo de la placa. */
 static void menu_apply_live(void) {
     config_apply_bindings();
+
+    if (g_window) {
+        SDL_SetWindowFullscreen(g_window,
+            g_cfg.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        if (!g_cfg.fullscreen) {
+            SDL_SetWindowSize(g_window,
+                              GBA_SCREEN_WIDTH * g_cfg.scale,
+                              GBA_SCREEN_HEIGHT * g_cfg.scale);
+            SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED,
+                                  SDL_WINDOWPOS_CENTERED);
+        }
+    }
+
+    /* El filtro de escalado es propiedad de la TEXTURA, asi que cambiarlo
+     * obliga a recrearla. Es barato y pasa solo al salir del menu. */
+    if (g_renderer) {
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,
+                    g_cfg.smooth_scaling ? "linear" : "nearest");
+        if (g_texture) {
+            /* La nueva PRIMERO: si SDL_CreateTexture falla y la vieja ya se
+             * destruyo, el proximo SDL_UpdateTexture escribe sobre NULL y
+             * el juego se cae por un cambio de configuracion. */
+            SDL_Texture *nueva = SDL_CreateTexture(
+                g_renderer, SDL_PIXELFORMAT_ARGB8888,
+                SDL_TEXTUREACCESS_STREAMING, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT);
+            if (nueva) {
+                SDL_DestroyTexture(g_texture);
+                g_texture = nueva;
+            } else {
+                fprintf(stderr, "config: no se pudo cambiar el filtro de "
+                                "escalado (%s) -- queda el anterior\n",
+                        SDL_GetError());
+            }
+        }
+    }
+
     if (g_audio_device) {
         audio_ring_set_target(&g_audio,
                               (uint32_t)((long)AUDIO_HZ * g_cfg.audio_latency_ms / 1000),
                               g_audio_block_frames);
     }
+}
+
+/* Texto chico sobre el framebuffer, con la misma fuente que el menu. Se
+ * dibuja con un borde negro atras porque si no, sobre un fondo claro, el
+ * contador de FPS se vuelve ilegible. */
+static void draw_overlay_text(uint32_t (*px)[GBA_SCREEN_WIDTH], int x, int y,
+                              const char *text, uint32_t color) {
+    for (const char *p = text; *p; p++, x += FONT_ADVANCE) {
+        const uint8_t *rows = font_glyph(*p);
+        for (int ry = 0; ry < FONT_H; ry++) {
+            for (int rx = 0; rx < FONT_W; rx++) {
+                if (!(rows[ry] & (1u << (FONT_W - 1 - rx)))) { continue; }
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int sx = x + rx + dx, sy = y + ry + dy;
+                        if (sx < 0 || sx >= GBA_SCREEN_WIDTH ||
+                            sy < 0 || sy >= GBA_SCREEN_HEIGHT) { continue; }
+                        px[sy][sx] = 0xFF000000u;
+                    }
+                }
+            }
+        }
+        for (int ry = 0; ry < FONT_H; ry++) {
+            for (int rx = 0; rx < FONT_W; rx++) {
+                if (!(rows[ry] & (1u << (FONT_W - 1 - rx)))) { continue; }
+                int sx = x + rx, sy = y + ry;
+                if (sx < 0 || sx >= GBA_SCREEN_WIDTH ||
+                    sy < 0 || sy >= GBA_SCREEN_HEIGHT) { continue; }
+                px[sy][sx] = color;
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Contador de FPS                                                     */
+/* ------------------------------------------------------------------ */
+/* Mide los frames REALES por segundo, no los simulados: sirve para saber
+ * si la maquina llega a los 59,73 Hz del GBA. Se promedia sobre un segundo
+ * entero porque un valor instantaneo salta tanto que no se puede leer. */
+static double g_fps = 0.0;
+static uint64_t g_fps_mark = 0;
+static int g_fps_frames = 0;
+
+static void fps_tick(void) {
+    g_fps_frames++;
+    uint64_t now = SDL_GetPerformanceCounter();
+    if (g_fps_mark == 0) {
+        g_fps_mark = now;
+        return;
+    }
+    uint64_t elapsed = now - g_fps_mark;
+    if (elapsed >= g_perf_freq) {
+        g_fps = (double)g_fps_frames * (double)g_perf_freq / (double)elapsed;
+        g_fps_frames = 0;
+        g_fps_mark = now;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Captura de pantalla                                                 */
+/* ------------------------------------------------------------------ */
+/* Guarda el framebuffer del GBA tal cual, 240x160, sin la escala de la
+ * ventana: una captura tiene que servir para mirar PIXELES (comparar
+ * contra hardware real, documentar un mod), y la ventana agrandada no
+ * agrega informacion.
+ *
+ * Formato BMP y no PNG porque SDL lo escribe con una sola llamada, sin
+ * dependencias nuevas. 115 KB por captura es irrelevante hoy. */
+static void screenshot_save(const uint32_t *px) {
+    char nombre[64];
+    snprintf(nombre, sizeof(nombre), "captura_%03d.bmp", ++g_shot_count);
+    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormatFrom(
+        (void *)px, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT, 32,
+        GBA_SCREEN_WIDTH * (int)sizeof(uint32_t), SDL_PIXELFORMAT_ARGB8888);
+    if (!surf) {
+        fprintf(stderr, "captura: no se pudo armar la imagen (%s)\n", SDL_GetError());
+        return;
+    }
+    if (SDL_SaveBMP(surf, nombre) != 0) {
+        fprintf(stderr, "captura: no se pudo escribir %s (%s)\n", nombre, SDL_GetError());
+    } else {
+        fprintf(stderr, "captura: %s\n", nombre);
+    }
+    SDL_FreeSurface(surf);
 }
 
 /* Traduce una tecla a accion del menu. Devuelve 0 si esa tecla no es una
@@ -619,6 +761,7 @@ void platform_present_and_poll(CpuState *cpu) {
 
     SDL_Event event;
     int abrir_menu = 0;
+    int pedir_captura = 0;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_QUIT) {
             /* La partida PRIMERO: si algo de abajo falla, lo que no se
@@ -628,10 +771,27 @@ void platform_present_and_poll(CpuState *cpu) {
             bus_shutdown();
             exit(0);
         }
-        if (event.type == SDL_KEYDOWN && event.key.repeat == 0 &&
-            event.key.keysym.sym == SDLK_ESCAPE) {
-            abrir_menu = 1;
+        if (event.type == SDL_KEYDOWN && event.key.repeat == 0) {
+            SDL_Scancode sc = event.key.keysym.scancode;
+            /* Escape SIEMPRE abre el menu, ademas de la tecla configurada:
+             * si alguien se reasigna la tecla del menu a algo raro, no se
+             * queda sin forma de entrar. */
+            if (sc == SDL_SCANCODE_ESCAPE || sc == g_hotkey[CFG_HK_MENU]) {
+                abrir_menu = 1;
+            } else if (sc == g_hotkey[CFG_HK_PAUSE]) {
+                g_paused = !g_paused;
+            } else if (sc == g_hotkey[CFG_HK_SCREENSHOT]) {
+                pedir_captura = 1;
+            }
         }
+    }
+
+    /* Turbo: se mira el estado SOSTENIDO de la tecla, no el evento, para
+     * que funcione mientras se la mantiene apretada. */
+    {
+        const uint8_t *ks = SDL_GetKeyboardState(NULL);
+        g_turbo = (g_hotkey[CFG_HK_TURBO] != SDL_SCANCODE_UNKNOWN &&
+                   ks[g_hotkey[CFG_HK_TURBO]]) ? 1 : 0;
     }
 
     static uint16_t fb[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
@@ -643,6 +803,43 @@ void platform_present_and_poll(CpuState *cpu) {
             rgb[y][x] = bgr555_to_rgb888(fb[y][x]);
         }
     }
+    if (pedir_captura) {
+        screenshot_save((const uint32_t *)rgb);
+    }
+
+    /* Pausa: se queda dando vueltas presentando el mismo frame. El juego no
+     * avanza porque este hook no vuelve, igual que con el menu. */
+    while (g_paused && !abrir_menu) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) {
+                save_close();
+                platform_shutdown();
+                bus_shutdown();
+                exit(0);
+            }
+            if (ev.type == SDL_KEYDOWN && ev.key.repeat == 0) {
+                SDL_Scancode sc = ev.key.keysym.scancode;
+                if (sc == g_hotkey[CFG_HK_PAUSE]) {
+                    g_paused = 0;
+                } else if (sc == SDL_SCANCODE_ESCAPE || sc == g_hotkey[CFG_HK_MENU]) {
+                    abrir_menu = 1;
+                } else if (sc == g_hotkey[CFG_HK_SCREENSHOT]) {
+                    screenshot_save((const uint32_t *)rgb);
+                }
+            }
+        }
+        static uint32_t pausa[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
+        memcpy(pausa, rgb, sizeof(pausa));
+        draw_overlay_text(pausa, 4, 4, "PAUSA", 0xFFFFD040u);
+        SDL_UpdateTexture(g_texture, NULL, pausa,
+                          GBA_SCREEN_WIDTH * (int)sizeof(uint32_t));
+        SDL_RenderClear(g_renderer);
+        SDL_RenderCopy(g_renderer, g_texture, NULL, NULL);
+        SDL_RenderPresent(g_renderer);
+        SDL_Delay(16);
+    }
+
     if (abrir_menu) {
         /* El menu corre sobre ESTE frame y no vuelve hasta cerrarse: el
          * juego queda detenido donde estaba. */
@@ -653,6 +850,13 @@ void platform_present_and_poll(CpuState *cpu) {
             g_menu.dirty = 0;
             menu_apply_live();
         }
+    }
+
+    fps_tick();
+    if (g_cfg.show_fps) {
+        char texto[32];
+        snprintf(texto, sizeof(texto), "%.0f FPS%s", g_fps, g_turbo ? " TURBO" : "");
+        draw_overlay_text(rgb, 4, 4, texto, 0xFF40FF40u);
     }
 
     SDL_UpdateTexture(g_texture, NULL, rgb, GBA_SCREEN_WIDTH * (int)sizeof(uint32_t));
@@ -669,7 +873,15 @@ void platform_present_and_poll(CpuState *cpu) {
      * no del reloj simulado de hardware (ese corre tan rapido como el
      * host pueda, sin este freno el juego pasaria frames en una
      * fraccion de segundo real). */
-    g_next_frame_perf += (uint64_t)(GBA_FRAME_MS * (double)g_perf_freq / 1000.0);
+    /* Con turbo, el objetivo del proximo frame se acerca: el emulador corre
+     * tantas veces mas rapido como diga la configuracion. El audio sigue
+     * saliendo (acelerado); el anillo descarta lo que sobra, que es
+     * exactamente para lo que esta esa rama. */
+    double periodo = GBA_FRAME_MS;
+    if (g_turbo && g_cfg.turbo_speed > 1) {
+        periodo /= (double)g_cfg.turbo_speed;
+    }
+    g_next_frame_perf += (uint64_t)(periodo * (double)g_perf_freq / 1000.0);
     uint64_t now = SDL_GetPerformanceCounter();
     if (now < g_next_frame_perf) {
         uint64_t remaining_ticks = g_next_frame_perf - now;

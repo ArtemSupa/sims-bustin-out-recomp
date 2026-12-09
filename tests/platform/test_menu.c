@@ -129,7 +129,7 @@ int main(void) {
         Menu m; Config c;
         menu_init(&m); config_defaults(&c);
         menu_open(&m);
-        goto_row(&m, &c, CFG_BUTTON_COUNT + 2); /* Volumen */
+        goto_row(&m, &c, MENU_ROW_VOLUME);
 
         char lab[64], val[64];
         menu_row_text(&m, &c, m.row, lab, sizeof(lab), val, sizeof(val));
@@ -154,19 +154,19 @@ int main(void) {
         menu_init(&m); config_defaults(&c);
         menu_open(&m);
 
-        goto_row(&m, &c, CFG_BUTTON_COUNT + 0); /* escala */
+        goto_row(&m, &c, MENU_ROW_SCALE);
         for (int i = 0; i < 20; i++) { act(&m, &c, MENU_ACT_RIGHT); }
         CHECK_INT("escala tope 6", c.scale, 6);
         for (int i = 0; i < 20; i++) { act(&m, &c, MENU_ACT_LEFT); }
         CHECK_INT("escala piso 1", c.scale, 1);
 
-        goto_row(&m, &c, CFG_BUTTON_COUNT + 3); /* colchon */
+        goto_row(&m, &c, MENU_ROW_LATENCY);
         for (int i = 0; i < 200; i++) { act(&m, &c, MENU_ACT_RIGHT); }
         CHECK_INT("colchon tope 500", c.audio_latency_ms, 500);
         for (int i = 0; i < 200; i++) { act(&m, &c, MENU_ACT_LEFT); }
         CHECK_INT("colchon piso 15", c.audio_latency_ms, 15);
 
-        goto_row(&m, &c, CFG_BUTTON_COUNT + 1); /* audio on/off */
+        goto_row(&m, &c, MENU_ROW_AUDIO);
         act(&m, &c, MENU_ACT_LEFT);
         CHECK_INT("audio se puede apagar", c.audio_enabled, 0);
         act(&m, &c, MENU_ACT_RIGHT);
@@ -183,6 +183,117 @@ int main(void) {
         act(&m, &c, MENU_ACT_LEFT);
         CHECK_STR("la tecla no cambio", c.keys[CFG_BTN_START], "Return");
         CHECK_INT("y no se marco nada", m.dirty, 0);
+    }
+
+    /* --- Desplazamiento: con 23 filas y 15 visibles, el menu tiene que
+     * seguir al cursor. Lo que importa: la fila seleccionada SIEMPRE esta
+     * dentro de la ventana visible, y el desplazamiento es el minimo
+     * necesario (saltar la lista entera hace perder la referencia). --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+        check_true("hay mas filas que lugar en pantalla",
+                   MENU_ROW_COUNT > MENU_VISIBLE_ROWS);
+        CHECK_INT("al abrir, arranca arriba de todo", m.top, 0);
+
+        /* Bajando una por una, el cursor nunca se sale de la ventana. */
+        for (int i = 0; i < MENU_ROW_COUNT * 2; i++) {
+            act(&m, &c, MENU_ACT_DOWN);
+            if (m.row < m.top || m.row >= m.top + MENU_VISIBLE_ROWS) {
+                printf("FAIL: bajando, la fila %d quedo fuera de la ventana "
+                       "[%d,%d)\n", m.row, m.top, m.top + MENU_VISIBLE_ROWS);
+                g_failures++;
+                break;
+            }
+            if (m.top < 0 || m.top > MENU_ROW_COUNT - MENU_VISIBLE_ROWS) {
+                printf("FAIL: el desplazamiento %d se salio de rango\n", m.top);
+                g_failures++;
+                break;
+            }
+        }
+        /* Y subiendo tambien. */
+        for (int i = 0; i < MENU_ROW_COUNT * 2; i++) {
+            act(&m, &c, MENU_ACT_UP);
+            if (m.row < m.top || m.row >= m.top + MENU_VISIBLE_ROWS) {
+                printf("FAIL: subiendo, la fila %d quedo fuera de la ventana "
+                       "[%d,%d)\n", m.row, m.top, m.top + MENU_VISIBLE_ROWS);
+                g_failures++;
+                break;
+            }
+        }
+
+        /* Mientras el cursor entra en la ventana, NO se desplaza. */
+        menu_open(&m);
+        for (int i = 0; i < MENU_VISIBLE_ROWS - 1; i++) {
+            act(&m, &c, MENU_ACT_DOWN);
+        }
+        CHECK_INT("no se desplaza mientras el cursor entra", m.top, 0);
+        act(&m, &c, MENU_ACT_DOWN);
+        CHECK_INT("y recien ahi se desplaza UNA fila", m.top, 1);
+    }
+
+    /* --- Teclas del emulador: se remapean igual que los botones, y una
+     * tecla no puede quedar siendo boton Y accion a la vez. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+
+        char lab[64], val[64];
+        menu_row_text(&m, &c, MENU_ROW_HOTKEY0 + CFG_HK_TURBO, lab, sizeof(lab),
+                      val, sizeof(val));
+        CHECK_STR("hay fila para el turbo", lab, "Turbo (mantener)");
+        CHECK_STR("el turbo arranca en Tab", val, "Tab");
+
+        check_true("las filas de tecla incluyen las del emulador",
+                   menu_row_is_key(MENU_ROW_HOTKEY0 + CFG_HK_TURBO));
+        check_true("las filas de opciones NO son de tecla",
+                   !menu_row_is_key(MENU_ROW_VOLUME));
+
+        /* Asignarle al turbo la tecla que hoy tiene el boton B. */
+        goto_row(&m, &c, MENU_ROW_HOTKEY0 + CFG_HK_TURBO);
+        act(&m, &c, MENU_ACT_ACCEPT);
+        CHECK_INT("ENTER en una tecla del emulador pide tecla",
+                  m.state, MENU_WAITING_KEY);
+        CHECK_INT("se asigna", menu_assign_key(&m, &c, "X"), 1);
+        CHECK_STR("el turbo quedo en X", c.hotkeys[CFG_HK_TURBO], "X");
+        CHECK_STR("y el boton B se quedo sin tecla, no duplicada",
+                  c.keys[CFG_BTN_B], "");
+
+        /* Y al reves: un boton se queda con una tecla del emulador. */
+        goto_row(&m, &c, CFG_BTN_L);
+        act(&m, &c, MENU_ACT_ACCEPT);
+        menu_assign_key(&m, &c, "P");
+        CHECK_STR("L quedo en P", c.keys[CFG_BTN_L], "P");
+        CHECK_STR("y la pausa se quedo sin tecla", c.hotkeys[CFG_HK_PAUSE], "");
+    }
+
+    /* --- Las opciones nuevas se mueven en su rango. --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+
+        goto_row(&m, &c, MENU_ROW_TURBO);
+        for (int i = 0; i < 40; i++) { act(&m, &c, MENU_ACT_RIGHT); }
+        CHECK_INT("turbo tope 16x", c.turbo_speed, 16);
+        for (int i = 0; i < 40; i++) { act(&m, &c, MENU_ACT_LEFT); }
+        CHECK_INT("turbo piso 2x", c.turbo_speed, 2);
+
+        goto_row(&m, &c, MENU_ROW_FULLSCREEN);
+        act(&m, &c, MENU_ACT_RIGHT);
+        CHECK_INT("pantalla completa se prende", c.fullscreen, 1);
+        goto_row(&m, &c, MENU_ROW_SMOOTH);
+        act(&m, &c, MENU_ACT_RIGHT);
+        CHECK_INT("escalado suave se prende", c.smooth_scaling, 1);
+        goto_row(&m, &c, MENU_ROW_SHOWFPS);
+        act(&m, &c, MENU_ACT_RIGHT);
+        CHECK_INT("mostrar fps se prende", c.show_fps, 1);
+
+        char lab[64], val[64];
+        menu_row_text(&m, &c, MENU_ROW_SMOOTH, lab, sizeof(lab), val, sizeof(val));
+        CHECK_STR("el escalado se describe en palabras", val, "suave");
     }
 
     /* --- "Volver al juego" cierra. --- */
@@ -223,14 +334,58 @@ int main(void) {
         check_true("hay linea de ayuda", menu_hint(&m) != NULL && menu_hint(&m)[0]);
     }
 
+    /* --- Que NADA se salga del panel. Un texto mas largo que el ancho
+     * util se dibuja igual y se corta contra el borde, y eso solo se
+     * descubre mirando la pantalla: paso con la linea de ayuda, que se veia
+     * "... - ESC: SA". --- */
+    {
+        Menu m; Config c;
+        menu_init(&m); config_defaults(&c);
+        menu_open(&m);
+        const int util = menu_panel_inner_width(240);
+        check_true("el ancho util del panel es razonable", util > 150 && util < 240);
+
+        /* Las lineas de ayuda de los tres estados posibles. */
+        for (int estado = 0; estado < 2; estado++) {
+            m.state = estado ? MENU_WAITING_KEY : MENU_OPEN;
+            for (int r = 0; r < MENU_ROW_COUNT; r++) {
+                m.row = r;
+                int anc = font_text_width(menu_hint(&m));
+                if (anc > util) {
+                    printf("FAIL: la ayuda de la fila %d mide %d px y el panel "
+                           "da %d: se va a cortar -- \"%s\"\n",
+                           r, anc, util, menu_hint(&m));
+                    g_failures++;
+                }
+            }
+        }
+
+        /* Etiqueta + valor de cada fila, que se dibujan en los dos
+         * extremos: lo que no puede pasar es que se superpongan. */
+        m.state = MENU_OPEN;
+        for (int r = 0; r < MENU_ROW_COUNT; r++) {
+            char lab[64], val[64];
+            menu_row_text(&m, &c, r, lab, sizeof(lab), val, sizeof(val));
+            int juntos = font_text_width(lab) + font_text_width(val) +
+                         2 * FONT_ADVANCE /* la sangria del cursor */ +
+                         FONT_ADVANCE     /* un espacio minimo entre los dos */;
+            if (juntos > util) {
+                printf("FAIL: la fila %d (\"%s\" + \"%s\") mide %d px y el "
+                       "panel da %d: se van a superponer\n",
+                       r, lab, val, juntos, util);
+                g_failures++;
+            }
+        }
+    }
+
     /* --- Qué necesita reiniciar y qué no. --- */
     {
-        CHECK_INT("la escala necesita reiniciar",
-                  menu_row_needs_restart(CFG_BUTTON_COUNT + 0), 1);
+        CHECK_INT("la escala YA no necesita reiniciar (se aplica en vivo)",
+                  menu_row_needs_restart(MENU_ROW_SCALE), 0);
         CHECK_INT("prender/apagar audio necesita reiniciar",
-                  menu_row_needs_restart(CFG_BUTTON_COUNT + 1), 1);
+                  menu_row_needs_restart(MENU_ROW_AUDIO), 1);
         CHECK_INT("el volumen NO necesita reiniciar",
-                  menu_row_needs_restart(CFG_BUTTON_COUNT + 2), 0);
+                  menu_row_needs_restart(MENU_ROW_VOLUME), 0);
         CHECK_INT("remapear una tecla NO necesita reiniciar",
                   menu_row_needs_restart(CFG_BTN_A), 0);
     }
@@ -278,8 +433,10 @@ int main(void) {
     if (g_failures == 0) {
         printf("OK: menu de configuracion -- navegacion circular, remapeo de "
                "teclas que no deja duplicados, cancelacion sin efectos, "
-               "rangos numericos que no dan la vuelta, texto en todas las "
-               "filas, y la fuente cubre cada caracter que el menu dibuja\n");
+               "rangos numericos que no dan la vuelta, desplazamiento que "
+               "sigue al cursor sin saltos, teclas del emulador que no "
+               "chocan con los botones, texto en todas las filas, y la "
+               "fuente cubre cada caracter que el menu dibuja\n");
         return 0;
     }
     printf("%d test(s) fallaron\n", g_failures);
