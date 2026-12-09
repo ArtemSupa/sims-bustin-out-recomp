@@ -169,6 +169,39 @@ static void cheats_report(void) {
             (unsigned long long)cheat_pokes_applied());
 }
 
+static void cheats_persist(void);
+
+/* Cuantos cheats estan activos ahora mismo. */
+static int cheats_activos(void) {
+    int n = 0;
+    for (int i = 0; i < cheat_count(); i++) {
+        if (cheat_at(i)->enabled) { n++; }
+    }
+    return n;
+}
+
+/* Prende o apaga TODOS de una. Existe porque el camino por el menu (ESC,
+ * bajar hasta la fila, ENTER) no se encuentra solo: el usuario probo F11
+ * creyendo que apagaba los cheats (2026-12-08). Con una tecla dedicada el
+ * caso comun -- "quiero sacarlos" -- es inmediato.
+ *
+ * OJO con la expectativa, y por eso el aviso lo dice: apagar un cheat NO
+ * devuelve el valor viejo. Deja de forzarlo, nada mas; el numero que ya
+ * quedo escrito sigue ahi hasta que el juego lo cambie por su cuenta. */
+static void cheats_toggle_all(void) {
+    if (cheat_count() == 0) {
+        return;
+    }
+    int prender = (cheats_activos() == 0);
+    for (int i = 0; i < cheat_count(); i++) {
+        cheat_set_enabled(i, prender);
+    }
+    cheats_persist();
+    fprintf(stderr, "cheats: %s los %d%s\n",
+            prender ? "PRENDIDOS" : "APAGADOS", cheat_count(),
+            prender ? "" : " (el valor que ya quedo escrito no se deshace)");
+}
+
 static void cheats_persist(void) {
     if (cheat_save_file(g_cheats_path) < 0) {
         fprintf(stderr, "cheats: no se pudo escribir %s\n", g_cheats_path);
@@ -715,38 +748,6 @@ static void menu_apply_live(void) {
     }
 }
 
-/* Texto chico sobre el framebuffer, con la misma fuente que el menu. Se
- * dibuja con un borde negro atras porque si no, sobre un fondo claro, el
- * contador de FPS se vuelve ilegible. */
-static void draw_overlay_text(uint32_t (*px)[GBA_SCREEN_WIDTH], int x, int y,
-                              const char *text, uint32_t color) {
-    for (const char *p = text; *p; p++, x += FONT_ADVANCE) {
-        const uint8_t *rows = font_glyph(*p);
-        for (int ry = 0; ry < FONT_H; ry++) {
-            for (int rx = 0; rx < FONT_W; rx++) {
-                if (!(rows[ry] & (1u << (FONT_W - 1 - rx)))) { continue; }
-                for (int dy = -1; dy <= 1; dy++) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        int sx = x + rx + dx, sy = y + ry + dy;
-                        if (sx < 0 || sx >= GBA_SCREEN_WIDTH ||
-                            sy < 0 || sy >= GBA_SCREEN_HEIGHT) { continue; }
-                        px[sy][sx] = 0xFF000000u;
-                    }
-                }
-            }
-        }
-        for (int ry = 0; ry < FONT_H; ry++) {
-            for (int rx = 0; rx < FONT_W; rx++) {
-                if (!(rows[ry] & (1u << (FONT_W - 1 - rx)))) { continue; }
-                int sx = x + rx, sy = y + ry;
-                if (sx < 0 || sx >= GBA_SCREEN_WIDTH ||
-                    sy < 0 || sy >= GBA_SCREEN_HEIGHT) { continue; }
-                px[sy][sx] = color;
-            }
-        }
-    }
-}
-
 /* ------------------------------------------------------------------ */
 /* Contador de FPS                                                     */
 /* ------------------------------------------------------------------ */
@@ -913,6 +914,8 @@ void platform_present_and_poll(CpuState *cpu) {
                 pedir_captura = 1;
             } else if (sc == g_hotkey[CFG_HK_RAMDUMP]) {
                 pedir_volcado = 1;
+            } else if (sc == g_hotkey[CFG_HK_CHEATS]) {
+                cheats_toggle_all();
             }
         }
     }
@@ -982,7 +985,8 @@ void platform_present_and_poll(CpuState *cpu) {
         }
         static uint32_t pausa[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
         memcpy(pausa, rgb, sizeof(pausa));
-        draw_overlay_text(pausa, 4, 4, "PAUSA", 0xFFFFD040u);
+        font_draw((uint32_t *)pausa, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT,
+                  4, 4, "PAUSA", 0xFFFFD040u, 1);
         SDL_UpdateTexture(g_texture, NULL, pausa,
                           GBA_SCREEN_WIDTH * (int)sizeof(uint32_t));
         SDL_RenderClear(g_renderer);
@@ -1004,11 +1008,25 @@ void platform_present_and_poll(CpuState *cpu) {
         }
     }
 
+    /* Aviso en pantalla mientras haya cheats activos. Solo aparece si los
+     * hay, asi que a quien no los usa no le molesta nunca -- y a quien si,
+     * le contesta de un vistazo la pregunta "estan puestos o no". */
+    {
+        int na = cheats_activos();
+        if (na > 0) {
+            char t[32];
+            snprintf(t, sizeof(t), "CHEATS %d", na);
+            font_draw((uint32_t *)rgb, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT,
+                      4, GBA_SCREEN_HEIGHT - FONT_H - 4, t, 0xFFFF4040u, 1);
+        }
+    }
+
     fps_tick();
     if (g_cfg.show_fps) {
         char texto[32];
         snprintf(texto, sizeof(texto), "%.0f FPS%s", g_fps, g_turbo ? " TURBO" : "");
-        draw_overlay_text(rgb, 4, 4, texto, 0xFF40FF40u);
+        font_draw((uint32_t *)rgb, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT,
+                  4, 4, texto, 0xFF40FF40u, 1);
     }
 
     SDL_UpdateTexture(g_texture, NULL, rgb, GBA_SCREEN_WIDTH * (int)sizeof(uint32_t));

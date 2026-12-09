@@ -2,6 +2,39 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — CONFIRMADO: el cheat de dinero infinito funciona
+
+El usuario: *"probe y si estaba el dinero infinito, aunque gastara no
+bajaba la cifra"*. El codigo GameShark `13003954 0000FFFF` que paso anda
+tal cual, asi que la cadena entera (formato GameShark -> motor ->
+escritura por frame) esta verificada contra el juego real.
+
+Tambien reporto: *"aprete f11 para desactivarlo pero quedo igual"*. Dos
+cosas, las dos de diseño:
+
+- **F11 es el volcado de RAM, no el apagado.** Apagar estaba escondido en
+  el menu, entre 26 filas. Ahora hay una tecla dedicada: **F9 prende y
+  apaga TODOS los cheats de una**.
+- **Apagar un cheat NO devuelve el valor viejo.** Deja de forzarlo, nada
+  mas; el numero que ya quedo escrito sigue ahi hasta que el juego lo
+  cambie. Con dinero infinito, apagar no te deja pobre: te deja con la
+  plata y la posibilidad de gastarla. Ahora el aviso lo dice.
+
+Y para que se vea de un vistazo: mientras haya cheats activos aparece
+**`CHEATS N`** abajo a la izquierda. Solo si los hay.
+
+**Teclas del emulador (6):** ESC menu, TAB turbo, P pausa, F12 captura,
+F11 volcado de RAM, F9 prender/apagar cheats.
+
+De paso se unifico la rutina de dibujar texto (estaba duplicada entre el
+menu y los avisos sobre el juego, y la segunda copia vivia dentro de
+`sdl_platform.c` donde no se podia revisar mirandola). Ahora las dos usan
+`font_draw()`, y eso permitio ver el HUD renderizado sobre fondo claro
+antes de entregarlo.
+
+---
+
+
 ## (2026-12-08) — Buscador de memoria y codigos GameShark
 
 El usuario pidio el buscador y paso un codigo real: *"Dinero ilimitado

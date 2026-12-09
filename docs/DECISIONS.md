@@ -2,6 +2,54 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — El cheat funciona, pero apagarlo no se encontraba (y apagarlo no deshace)
+
+El usuario confirmo que el codigo GameShark **funciona**: *"si estaba el
+dinero infinito, aunque gastara no bajaba la cifra"*. Y despues: *"aprete
+f11 para desactivarlo pero quedo igual con el dinero infinito"*.
+
+Dos problemas distintos, los dos de diseño, no de codigo.
+
+### 1. Apagar un cheat estaba escondido
+
+F11 es el volcado de RAM. Para apagar habia que ir a ESC, bajar hasta la
+fila del cheat entre 26 filas, y apretar ENTER. **Nadie encuentra eso
+solo**, y la prueba es que el usuario fue a buscar una tecla.
+
+Se agrego una tecla dedicada (`tecla_cheats`, F9 por defecto) que **prende
+o apaga TODOS de una**. Es el caso comun -- "quiero sacarlos" -- y no tiene
+la ambiguedad de "cual de todos" que tendria una tecla por cheat.
+
+### 2. Apagar un cheat NO devuelve el valor viejo
+
+Y eso no estaba dicho en ningun lado. El cheat deja de **forzar** el
+numero; el que ya quedo escrito sigue ahi hasta que el juego lo cambie por
+su cuenta. Con dinero infinito en 0xFFFF, apagar el cheat no te deja sin
+plata: te deja con 0xFFFF y la capacidad de gastarla.
+
+Es inherente a como funciona un cheat de escritura, no se puede "arreglar"
+sin guardar el valor original y restaurarlo -- que seria peor, porque el
+valor original de hace media hora ya no tiene sentido. Lo que si se puede
+es **decirlo**: el aviso al apagar ahora lo aclara.
+
+### 3. Y que se vea que estan puestos
+
+Mientras haya al menos un cheat activo, aparece `CHEATS N` abajo a la
+izquierda. Solo aparece si los hay, asi que a quien no los usa no le
+molesta nunca, y a quien si, le contesta de un vistazo "estan puestos o
+no" -- que es exactamente la duda que tuvo el usuario.
+
+### De paso: una rutina de texto duplicada, unificada
+
+Habia dos copias casi iguales de "dibujar texto con esta fuente": la del
+menu y la de los avisos sobre el juego. La segunda estaba dentro de
+`sdl_platform.c`, o sea que **no se podia revisar mirandola**. Ahora las dos
+usan `font_draw()` (con un parametro para el borde negro, que el texto
+sobre el juego necesita y el del menu no).
+
+Eso permitio ver el HUD renderizado antes de entregarlo, sobre un fondo
+claro a proposito, que es el caso donde un texto sin borde desaparece.
+
 ## 2026-12-08 — Buscador de memoria y códigos GameShark
 
 El usuario pidio el buscador de memoria y de paso paso un codigo real para

@@ -357,23 +357,6 @@ static uint32_t menu_dim(uint32_t rgb) {
     return 0xFF000000u | (r << 16) | (g << 8) | b;
 }
 
-static void draw_text(uint32_t *px, int w, int h, int x, int y,
-                      const char *text, uint32_t color) {
-    for (const char *p = text; *p; p++, x += FONT_ADVANCE) {
-        const uint8_t *rows = font_glyph(*p);
-        for (int ry = 0; ry < FONT_H; ry++) {
-            int sy = y + ry;
-            if (sy < 0 || sy >= h) { continue; }
-            for (int rx = 0; rx < FONT_W; rx++) {
-                if (!(rows[ry] & (1u << (FONT_W - 1 - rx)))) { continue; }
-                int sx = x + rx;
-                if (sx < 0 || sx >= w) { continue; }
-                px[sy * w + sx] = color;
-            }
-        }
-    }
-}
-
 void menu_render(const Menu *m, const Config *c, uint32_t *px, int w, int h) {
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
@@ -392,7 +375,7 @@ void menu_render(const Menu *m, const Config *c, uint32_t *px, int w, int h) {
 
     int x0 = MENU_PANEL_X + 4;
     int y = MENU_PANEL_Y + 3;
-    draw_text(px, w, h, x0, y, "CONFIGURACION", 0xFFFFD040u);
+    font_draw(px, w, h, x0, y, "CONFIGURACION", 0xFFFFD040u, 0);
     y += MENU_LINE_H + 1;
 
     int first = m->top;
@@ -407,13 +390,13 @@ void menu_render(const Menu *m, const Config *c, uint32_t *px, int w, int h) {
         int seleccionada = (r == m->row);
         uint32_t color = seleccionada ? 0xFFFFFFFFu : 0xFFA0A0A0u;
         if (seleccionada) {
-            draw_text(px, w, h, x0, y, ">", 0xFFFFD040u);
+            font_draw(px, w, h, x0, y, ">", 0xFFFFD040u, 0);
         }
-        draw_text(px, w, h, x0 + 2 * FONT_ADVANCE, y, label, color);
+        font_draw(px, w, h, x0 + 2 * FONT_ADVANCE, y, label, color, 0);
         if (value[0]) {
             /* Alineado a la derecha del panel. */
             int vx = MENU_PANEL_X + MENU_PANEL_W - 4 - font_text_width(value);
-            draw_text(px, w, h, vx, y, value, color);
+            font_draw(px, w, h, vx, y, value, color, 0);
         }
         y += MENU_LINE_H;
     }
@@ -424,12 +407,12 @@ void menu_render(const Menu *m, const Config *c, uint32_t *px, int w, int h) {
     int marca_x = MENU_PANEL_X + MENU_PANEL_W - 3 - FONT_W;
     int hint_y = MENU_PANEL_Y + MENU_PANEL_H - FONT_H - 3;
     if (first > 0) {
-        draw_text(px, w, h, marca_x, MENU_PANEL_Y + 3, "[", 0xFFFFD040u);
+        font_draw(px, w, h, marca_x, MENU_PANEL_Y + 3, "[", 0xFFFFD040u, 0);
     }
     if (last < menu_row_count()) {
-        draw_text(px, w, h, marca_x, hint_y, "]", 0xFFFFD040u);
+        font_draw(px, w, h, marca_x, hint_y, "]", 0xFFFFD040u, 0);
     }
 
-    draw_text(px, w, h, x0, hint_y, menu_hint(m), 0xFF80C080u);
+    font_draw(px, w, h, x0, hint_y, menu_hint(m), 0xFF80C080u, 0);
 }
 

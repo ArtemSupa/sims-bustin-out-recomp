@@ -30,13 +30,14 @@ static const struct {
     { "tecla_pausa",    "Pausa" },
     { "tecla_captura",  "Captura de pantalla" },
     { "tecla_volcado",  "Volcar RAM (cheats)" },
+    { "tecla_cheats",   "Prender/apagar cheats" },
 };
 
 /* Por defecto: Escape para el menu (ademas, Escape SIEMPRE abre el menu
  * aunque se reasigne, para no quedarse sin salida), Tab para turbo como en
  * casi todos los emuladores, P de pausa y F12 de captura. */
 static const char *DEFAULT_HOTKEYS[CFG_HOTKEY_COUNT] = {
-    "Escape", "Tab", "P", "F12", "F11",
+    "Escape", "Tab", "P", "F12", "F11", "F9",
 };
 
 /* Teclas por defecto: las que el juego venia usando desde el primer build

@@ -33,4 +33,17 @@ const uint8_t *font_glyph(char ch);
 /* Ancho en pixeles que ocuparia `text` (sin el espacio final). */
 int font_text_width(const char *text);
 
+/* Dibuja `text` en (x,y) sobre un buffer ARGB de `w` x `h`, una fila
+ * detras de la otra. Recorta contra los bordes.
+ *
+ * Con `outline` distinto de cero, primero pinta de negro los ocho vecinos
+ * de cada pixel. Hace falta para el texto que va ENCIMA del juego: sobre
+ * un fondo claro, un contador sin borde no se lee.
+ *
+ * Esta aca, y no repetida en cada lugar que dibuja texto, porque antes
+ * habia dos copias casi iguales (la del menu y la de los avisos sobre el
+ * juego) y la segunda no se podia revisar mirandola. */
+void font_draw(uint32_t *px, int w, int h, int x, int y,
+               const char *text, uint32_t color, int outline);
+
 #endif /* RECOMP_FONT_H */

@@ -116,3 +116,35 @@ int font_text_width(const char *text) {
     int n = (int)strlen(text);
     return n * FONT_ADVANCE - 1; /* sin el espacio despues del ultimo glifo */
 }
+
+void font_draw(uint32_t *px, int w, int h, int x, int y,
+               const char *text, uint32_t color, int outline) {
+    if (!px || !text) {
+        return;
+    }
+    for (const char *p = text; *p; p++, x += FONT_ADVANCE) {
+        const uint8_t *rows = font_glyph(*p);
+        if (outline) {
+            for (int ry = 0; ry < FONT_H; ry++) {
+                for (int rx = 0; rx < FONT_W; rx++) {
+                    if (!(rows[ry] & (1u << (FONT_W - 1 - rx)))) { continue; }
+                    for (int dy = -1; dy <= 1; dy++) {
+                        for (int dx = -1; dx <= 1; dx++) {
+                            int sx = x + rx + dx, sy = y + ry + dy;
+                            if (sx < 0 || sx >= w || sy < 0 || sy >= h) { continue; }
+                            px[sy * w + sx] = 0xFF000000u;
+                        }
+                    }
+                }
+            }
+        }
+        for (int ry = 0; ry < FONT_H; ry++) {
+            for (int rx = 0; rx < FONT_W; rx++) {
+                if (!(rows[ry] & (1u << (FONT_W - 1 - rx)))) { continue; }
+                int sx = x + rx, sy = y + ry;
+                if (sx < 0 || sx >= w || sy < 0 || sy >= h) { continue; }
+                px[sy * w + sx] = color;
+            }
+        }
+    }
+}
