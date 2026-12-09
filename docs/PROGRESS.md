@@ -2,6 +2,60 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — Guardado en disco y menu de configuracion en pantalla
+
+Con el juego ya jugable y confirmado, el usuario pidio *"un launcher para la
+configuracion del juego, savestates y todo eso, ya que se cierra el juego y
+no hay nada guardado, configuracion de botones, etc"*. Se hizo lo que
+resuelve el problema real, y se dejo escrito lo que no se puede hacer.
+
+### 1. La partida se guarda en disco
+
+Era un hueco real: el chip EEPROM funcionaba desde la Fase 4 pero vivia solo
+en memoria. Ahora se respalda en `rom/baserom.sav` (los 8 KB crudos del
+chip, intercambiable con un .sav de mGBA/BizHawk). Se vuelca medio segundo
+despues de que la rafaga de escrituras del juego termina, y al cerrar.
+`SIMS_SAVE=<ruta>` lo cambia, `SIMS_SAVE=` lo desactiva. Detalle en
+docs/DECISIONS.md.
+
+### 2. Menu de configuracion con ESC
+
+Remapeo de los diez botones, tamanio de ventana, audio on/off, volumen y
+colchon. Se guarda en `sims_config.ini`, que el juego crea solo la primera
+vez con comentarios explicando cada opcion.
+
+Lo importante del diseno: **la logica y el DIBUJO estan fuera de SDL**
+(`config.c`, `font.c`, `menu.c`), asi que se pueden probar. El menu se
+renderiza a una imagen en un test y se mira -- descubrir que quedo ilegible
+apretando ESC en el juego es el peor momento para descubrirlo.
+
+Pausa el juego sin ningun mecanismo especial: mientras el menu esta abierto,
+el hook de VBlank no vuelve. Es la otra cara del diseno que impide los
+savestates.
+
+### 3. Savestates: NO, y el motivo quedo escrito
+
+El flujo de control del juego esta codificado en la recursion de C
+(`func_08000000` nunca retorna, el frame se presenta a decenas de llamadas
+de profundidad). Un snapshot necesitaria restaurar la pila nativa, que no se
+puede en C portable. Las dos alternativas reales (correr el juego en su
+propia pila, o repeticion acelerada del input grabado) estan evaluadas con
+su costo en docs/DECISIONS.md.
+
+### Proximos pasos
+
+Sin cambios respecto de la entrada anterior; lo de arriba fue un desvio
+pedido. El mas valioso sigue siendo **los cuatro saltos de cola que
+quedan** (`python tools/analysis/audit_tail_jumps.py`): son los unicos
+crashes latentes conocidos Y localizados, y dos se ejecutaron de verdad en
+la partida del usuario.
+
+Despues: los despachos a la zona de pila de IWRAM, el alpha blending
+(`BLDCNT=0x1042`), y limpiar las entradas espurias del CSV.
+
+---
+
+
 ## (2026-12-08) — CONFIRMADO POR EL USUARIO: audio bien, mision del bar pasada, sin crashes
 
 Reporte textual, con teclado fisico, que es la unica confirmacion que vale
