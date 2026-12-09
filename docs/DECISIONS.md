@@ -9957,18 +9957,45 @@ toma un volcado de paleta de `BOOT_TRACE_OUT_DIR` y dice en que offset de
 la ROM esta cada banco; `hacer` lee esa paleta y escribe el mod con el
 efecto pedido.
 
-**Verificacion (el mod de demostracion, medido en el framebuffer).** Un
-intercambio de rojo y azul sobre los 256 colores del bloque de
-`0x08eefcce`, corriendo `test_boot` 640 frames hasta el menu principal con
-y sin el parche:
+**Como se verifica un mod, y por que la primera forma estaba mal.** El
+primer mod de demostracion se dio por bueno con esta medicion: 36415 de
+38400 pixeles distintos (94,8%), y el 100% de esas diferencias
+exactamente la transformacion pedida. Las dos cosas eran ciertas. **El
+usuario abrio el juego y no vio nada.**
 
-- 36415 de 38400 pixeles distintos (94,8%)
-- de esos, **36415 son EXACTAMENTE un intercambio R<->B y 0 no lo son**
-- 70 de 256 colores de la paleta viva cambiaron, los mismos 70 que la
-  herramienta dijo que iba a cambiar
+Dos errores distintos, los dos reales:
 
-Que el 100% de las diferencias sea exactamente la transformacion pedida es
-lo que distingue "el mod funciona" de "algo cambio en la pantalla".
+1. La paleta parchada era la de la pantalla de SELECCION DE IDIOMA, no la
+   del menu. El input llega al menu en el frame 950 y la corrida fue de
+   640 frames. Y con partida guardada esa pantalla ni aparece.
+2. Aun en esa pantalla el cambio era imperceptible: el color dominante
+   (87% de los pixeles) pasaba de `(74,0,66)` a `(66,0,74)`, dos violetas
+   oscuros iguales a simple vista. "Los pixeles cambian" y "el cambio se
+   ve" son afirmaciones distintas, y solo se habia medido la primera.
+
+**Metrica correcta: que porcentaje de la pantalla cambio de forma
+NOTABLE** (delta de canal >= 24/255). El promedio no sirve porque mezcla
+dos casos opuestos -- "cambio poquito en todos lados" (invisible) y
+"cambio muchisimo en un rincon" (visible pero chico) dan el mismo numero.
+Con la metrica buena, aquel mod da 6,7% y no 94,8%: la verdad.
+
+`tools/mods/paleta.py verificar` corre el boot con y sin el parche y lo
+mide, con tres veredictos: no hizo nada / cambia algo chico, mira el PNG /
+se ve. Reproduce ambos errores como fallo.
+
+**Mod de demostracion que SI se ve** (pantalla de titulo, la que aparece
+en cada arranque): intercambio de rojo y azul sobre los 240 colores del
+bloque de `0x08fc7232`. **61,3% de la pantalla cambiada de forma notable**,
+delta promedio 72,7/255. El logo pasa de azul a naranja.
+
+**Y una trampa aparte, que costo el primer intento sobre el titulo:** esa
+paleta esta DOS veces en la ROM, en `0x08ee3d7a` y en `0x08fc7232`, y el
+juego carga la segunda. Parchear la primera -- la que devuelve cualquier
+busqueda -- no cambia un solo pixel. Desde afuera no hay forma de saber
+cual es; y escribir una copia que el juego no usa no hace nada malo,
+porque son bytes que nadie lee. Asi que `hacer` ahora parchea TODAS las
+copias del bloque por defecto, lo que elimina la clase de error entera en
+vez de pedirle al usuario que adivine.
 
 **Donde viven los archivos del jugador.** `rom/sims_mods.txt`, junto al
 `.sav`, la configuracion y los cheats, por la misma razon de la entrada

@@ -19,17 +19,42 @@ activo = 1
 parche = graficos_nuevos.ips
 ```
 
-**Mod de demostracion verificado:** intercambio de rojo y azul en los 256
-colores de la paleta del menu principal. Corriendo `test_boot` 640 frames
-con y sin el parche:
+**Mod de demostracion:** intercambio de rojo y azul en la paleta de la
+**pantalla de titulo** (la del "Premi START", que aparece en cada
+arranque). 61,3% de la pantalla cambiada de forma notable: el logo pasa de
+azul a naranja y el degradado del fondo se da vuelta.
 
-- 36415 de 38400 pixeles distintos (94,8%)
-- de esos, **36415 son EXACTAMENTE un intercambio R<->B, y 0 no lo son**
-- 70 de 256 colores de la paleta viva cambiaron: los mismos 70 que la
-  herramienta anuncio
+### El primer intento no se veia, y las tres razones valen para cualquier mod
 
-Que el 100% de las diferencias sea exactamente la transformacion pedida es
-lo que separa "el mod funciona" de "algo cambio en la pantalla".
+El primer mod se dio por bueno con esta medicion: 94,8% de pixeles
+distintos, y el 100% de esas diferencias exactamente la transformacion
+pedida. Las dos cosas eran ciertas. **El usuario abrio el juego y no vio
+nada.**
+
+1. **Pantalla equivocada.** Era la paleta de la SELECCION DE IDIOMA, no la
+   del menu: el input llega al menu en el frame 950 y la corrida fue de
+   640. Con partida guardada esa pantalla ni aparece.
+2. **Cambio imperceptible.** El color dominante (87% de los pixeles) pasaba
+   de `(74,0,66)` a `(66,0,74)`: dos violetas oscuros iguales a simple
+   vista. "Los pixeles cambian" y "el cambio se ve" son afirmaciones
+   distintas, y solo se midio la primera.
+3. **(Al corregirlo, una tercera.)** La paleta del titulo esta **dos veces**
+   en la ROM, en `0x08ee3d7a` y en `0x08fc7232`, y el juego carga la
+   segunda. Parchear la primera -- la que devuelve cualquier busqueda -- no
+   cambia un solo pixel.
+
+Las tres estan tapadas ahora:
+
+- `paleta.py hacer` parchea **todas** las copias del bloque por defecto.
+  Escribir una copia que el juego no usa no hace nada malo (son bytes que
+  nadie lee), asi que sale gratis y borra la clase de error entera en vez
+  de pedir que se adivine.
+- `paleta.py verificar` corre el boot con y sin el parche y decide por
+  **cuanta pantalla cambio de forma NOTABLE** (delta de canal >= 24/255),
+  no por cuantos pixeles difieren ni por el promedio. El promedio mezcla
+  "cambio poquito en todos lados" (invisible) con "cambio muchisimo en un
+  rincon" (visible pero chico). Con la metrica buena, el mod fallido da
+  6,7% y no 94,8%.
 
 ### Que se puede modificar hoy (medido, no supuesto)
 
@@ -57,13 +82,26 @@ base: en cuanto esa funcion se liftea, el mod se apaga solo.
 `tools/mods/paleta.py` automatiza el camino que funciona:
 
 ```
-# 1. de donde sale la paleta de esta pantalla?
-python tools/mods/paleta.py buscar /tmp/tr/frame600_palram.bin
+# 1. llegar a la pantalla y volcar su paleta
+BOOT_INPUT_CSV=tools/trace/inputs/to_name_done.csv BOOT_FRAME_LIMIT=1000 \
+BOOT_TRACE_OUT_DIR=/tmp/tr BOOT_TRACE_EVERY=900 ./build/test_boot.exe
 
-# 2. armar el mod
-python tools/mods/paleta.py hacer 00eefcce --colores 256 --efecto rb \
+# 2. de donde sale esa paleta?
+python tools/mods/paleta.py buscar /tmp/tr/frame900_palram.bin
+
+# 3. armar el mod
+python tools/mods/paleta.py hacer 00ee3d7a --colores 240 --efecto rb \
        --salida rom/sims_mods.txt
+
+# 4. SE VE?  (sin esto no esta hecho)
+python tools/mods/paleta.py verificar rom/sims_mods.txt \
+       --input tools/trace/inputs/to_name_done.csv --frame 900
 ```
+
+Pantallas ya ubicadas: **titulo** en el frame 900 de `to_name_done.csv`
+(paleta en `0x08fc7232`, con copia muerta en `0x08ee3d7a`); **seleccion de
+idioma** en el frame 600 de `to_main_menu.csv` (`0x08eefcce`); **nombre del
+Sim** en el frame 1200 de `to_name_done.csv`.
 
 `buscar` compara banco por banco contra la ROM, y **extiende** cada bloque
 encontrado hacia los bancos vecinos casi uniformes: buscarlos solos daria
@@ -82,8 +120,8 @@ texto con errores, IPS con RLE y truncado, ida y vuelta de guardado).
 
 ### Proximos pasos
 
-1. **Que el usuario vea el mod de demostracion.** Ya esta puesto y activo
-   en `rom/sims_mods.txt`.
+1. **Que el usuario vea el mod de demostracion** (pantalla de titulo). Ya
+   esta puesto y activo en `rom/sims_mods.txt`.
 2. **Mods en el menu de ESC**, para prender y apagar sin editar el
    archivo. Con el aviso de que se aplica al reiniciar: un mod ya leido no
    se puede sacar en caliente.

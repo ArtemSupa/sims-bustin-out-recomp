@@ -3,22 +3,31 @@
 
 POR QUE LAS PALETAS. En este juego los graficos estan comprimidos (se
 busco cada trozo de VRAM vivo dentro de la ROM y no aparece ninguno),
-pero las PALETAS estan guardadas tal cual: los 512 bytes de la paleta de
-fondo del menu principal estan verbatim en el offset 0x0eefcce de la ROM,
-los 512 iguales. Eso las convierte en el unico contenido del juego que hoy
-se puede modificar sin reversear ningun formato -- y alcanza para
-recolorear pantallas enteras, que es un mod de verdad.
+pero las PALETAS estan guardadas tal cual: los 480 bytes de la paleta de
+la pantalla de titulo estan verbatim en el offset 0x0fc7232 de la ROM, los
+480 iguales. Eso las convierte en el unico contenido del juego que hoy se
+puede modificar sin reversear ningun formato -- y alcanza para recolorear
+pantallas enteras, que es un mod de verdad.
 
-COMO SE USA, en dos pasos.
+COMO SE USA, en tres pasos. El tercero no es opcional: ya se dio por bueno
+un mod que no se veia (ver el paso 3).
 
 1) Encontrar la paleta de la pantalla que se quiere cambiar. Hace falta un
-   volcado de la paleta viva en esa pantalla, que lo da test_boot:
+   volcado de la paleta viva en esa pantalla, que lo da test_boot. OJO con
+   llegar DE VERDAD a la pantalla: los CSV de entrada aprietan botones en
+   frames concretos, y cortar antes deja el juego en otra pantalla -- asi
+   se parcheo una vez la paleta de la seleccion de idioma creyendo que era
+   la del menu.
 
-       BOOT_INPUT_CSV=tools/trace/inputs/to_main_menu.csv \\
-       BOOT_FRAME_LIMIT=640 BOOT_TRACE_OUT_DIR=/tmp/tr \\
-       BOOT_TRACE_EVERY=200 ./build/test_boot.exe
+       BOOT_INPUT_CSV=tools/trace/inputs/to_name_done.csv \\
+       BOOT_FRAME_LIMIT=1000 BOOT_TRACE_OUT_DIR=/tmp/tr \\
+       BOOT_TRACE_EVERY=900 ./build/test_boot.exe
 
-       python tools/mods/paleta.py buscar /tmp/tr/frame600_palram.bin
+       python tools/mods/paleta.py buscar /tmp/tr/frame900_palram.bin
+
+   Pantallas ya ubicadas: titulo en el frame 900 de to_name_done.csv,
+   seleccion de idioma en el frame 600 de to_main_menu.csv, nombre del Sim
+   en el frame 1200 de to_name_done.csv.
 
    Imprime, banco por banco, en que offset de la ROM esta cada uno. Un
    banco que no aparezca significa que esa pantalla lo armo por codigo o
@@ -27,11 +36,29 @@ COMO SE USA, en dos pasos.
 2) Armar el mod. `hacer` lee la paleta del offset que se le diga, le
    aplica una transformacion y escribe un archivo de mod listo para usar:
 
-       python tools/mods/paleta.py hacer 0eefcce --efecto rb --salida rom/sims_mods.txt
+       python tools/mods/paleta.py hacer 00fc7232 --colores 240 --efecto rb \\
+              --salida rom/sims_mods.txt
 
    Efectos: `rb` (intercambia rojo y azul), `gris`, `invertir`,
-   `tinte:R,G,B`. Con `--banco N` se toca un solo banco de 16 colores en
-   vez de los 16.
+   `tinte:R,G,B`.
+
+   Por defecto parchea TODAS las copias del bloque que haya en la ROM, no
+   solo la del offset pedido. Una paleta suele estar repetida y desde
+   afuera no se puede saber cual carga el juego: la de la pantalla de
+   titulo esta dos veces y la primera no es la buena. Escribir una copia
+   que el juego no usa no hace nada malo, asi que parcharlas todas sale
+   gratis y elimina la clase de error entera.
+
+3) Verificar que el mod SE VE, que no es lo mismo que que funcione:
+
+       python tools/mods/paleta.py verificar rom/sims_mods.txt \
+              --input tools/trace/inputs/to_name_done.csv --frame 900
+
+   Corre el boot con y sin el parche y compara el framebuffer. Mira dos
+   cosas, y la segunda es la que decide: cuantos pixeles cambiaron, y
+   cuanto cambiaron. Un mod puede cambiar el 95% de la pantalla y ser
+   invisible si cada pixel se movio dos tonos -- paso de verdad, con un
+   intercambio de rojo y azul sobre un fondo violeta oscuro.
 
 EL ARCHIVO QUE SALE NO SE COMMITEA. Son bytes derivados de la ROM
 (CLAUDE.md principio 5): es la paleta original con unos bits cambiados.
@@ -232,11 +259,43 @@ def cmd_hacer(args: argparse.Namespace) -> int:
             cambiados += 1
         nuevos += bytes((nv & 0xFF, (nv >> 8) & 0xFF))
 
+    # TODAS las copias del bloque, no solo la que se pidio.
+    #
+    # POR QUE, y es la leccion mas cara de esta herramienta: una paleta
+    # suele estar repetida en la ROM, y NO hay forma de saber desde
+    # afuera cual de las copias es la que el juego carga. La paleta de la
+    # pantalla de titulo esta dos veces, en 0x08ee3d7a y en 0x08fc7232;
+    # parchear la primera (la que devuelve una busqueda) no cambia UN SOLO
+    # PIXEL, porque el juego usa la segunda. Eso ya paso (2026-12-09) y
+    # costo un "no vi nada" del usuario.
+    #
+    # Parchear una copia que el juego no usa no hace absolutamente nada
+    # malo: son bytes que nadie lee. Asi que parcharlas TODAS es gratis y
+    # elimina la clase de error entera, en vez de pedirle al usuario que
+    # adivine. Con --solo-una se vuelve al comportamiento literal.
+    copias = [off]
+    if not args.solo_una:
+        copias = []
+        i = rom.find(original)
+        while i >= 0:
+            copias.append(i)
+            i = rom.find(original, i + 1)
+        if off not in copias:
+            copias.append(off)      # no deberia pasar, pero no perderla
+        copias.sort()
+
     nombre = args.nombre or f"Paleta {off:08x} ({args.efecto})"
     lineas = [
         f"# Generado por tools/mods/paleta.py",
         f"# ROM {ROM_BASE + off:#010x}, {n_colores} colores, efecto {args.efecto}.",
         f"# {cambiados} de {n_colores} colores cambiaron.",
+    ]
+    if len(copias) > 1:
+        lineas.append(f"# El bloque esta {len(copias)} veces en la ROM y se "
+                      f"parchean todas: desde afuera no se puede saber cual")
+        lineas.append(f"# carga el juego, y escribir una copia que no usa no "
+                      f"hace nada malo.")
+    lineas += [
         f"#",
         f"# NO COMMITEAR: son bytes derivados de la ROM (CLAUDE.md principio 5).",
         f"",
@@ -248,10 +307,13 @@ def cmd_hacer(args: argparse.Namespace) -> int:
     # revisable, y revisarla es justamente para lo que sirve el formato de
     # texto.
     por_linea = 16
-    for i in range(0, largo, por_linea):
-        trozo = nuevos[i:i + por_linea]
-        hexs = " ".join(f"{b:02X}" for b in trozo)
-        lineas.append(f"{ROM_BASE + off + i:08x} = {hexs}")
+    for copia in copias:
+        if len(copias) > 1:
+            lineas.append(f"# copia en {ROM_BASE + copia:#010x}")
+        for i in range(0, largo, por_linea):
+            trozo = nuevos[i:i + por_linea]
+            hexs = " ".join(f"{b:02X}" for b in trozo)
+            lineas.append(f"{ROM_BASE + copia + i:08x} = {hexs}")
     texto = "\n".join(lineas) + "\n"
 
     salida = Path(args.salida)
@@ -264,11 +326,162 @@ def cmd_hacer(args: argparse.Namespace) -> int:
         salida.parent.mkdir(parents=True, exist_ok=True)
         salida.write_text(texto, encoding="utf-8")
 
-    print(f"{salida}: mod \"{nombre}\" con {largo} bytes de parche "
-          f"({cambiados}/{n_colores} colores cambiados).")
+    print(f"{salida}: mod \"{nombre}\" con {largo * len(copias)} bytes de "
+          f"parche ({cambiados}/{n_colores} colores cambiados"
+          + (f", {len(copias)} copias del bloque" if len(copias) > 1 else "")
+          + ").")
     if cambiados == 0:
         print("OJO: no cambio ningun color. Ese efecto sobre esos colores no "
               "hace nada (gris sobre grises, tinte 1,1,1, etc.).")
+    print()
+    print("Verificar que de verdad SE VE, antes de darlo por bueno:")
+    print(f"  python tools/mods/paleta.py verificar {salida} "
+          f"--input tools/trace/inputs/to_name_done.csv --frame 900")
+    return 0
+
+
+# ------------------------------------------------------------------
+# verificar
+# ------------------------------------------------------------------
+# Un cambio de canal por debajo de esto no se nota mirando la pantalla,
+# menos todavia en un GBA escalado. El numero sale de un caso real: un
+# intercambio de rojo y azul sobre un fondo violeta oscuro movio el color
+# dominante de (74,0,66) a (66,0,74) -- 8 de 255 de diferencia, el 87% de
+# la pantalla, y el usuario no vio absolutamente nada (2026-12-09).
+DELTA_NOTABLE = 24
+
+
+def _medir(a: bytes, b: bytes) -> tuple[int, int, int, float, int]:
+    """(pixeles, distintos, notables, delta promedio, delta maximo)."""
+    n = len(a) // 3
+    distintos = 0
+    notables = 0
+    suma = 0
+    maxd = 0
+    for i in range(n):
+        pa = a[3 * i:3 * i + 3]
+        pb = b[3 * i:3 * i + 3]
+        d = max(abs(x - y) for x, y in zip(pa, pb))
+        if d:
+            distintos += 1
+        if d >= DELTA_NOTABLE:
+            notables += 1
+        suma += d
+        if d > maxd:
+            maxd = d
+    return n, distintos, notables, suma / n if n else 0.0, maxd
+
+
+def cmd_verificar(args: argparse.Namespace) -> int:
+    """Corre el juego con y sin el mod y compara el framebuffer.
+
+    POR QUE MIDE DOS COSAS Y NO UNA. "Cuantos pixeles cambiaron" no
+    alcanza: un mod puede cambiar el 95% de la pantalla y ser invisible si
+    cada pixel se movio dos tonos. Eso paso de verdad (2026-12-09): un
+    intercambio de rojo y azul sobre un fondo violeta oscuro dio 94,8% de
+    pixeles distintos y el usuario no vio nada, porque el color dominante
+    pasaba de (74,0,66) a (66,0,74).
+
+    Por eso lo que decide es el DELTA DE CANAL PROMEDIO sobre la pantalla
+    entera. Un mod que se ve da decenas sobre 255; uno invisible da menos
+    de 5 aunque "cambie" casi todo.
+    """
+    import os
+    import subprocess
+    import tempfile
+
+    exe = Path(args.exe)
+    if not exe.exists():
+        print(f"No esta {exe}. Compilar con: cmake --build build --target test_boot",
+              file=sys.stderr)
+        return 1
+    mod = Path(args.mod)
+    if not mod.exists():
+        print(f"No esta el mod {mod}", file=sys.stderr)
+        return 1
+
+    tmp = Path(tempfile.mkdtemp(prefix="paleta_verif_"))
+    salidas = {}
+    # "con" NO se puede usar como nombre de carpeta: en Windows CON, PRN,
+    # AUX y NUL son nombres de dispositivo reservados y mkdir falla con un
+    # "nombre de directorio no valido" que no se parece en nada a la causa.
+    for etiqueta, usar_mod in (("base", False), ("parchado", True)):
+        d = tmp / etiqueta
+        d.mkdir()
+        env = dict(os.environ)
+        env["BOOT_TRACE_OUT_DIR"] = str(d)
+        env["BOOT_TRACE_EVERY"] = str(args.frame)
+        env["BOOT_FRAME_LIMIT"] = str(args.frame + 50)
+        if args.input:
+            env["BOOT_INPUT_CSV"] = args.input
+        if usar_mod:
+            env["BOOT_MODS"] = str(mod)
+        else:
+            env.pop("BOOT_MODS", None)
+        print(f"  corriendo {etiqueta} ({args.frame + 50} frames)...")
+        subprocess.run([str(exe)], env=env, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=False)
+        f = d / f"frame{args.frame}_screen.bin"
+        if not f.exists():
+            print(f"No se genero {f}: el boot no llego al frame {args.frame}",
+                  file=sys.stderr)
+            return 1
+        salidas[etiqueta] = f
+
+    a = salidas["base"].read_bytes()
+    b = salidas["parchado"].read_bytes()
+    if len(a) != len(b):
+        print("los dos framebuffers tienen distinto tamano", file=sys.stderr)
+        return 1
+    n, distintos, notables, promedio, maxd = _medir(a, b)
+    pct_notables = 100.0 * notables / n if n else 0.0
+
+    print()
+    print(f"frame {args.frame}:")
+    print(f"  pixeles distintos            {distintos}/{n} "
+          f"({100 * distintos / n:.1f}%)")
+    print(f"  cambiados de forma NOTABLE   {notables}/{n} ({pct_notables:.1f}%)"
+          f"   <- lo que decide")
+    print(f"  delta de canal promedio      {promedio:.1f}/255")
+    print(f"  delta maximo                 {maxd}/255")
+    print()
+
+    # Lo que decide es cuanta PANTALLA cambio de forma notable, no el
+    # promedio ni la cuenta de pixeles distintos.
+    #
+    # El promedio no sirve porque mezcla dos cosas opuestas: "cambio
+    # poquito en todos lados" (invisible) y "cambio muchisimo en un
+    # rincon" (visible pero chico) pueden dar el mismo numero. El caso
+    # real que motivo esto daba 94,8% de pixeles distintos y 18,7 de
+    # promedio, y era invisible: casi todo el cambio eran 8/255 sobre el
+    # fondo. Medido asi da 1,8% de pantalla notable, que es la verdad.
+    if distintos == 0:
+        print("EL MOD NO HIZO NADA. Si la paleta esta repetida en la ROM, "
+              "puede que")
+        print("este parcheada la copia que el juego NO usa (correr `hacer` sin "
+              "--solo-una,")
+        print("que parchea todas). Si no, esa pantalla no usa esa paleta.")
+        return 1
+    for etiqueta in ("base", "parchado"):
+        print(f"  {salidas[etiqueta]}")
+    print("Mirarlo:")
+    print(f"  python tools/trace/screen_to_png.py {salidas['parchado']}")
+    print()
+    if pct_notables < 1.0:
+        print(f"NO SE VA A NOTAR. Solo el {pct_notables:.1f}% de la pantalla "
+              f"cambio de verdad;")
+        print("el resto se movio tan poco que no se distingue. Probar un "
+              "efecto mas")
+        print("fuerte (invertir) u otra paleta.")
+        return 1
+    if pct_notables < 10.0:
+        print(f"CAMBIA ALGO CHICO: el {pct_notables:.1f}% de la pantalla. "
+              f"Puede ser lo que")
+        print("se queria (un detalle, un boton) o puede ser que la paleta "
+              "grande de esta")
+        print("pantalla sea otra. Mirar el PNG antes de darlo por bueno.")
+        return 0
+    print(f"EL MOD SE VE: cambia el {pct_notables:.1f}% de la pantalla.")
     return 0
 
 
@@ -295,7 +508,21 @@ def main() -> int:
     h.add_argument("--salida", default="rom/sims_mods.txt")
     h.add_argument("--sobreescribir", action="store_true",
                    help="reemplaza el archivo en vez de agregar al final")
+    h.add_argument("--solo-una", dest="solo_una", action="store_true",
+                   help="parchea solo el offset pedido, no todas las copias "
+                        "del bloque en la ROM (por defecto se parchean todas, "
+                        "ver el comentario en cmd_hacer)")
     h.set_defaults(func=cmd_hacer)
+
+    v = sub.add_parser("verificar", help="corre el juego con y sin el mod y "
+                                         "dice si el cambio SE VE")
+    v.add_argument("mod", help="archivo de mod a verificar")
+    v.add_argument("--frame", type=int, default=900,
+                   help="frame a comparar (default 900 = pantalla de titulo)")
+    v.add_argument("--input", default="tools/trace/inputs/to_name_done.csv",
+                   help="CSV de entrada para llegar a esa pantalla")
+    v.add_argument("--exe", default="build/test_boot.exe")
+    v.set_defaults(func=cmd_verificar)
 
     args = ap.parse_args()
     if not ROM_PATH.exists():
