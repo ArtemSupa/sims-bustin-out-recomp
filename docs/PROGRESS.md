@@ -2,6 +2,41 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — Dos bugs del usuario: ventana que salta de monitor, y configuracion en dos archivos
+
+El usuario reporto los dos con la duda de si eran bugs. **Los dos lo eran.**
+
+**La ventana se iba a la otra pantalla al cerrar el menu.**
+`menu_apply_live()` recentraba la ventana en cada salida del menu, aunque no
+se hubiera cambiado nada -- y `SDL_WINDOWPOS_CENTERED` significa "monitor
+0", no "el que estas usando". Ahora solo se toca la ventana si el tamanio
+cambio de verdad, y se centra en el monitor donde ya esta.
+
+**La configuracion no se guardaba.** No era el guardado: eran DOS archivos.
+La ruta era relativa al directorio actual, asi que el `.bat` (que hace cd a
+la raiz) y el doble clic a `build\sims_play.exe` leian archivos distintos.
+Confirmado mirando el disco: habia uno en la raiz y otro en `build/`.
+
+Ahora **los archivos del jugador se derivan de la ruta de la ROM**, igual
+que el `.sav`, asi que no dependen de desde donde se lance. Los tres quedan
+juntos en `rom/`:
+
+```
+rom/baserom.sav        la partida
+rom/sims_config.ini    teclas y opciones
+rom/sims_cheats.txt    cheats
+```
+
+La configuracion vieja **se migra sola** la primera vez (se copia, no se
+mueve; la vieja se puede borrar). Verificado lanzando desde tres lugares
+distintos: los tres usan el mismo archivo.
+
+Y el juego ahora imprime la ruta absoluta al arrancar, para que "¿cual
+archivo esta usando?" no requiera mirar el disco.
+
+---
+
+
 ## (2026-12-08) — CONFIRMADO: el cheat de dinero infinito funciona
 
 El usuario: *"probe y si estaba el dinero infinito, aunque gastara no

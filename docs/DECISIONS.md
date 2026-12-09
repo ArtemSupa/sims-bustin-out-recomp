@@ -2,6 +2,75 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — Dos bugs reportados por el usuario: la ventana saltaba de monitor y la configuración se guardaba en dos lados
+
+El usuario reporto dos cosas con la duda honesta de si eran bugs. **Las dos
+lo eran.**
+
+### 1. "Cierro el menu con Escape y la ventana se va a mi otra pantalla"
+
+`menu_apply_live()` hacia, cada vez que se cerraba el menu:
+
+```c
+SDL_SetWindowSize(...);
+SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+```
+
+Dos errores juntos. Uno: redimensionaba y recentraba **aunque no se hubiera
+cambiado nada**. Dos, el que se veia: `SDL_WINDOWPOS_CENTERED` significa
+"centrada en el monitor 0", no en el que uno esta usando. Con dos pantallas,
+la ventana se mudaba al monitor primario cada vez.
+
+Ahora solo se toca la ventana si el tamanio **cambio de verdad**, y cuando
+hay que recentrar se usa `SDL_WINDOWPOS_CENTERED_DISPLAY` con el monitor
+donde la ventana ya esta. Si no cambio nada, no se la mueve: donde la puso
+el usuario es donde tiene que quedarse.
+
+### 2. "Configure los botones, cerre, volvi a abrir y estaban los de fabrica"
+
+No era un bug de guardado: **eran dos archivos distintos**. Confirmado
+mirando el disco, habia dos:
+
+```
+build/sims_config.ini   Dec 9 00:06
+sims_config.ini         Dec 9 17:20
+```
+
+La ruta por defecto era relativa al **directorio actual**. Lanzando con
+`tools\jugar_y_grabar.bat` (que hace `cd` a la raiz del repo) se leia uno;
+con doble clic a `build\sims_play.exe` se leia otro. El usuario configuro
+en uno y volvio a abrir leyendo el otro.
+
+**Ahora los archivos del jugador se derivan de la ruta de la ROM**, igual
+que el `.sav`: la ROM esta donde esta, no importa desde donde se lance. Y de
+paso los tres (`.sav`, configuracion y cheats) quedan juntos.
+
+Alternativas descartadas:
+
+- **Al lado del ejecutable** (`SDL_GetBasePath`): el ejecutable vive en
+  `build/`, que es un directorio de artefactos y se borra al limpiar. La
+  configuracion del jugador no puede vivir ahi.
+- **Un directorio de datos del sistema** (`SDL_GetPrefPath`,
+  `%APPDATA%`): es lo convencional para un juego publicado, pero estos
+  archivos estan pensados para **editarse a mano**, y esconderlos en
+  AppData va en contra de eso.
+
+### Migrar, no solo cambiar de lugar
+
+La primera version de este arreglo usaba el archivo viejo donde estuviera.
+Eso no resolvia nada: seguia habiendo dos segun desde donde se lanzara. La
+version que quedo lo **copia una vez** al lugar nuevo y de ahi en mas usa
+ese, asi los dos caminos convergen. El viejo queda y se puede borrar.
+
+Verificado lanzando desde tres lugares distintos (raiz del repo, otro
+directorio, y `build/`): los tres usan el mismo archivo.
+
+### Y que no vuelva a pasar desapercibido
+
+El juego ahora imprime **la ruta absoluta** del archivo de configuracion al
+arrancar. La duda "¿cual archivo esta usando?" no deberia requerir mirar el
+disco.
+
 ## 2026-12-08 — El cheat funciona, pero apagarlo no se encontraba (y apagarlo no deshace)
 
 El usuario confirmo que el codigo GameShark **funciona**: *"si estaba el

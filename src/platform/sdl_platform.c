@@ -40,6 +40,22 @@ static uint64_t g_next_frame_perf = 0;
  * alguna esta puesta, la del archivo se ignora para ese campo. */
 static Config g_cfg;
 static char g_cfg_path[1024];
+
+/* Directorio donde viven los archivos del jugador (configuracion, cheats).
+ * Se deriva de la ruta de la ROM, igual que el .sav.
+ *
+ * POR QUE NO EL DIRECTORIO ACTUAL, que es lo que se hacia antes: dependia
+ * de COMO se lanzara el juego. Abriendo con el .bat (que hace cd a la raiz
+ * del repo) se leia un archivo, y con doble clic al .exe se leia otro, en
+ * build/. El usuario configuro sus botones, cerro, volvio a abrir y estaban
+ * los de fabrica -- y no era un bug de guardado, eran dos archivos
+ * distintos (2026-12-08).
+ *
+ * Derivarlo de la ROM lo hace deterministico: la ROM esta donde esta, no
+ * importa desde donde se lance. Y de paso los tres archivos del jugador
+ * (.sav, configuracion y cheats) quedan juntos. */
+static char g_data_dir[1024];
+
 static SDL_Scancode g_binding[CFG_BUTTON_COUNT];
 static SDL_Scancode g_hotkey[CFG_HOTKEY_COUNT];
 static Menu g_menu;
@@ -72,10 +88,74 @@ static void config_apply_bindings(void) {
     }
 }
 
+static void data_dir_from_rom(const char *rom_path) {
+    snprintf(g_data_dir, sizeof(g_data_dir), "%s", rom_path ? rom_path : "");
+    char *slash = strrchr(g_data_dir, '/');
+    char *backslash = strrchr(g_data_dir, (char)92);
+    char *sep = slash;
+    if (!sep || (backslash && backslash > sep)) { sep = backslash; }
+    if (sep) {
+        sep[1] = 0;   /* se queda el separador: "rom/" */
+    } else {
+        g_data_dir[0] = 0;  /* la ROM esta en el directorio actual */
+    }
+}
+
+/* Arma la ruta de un archivo del jugador, respetando el override. */
+static void data_path(char *out, size_t out_size, const char *env_name,
+                      const char *nombre) {
+    const char *env = getenv(env_name);
+    if (env && env[0]) {
+        snprintf(out, out_size, "%s", env);
+        return;
+    }
+    snprintf(out, out_size, "%s%s", g_data_dir, nombre);
+}
+
+/* Si el archivo no esta en el lugar nuevo pero SI en el directorio actual
+ * (donde lo dejaban las versiones anteriores), se COPIA al lugar nuevo y se
+ * sigue usando el nuevo.
+ *
+ * Copiar, y no "usar el viejo donde esta": si se usara el viejo, el
+ * problema seguiria -- lanzando desde la raiz se leeria uno y desde otro
+ * lado otro, que es justamente lo que el usuario sufrio. Migrar una vez
+ * hace que los dos caminos converjan. El archivo viejo queda donde estaba
+ * y se puede borrar. */
+static void migrar_legado(const char *destino, const char *nombre) {
+    FILE *f = fopen(destino, "rb");
+    if (f) { fclose(f); return; }          /* ya existe en el lugar nuevo */
+    FILE *viejo = fopen(nombre, "rb");
+    if (!viejo) { return; }                /* no hay nada que migrar */
+
+    FILE *nuevo = fopen(destino, "wb");
+    if (!nuevo) {
+        fclose(viejo);
+        fprintf(stderr, "config: hay un %s viejo pero no se pudo copiar a %s\n",
+                nombre, destino);
+        return;
+    }
+    char buf[4096];
+    size_t n;
+    int bad = 0;
+    while ((n = fread(buf, 1, sizeof(buf), viejo)) > 0) {
+        if (fwrite(buf, 1, n, nuevo) != n) { bad = 1; break; }
+    }
+    if (ferror(viejo)) { bad = 1; }
+    fclose(viejo);
+    if (fflush(nuevo) != 0) { bad = 1; }
+    if (fclose(nuevo) != 0) { bad = 1; }
+    if (bad) {
+        fprintf(stderr, "config: fallo al copiar %s a %s\n", nombre, destino);
+        remove(destino);
+        return;
+    }
+    fprintf(stderr, "config: se migro %s a %s (el viejo se puede borrar)\n",
+            nombre, destino);
+}
+
 static void config_open(void) {
-    const char *env = getenv("SIMS_CONFIG");
-    snprintf(g_cfg_path, sizeof(g_cfg_path), "%s",
-             (env && env[0]) ? env : "sims_config.ini");
+    data_path(g_cfg_path, sizeof(g_cfg_path), "SIMS_CONFIG", "sims_config.ini");
+    migrar_legado(g_cfg_path, "sims_config.ini");
 
     config_defaults(&g_cfg);
     int r = config_load(&g_cfg, g_cfg_path);
@@ -94,7 +174,8 @@ static void config_open(void) {
                         "los valores por defecto\n", g_cfg_path);
     }
     config_apply_bindings();
-    fprintf(stderr, "config: ESC durante el juego abre el menu\n");
+    fprintf(stderr, "config: %s\n", g_cfg_path);
+    fprintf(stderr, "config: ESC abre el menu, F9 prende/apaga los cheats\n");
 }
 
 static void config_persist(void) {
@@ -128,9 +209,8 @@ static const MenuCheats CHEATS_PARA_EL_MENU = {
 };
 
 static void cheats_open(void) {
-    const char *env = getenv("SIMS_CHEATS");
-    snprintf(g_cheats_path, sizeof(g_cheats_path), "%s",
-             (env && env[0]) ? env : "sims_cheats.txt");
+    data_path(g_cheats_path, sizeof(g_cheats_path), "SIMS_CHEATS", "sims_cheats.txt");
+    migrar_legado(g_cheats_path, "sims_cheats.txt");
 
     cheat_reset();
     int n = cheat_load_file(g_cheats_path);
@@ -599,6 +679,7 @@ void platform_init(const char *window_title, const char *rom_path) {
         fprintf(stderr, "platform_init: SDL_Init fallo: %s\n", SDL_GetError());
         exit(1);
     }
+    data_dir_from_rom(rom_path);
     config_open();
     menu_init(&g_menu);
     cheats_open();
@@ -707,14 +788,38 @@ static void menu_apply_live(void) {
     config_apply_bindings();
 
     if (g_window) {
-        SDL_SetWindowFullscreen(g_window,
-            g_cfg.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        int fs_ahora = (SDL_GetWindowFlags(g_window) &
+                        SDL_WINDOW_FULLSCREEN_DESKTOP) ? 1 : 0;
+        if (fs_ahora != g_cfg.fullscreen) {
+            SDL_SetWindowFullscreen(g_window,
+                g_cfg.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        }
         if (!g_cfg.fullscreen) {
-            SDL_SetWindowSize(g_window,
-                              GBA_SCREEN_WIDTH * g_cfg.scale,
-                              GBA_SCREEN_HEIGHT * g_cfg.scale);
-            SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED,
-                                  SDL_WINDOWPOS_CENTERED);
+            /* Solo se toca la ventana si la escala CAMBIO de verdad. Antes
+             * se la redimensionaba y recentraba en cada salida del menu,
+             * aunque no se hubiera cambiado nada.
+             *
+             * Y recentrar era peor: SDL_WINDOWPOS_CENTERED significa
+             * "centrada en el monitor 0", no en el que uno esta usando, asi
+             * que con dos pantallas la ventana SE IBA A LA OTRA cada vez que
+             * se cerraba el menu. El usuario lo reporto (2026-12-08).
+             *
+             * Ahora, cuando hay que redimensionar, se centra en el monitor
+             * donde la ventana ya esta; y si no hay que redimensionar, no se
+             * la mueve en absoluto -- donde la puso el usuario es donde
+             * tiene que quedarse. */
+            int w = 0, h = 0;
+            SDL_GetWindowSize(g_window, &w, &h);
+            int w_quiere = GBA_SCREEN_WIDTH * g_cfg.scale;
+            int h_quiere = GBA_SCREEN_HEIGHT * g_cfg.scale;
+            if (w != w_quiere || h != h_quiere) {
+                SDL_SetWindowSize(g_window, w_quiere, h_quiere);
+                int disp = SDL_GetWindowDisplayIndex(g_window);
+                if (disp < 0) { disp = 0; }
+                SDL_SetWindowPosition(g_window,
+                                      SDL_WINDOWPOS_CENTERED_DISPLAY(disp),
+                                      SDL_WINDOWPOS_CENTERED_DISPLAY(disp));
+            }
         }
     }
 
