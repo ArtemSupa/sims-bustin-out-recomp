@@ -51,3 +51,7 @@ sims_cheats.txt
 
 # Capturas de pantalla (F12).
 captura_*.bmp
+
+# Volcados de RAM (F11) y el estado del buscador de memoria.
+volcado_*.bin
+busqueda.json

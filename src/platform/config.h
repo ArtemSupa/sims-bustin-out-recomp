@@ -32,12 +32,13 @@ enum {
 /* Teclas que NO son botones del GBA: acciones del emulador. Van aparte de
  * los botones a proposito, para que la lista de botones siga siendo
  * exactamente la del GBA y en el mismo orden que los CSV de input. */
-#define CFG_HOTKEY_COUNT 4
+#define CFG_HOTKEY_COUNT 5
 enum {
     CFG_HK_MENU = 0,    /* abrir el menu */
     CFG_HK_TURBO,       /* mantener apretada para acelerar */
     CFG_HK_PAUSE,       /* pausar / reanudar */
-    CFG_HK_SCREENSHOT   /* guardar una captura */
+    CFG_HK_SCREENSHOT,  /* guardar una captura */
+    CFG_HK_RAMDUMP      /* volcar la RAM, para buscar direcciones de cheat */
 };
 
 typedef struct {

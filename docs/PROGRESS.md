@@ -2,6 +2,46 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-08) — Buscador de memoria y codigos GameShark
+
+El usuario pidio el buscador y paso un codigo real: *"Dinero ilimitado
+(GameShark): 13003954 0000FFFF"*.
+
+**Los codigos GameShark ahora se pegan tal cual** en `sims_cheats.txt`. Ese
+se decodifica como "escribir 0xFFFF de 16 bits en 0x03003954". Soportados
+los tres tipos de escritura directa (0 = 8 bits, 1 = 16, 2 = 32); los
+**cifrados** (v3) se rechazan solos porque su direccion no cae en RAM.
+
+**El buscador de memoria** esta partido en dos:
+
+- En el juego, **F11** vuelca la RAM a `volcado_NNN.bin` (EWRAM + IWRAM,
+  crudo). Funciona tambien **en pausa**, que es cuando mas sirve.
+- `tools/analysis/buscar_memoria.py` compara volcados y filtra, guardando
+  el estado en `busqueda.json`.
+
+Dos caminos: si se ve el numero, `--valor N` en cada pasada; si no (una
+barra de energia), `--todo` y despues alternar `--bajo` / `--subio` /
+`--igual`, que es lo que descarta rapido.
+
+Verificado con una busqueda completa sobre IWRAM real con un valor
+escondido entre ruido: **147.456 -> 4.077 -> 1**, la correcta, con la
+direccion verdadera comprobada presente despues de cada filtro.
+
+**Sobre el codigo del usuario:** en un volcado real al frame 400,
+`0x03003954` esta en cero junto con toda esa zona (el juego no la poblo
+todavia). No confirma ni desmiente; eso se sabe jugando.
+
+### Proximos pasos
+
+Sin crashes conocidos pendientes. Abierto: mods (la capa de overlay de ROM
+es natural porque todas las lecturas pasan por el bus; lo caro es el
+analisis de donde esta cada cosa), exportar a otras plataformas (Fase 6,
+Emscripten parece lo mas valioso), las ~130 funciones que la partida real
+interpreta, los despachos a la zona de pila de IWRAM, y el alpha blending.
+
+---
+
+
 ## (2026-12-08) — Cheats
 
 El usuario pregunto si se podian agregar. Si, y encaja natural: todos los

@@ -53,6 +53,11 @@ int cheat_set_enabled(int index, int enabled);
 /* Agrega un cheat vacio y devuelve su indice, o -1 si no hay lugar. */
 int cheat_add(const char *name, int enabled);
 
+/* Interpreta un codigo GameShark de dos palabras ("13003954", "0000FFFF")
+ * y lo deja en `*out`. Devuelve 1 si el tipo es uno de los de escritura
+ * directa y la direccion es RAM; 0 si no. */
+int cheat_parse_gameshark(uint32_t word1, uint32_t word2, CheatPoke *out);
+
 /* Le agrega una escritura al cheat `index`. Devuelve 1 si se agrego, 0 si
  * la direccion no es RAM escribible o el ancho no es 8/16/32, -1 si el
  * indice es invalido o ya no entran mas. */
@@ -87,6 +92,24 @@ uint64_t cheat_pokes_applied(void);
  * convencion universal de los cheats de consola. El VALOR se lee en
  * decimal salvo que lleve `0x` adelante o `h` atras, porque un "999999"
  * de dinero se escribe en decimal y un "0xFF" de un contador no.
+ *
+ * Tambien se aceptan CODIGOS GAMESHARK tal cual se publican, en una linea
+ * de dos palabras hexadecimales:
+ *
+ *     [Dinero ilimitado]
+ *     activo = 1
+ *     13003954 0000FFFF
+ *
+ * Formato de GameShark Advance: el primer digito es el tipo (0 = escribir
+ * 8 bits, 1 = 16 bits, 2 = 32 bits), los 7 que siguen son la direccion, y
+ * la segunda palabra es el valor. Ese ejemplo es "escribir 0xFFFF de 16
+ * bits en 0x03003954".
+ *
+ * Limitacion importante: muchos codigos de GBA publicados estan CIFRADOS
+ * (GameShark Advance v3 / Action Replay v3) y no se pueden usar asi. Se
+ * reconocen porque su direccion no cae en ninguna region de RAM; en ese
+ * caso el cheat se rechaza con un aviso que lo dice, en vez de escribir en
+ * cualquier lado.
  *
  * Mismo criterio de robustez que la configuracion: una linea mal escrita
  * se ignora con un aviso y el resto del archivo se sigue leyendo. */

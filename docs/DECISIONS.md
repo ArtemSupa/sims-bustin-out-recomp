@@ -2,6 +2,88 @@
 
 Registro de decisiones de arquitectura: fecha, decisión, motivo, alternativas descartadas.
 
+## 2026-12-08 — Buscador de memoria y códigos GameShark
+
+El usuario pidio el buscador de memoria y de paso paso un codigo real para
+este juego: *"Dinero ilimitado (GameShark): 13003954 0000FFFF"*.
+
+### El código se puede usar tal cual, y eso vale implementarlo
+
+Decodificado con el formato de GameShark Advance:
+
+```
+1 3003954   0000FFFF
+│ │         └─ valor: 0xFFFF
+│ └─ direccion: 0x03003954 (IWRAM)
+└─ tipo 1 = escritura de 16 bits
+```
+
+O sea que el motor ya sabia hacer eso; lo unico que faltaba era aceptar el
+formato. Ahora una linea de dos palabras hexadecimales dentro de un cheat
+se interpreta como codigo GameShark, con los tres tipos de escritura
+directa (0 = 8 bits, 1 = 16, 2 = 32).
+
+**Los codigos CIFRADOS (GameShark/Action Replay v3) no se soportan**, y se
+reconocen solos: su direccion no cae en ninguna region de RAM, asi que el
+cheat se rechaza con un aviso que lo dice en vez de escribir al azar. Los
+demas tipos de codigo (condicionales, "slide", enganches) necesitarian un
+interprete de codigos entero y tampoco estan.
+
+### El buscador: la mitad en el juego, la mitad en un script
+
+El problema de los cheats nunca fue aplicarlos: es **saber que direccion
+tocar**. La tecnica clasica (la de Cheat Engine) es volcar la RAM, hacer
+que el valor cambie, volcar de nuevo y quedarse con lo que cambio como
+corresponde.
+
+Se partio en dos a proposito:
+
+- **En el juego** (`F11`): escribe `volcado_NNN.bin` con los 256 KB de
+  EWRAM seguidos de los 32 KB de IWRAM, crudos y sin encabezado. Formato
+  deliberadamente tonto para que cualquier script lo lea. Se lee **por el
+  bus**, igual que el juego, asi que lo volcado es exactamente lo que el
+  juego ve.
+- **Afuera** (`tools/analysis/buscar_memoria.py`): compara volcados y
+  filtra. Es analisis, y asi queda reproducible y fuera del binario, que es
+  el criterio del repo.
+
+La tecla tambien funciona **en pausa**, que es cuando mas sirve: el numero
+que se ve en pantalla es exactamente el que esta en la RAM en ese momento.
+
+### Dos caminos, segun se vea el número o no
+
+El que se ve (dinero): `--valor 2500`, gastar, `--valor 2300`, repetir.
+
+El que no se ve (una barra): `--todo`, dejar que baje, `--bajo`, quedarse
+quieto, `--igual`. **Alternar filtros es lo que descarta rapido**, y por eso
+estan los cuatro (`--bajo`, `--subio`, `--cambio`, `--igual`) y no solo el
+de igualdad.
+
+Por defecto se buscan los tres anchos (8, 16 y 32) a la vez: un contador de
+16 bits leido como 32 no se encuentra nunca, y obligar a adivinar el ancho
+de entrada es la forma mas facil de que la busqueda no de nada sin que se
+sepa por que.
+
+### Verificado con una búsqueda completa
+
+Con dos volcados construidos sobre IWRAM real y un valor conocido
+escondido entre ruido que tambien cambia:
+
+```
+pasada 1  --todo --ancho 16   147.456 candidatas
+pasada 2  --bajo                4.077 candidatas
+pasada 3  --igual                   1 candidata  -> la correcta
+```
+
+Y la direccion verdadera se verifico presente en la lista despues de cada
+filtro, no solo al final.
+
+### Sobre el código del usuario
+
+En un volcado real de IWRAM al frame 400, `0x03003954` esta en cero junto
+con toda esa zona: el juego todavia no la poblo. **No confirma ni desmiente
+el codigo** -- eso se sabe jugando. Queda dicho asi y no como "anda".
+
 ## 2026-12-08 — Motor de cheats: escrituras por frame, con la validación que evita confundir un typo con un bug del emulador
 
 El usuario pregunto si se podian agregar cheats. En esta arquitectura es de

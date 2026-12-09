@@ -144,10 +144,16 @@ static void cheats_open(void) {
     } else if (n < 0) {
         fprintf(stderr, "cheats: %s existe pero no se pudo leer\n", g_cheats_path);
     }
-    /* Si no hay archivo no se crea uno: un archivo de cheats vacio no le
-     * dice nada a nadie, y el menu ya muestra que no hay ninguno. El
-     * formato esta documentado en src/runtime/cheat.h y en el archivo que
-     * se escribe al prender el primero. */
+    else {
+        /* No hay archivo: se escribe uno con solo los comentarios que
+         * explican el formato. Un archivo que no existe es un archivo que
+         * el usuario no sabe que puede escribir, y el formato de los
+         * cheats no se adivina. */
+        if (cheat_save_file(g_cheats_path) == 1) {
+            fprintf(stderr, "cheats: creado %s (vacio, con el formato "
+                            "explicado adentro)\n", g_cheats_path);
+        }
+    }
     menu_set_cheats(&CHEATS_PARA_EL_MENU);
 }
 
@@ -164,8 +170,59 @@ static void cheats_report(void) {
 }
 
 static void cheats_persist(void) {
-    if (cheat_count() > 0 && cheat_save_file(g_cheats_path) < 0) {
+    if (cheat_save_file(g_cheats_path) < 0) {
         fprintf(stderr, "cheats: no se pudo escribir %s\n", g_cheats_path);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Volcado de RAM (para buscar direcciones de cheat)                   */
+/* ------------------------------------------------------------------ */
+/* El problema de los cheats no es aplicarlos, es SABER QUE DIRECCION
+ * tocar. La forma clasica de averiguarlo es la de Cheat Engine: volcar la
+ * RAM, hacer que el valor cambie dentro del juego, volcar de nuevo, y
+ * quedarse con las direcciones que cambiaron como corresponde. Repitiendo
+ * eso tres o cuatro veces quedan una o dos candidatas.
+ *
+ * Aca esta la mitad que necesita estar en el juego: una tecla que escribe
+ * la RAM entera a un archivo. La otra mitad -- comparar volcados y filtrar
+ * -- vive en tools/analysis/buscar_memoria.py, porque es analisis y asi
+ * queda reproducible y fuera del binario.
+ *
+ * Formato, a proposito lo mas tonto posible para que cualquier script
+ * pueda leerlo: los 256 KB de EWRAM seguidos de los 32 KB de IWRAM, sin
+ * encabezado. Son las dos regiones donde un juego guarda sus variables.
+ * 288 KB por volcado es nada. */
+#define RAMDUMP_EWRAM_BASE UINT32_C(0x02000000)
+#define RAMDUMP_EWRAM_SIZE UINT32_C(0x00040000)
+#define RAMDUMP_IWRAM_BASE UINT32_C(0x03000000)
+#define RAMDUMP_IWRAM_SIZE UINT32_C(0x00008000)
+
+static int g_dump_count = 0;
+
+static void ramdump_save(void) {
+    char nombre[64];
+    snprintf(nombre, sizeof(nombre), "volcado_%03d.bin", ++g_dump_count);
+    FILE *f = fopen(nombre, "wb");
+    if (!f) {
+        fprintf(stderr, "volcado: no se pudo crear %s\n", nombre);
+        return;
+    }
+    /* Se lee por el bus, igual que el juego: asi lo que se vuelca es
+     * exactamente lo que el juego ve, incluidos los espejos. */
+    for (uint32_t i = 0; i < RAMDUMP_EWRAM_SIZE; i++) {
+        fputc(mem_read8(RAMDUMP_EWRAM_BASE + i), f);
+    }
+    for (uint32_t i = 0; i < RAMDUMP_IWRAM_SIZE; i++) {
+        fputc(mem_read8(RAMDUMP_IWRAM_BASE + i), f);
+    }
+    int bad = (fflush(f) != 0);
+    if (fclose(f) != 0) { bad = 1; }
+    if (bad) {
+        fprintf(stderr, "volcado: fallo al escribir %s\n", nombre);
+    } else {
+        fprintf(stderr, "volcado: %s  (EWRAM+IWRAM; comparalos con "
+                        "tools/analysis/buscar_memoria.py)\n", nombre);
     }
 }
 
@@ -833,6 +890,7 @@ void platform_present_and_poll(CpuState *cpu) {
     SDL_Event event;
     int abrir_menu = 0;
     int pedir_captura = 0;
+    int pedir_volcado = 0;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_QUIT) {
             /* La partida PRIMERO: si algo de abajo falla, lo que no se
@@ -853,6 +911,8 @@ void platform_present_and_poll(CpuState *cpu) {
                 g_paused = !g_paused;
             } else if (sc == g_hotkey[CFG_HK_SCREENSHOT]) {
                 pedir_captura = 1;
+            } else if (sc == g_hotkey[CFG_HK_RAMDUMP]) {
+                pedir_volcado = 1;
             }
         }
     }
@@ -890,6 +950,9 @@ void platform_present_and_poll(CpuState *cpu) {
     if (pedir_captura) {
         screenshot_save((const uint32_t *)rgb);
     }
+    if (pedir_volcado) {
+        ramdump_save();
+    }
 
     /* Pausa: se queda dando vueltas presentando el mismo frame. El juego no
      * avanza porque este hook no vuelve, igual que con el menu. */
@@ -910,6 +973,10 @@ void platform_present_and_poll(CpuState *cpu) {
                     abrir_menu = 1;
                 } else if (sc == g_hotkey[CFG_HK_SCREENSHOT]) {
                     screenshot_save((const uint32_t *)rgb);
+                } else if (sc == g_hotkey[CFG_HK_RAMDUMP]) {
+                    /* Volcar EN PAUSA es lo mas util: el valor que se ve en
+                     * pantalla es exactamente el que esta en la RAM. */
+                    ramdump_save();
                 }
             }
         }

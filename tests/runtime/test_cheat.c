@@ -237,6 +237,81 @@ int main(void) {
         CHECK("y \"activo\" invalido lo deja apagado", cheat_at(1)->enabled, 0);
     }
 
+    /* --- Codigos GameShark pegados tal cual. El usuario los va a sacar de
+     * internet en ese formato, no traducidos a mano. --- */
+    {
+        CheatPoke pk;
+
+        /* El codigo REAL que paso el usuario para este juego:
+         * "Dinero ilimitado (GameShark): 13003954 0000FFFF".
+         * Tipo 1 = 16 bits, direccion 0x03003954 (IWRAM), valor 0xFFFF. */
+        CHECK("el codigo real del usuario se interpreta",
+              cheat_parse_gameshark(0x13003954u, 0x0000FFFFu, &pk), 1);
+        CHECK("  direccion", pk.address, 0x03003954u);
+        CHECK("  valor",     pk.value,   0xFFFFu);
+        CHECK("  ancho",     pk.width,   16);
+
+        /* Los otros dos tipos de escritura directa. */
+        CHECK("tipo 0 = 8 bits",
+              cheat_parse_gameshark(0x02003000u, 0x000000ABu, &pk), 1);
+        CHECK("  ancho 8", pk.width, 8);
+        CHECK("  y solo el byte bajo del valor", pk.value, 0xABu);
+
+        CHECK("tipo 2 = 32 bits",
+              cheat_parse_gameshark(0x22003000u, 0x12345678u, &pk), 1);
+        CHECK("  ancho 32", pk.width, 32);
+        CHECK("  valor entero", pk.value, 0x12345678u);
+
+        /* Un tipo que no es de escritura directa (condicionales, slides)
+         * necesitaria un interprete de codigos entero: se rechaza en vez
+         * de escribir cualquier cosa. */
+        CHECK("un tipo no soportado se rechaza",
+              cheat_parse_gameshark(0x82003000u, 1u, &pk), 0);
+
+        /* Un codigo CIFRADO se reconoce porque su direccion no es RAM.
+         * Rechazarlo es lo correcto: aplicarlo escribiria al azar. */
+        CHECK("un codigo cifrado (direccion que no es RAM) se rechaza",
+              cheat_parse_gameshark(0x1A3F7C21u, 0xDEADBEEFu, &pk), 0);
+    }
+
+    /* --- Y pegados en el archivo, mezclados con el formato propio. --- */
+    {
+        write_file(
+            "[Dinero ilimitado]\n"
+            "activo = 1\n"
+            "13003954 0000FFFF\n"
+            "\n"
+            "[Mezclado]\n"
+            "activo = 1\n"
+            "02003000:8 = 5\n"          /* formato propio */
+            "22003004 000003E7\n"       /* GameShark, 32 bits */
+            "1A3F7C21 DEADBEEF\n"       /* cifrado: se rechaza */
+            "0200300A:16 = 9\n");       /* y esta ultima tiene que entrar */
+
+        cheat_reset();
+        CHECK("se leen los dos", cheat_load_file(PATH), 2);
+
+        CHECK("el codigo del usuario entro", cheat_at(0)->poke_count, 1);
+        CHECK("  direccion", cheat_at(0)->pokes[0].address, 0x03003954u);
+        CHECK("  valor",     cheat_at(0)->pokes[0].value, 0xFFFFu);
+        CHECK("  ancho",     cheat_at(0)->pokes[0].width, 16);
+        CHECK("y quedo activo", cheat_at(0)->enabled, 1);
+
+        CHECK("el mezclado tomo las tres buenas y rechazo la cifrada",
+              cheat_at(1)->poke_count, 3);
+        CHECK("  la propia",      cheat_at(1)->pokes[0].address, 0x02003000u);
+        CHECK("  el GameShark",   cheat_at(1)->pokes[1].address, 0x02003004u);
+        CHECK("  con su valor",   cheat_at(1)->pokes[1].value, 999u);
+        CHECK("  y la ultima, o sea que nada corto la lectura",
+              cheat_at(1)->pokes[2].address, 0x0200300Au);
+
+        /* Y de verdad escribe lo que dice el codigo. */
+        mem_write16(0x03003954u, 0);
+        cheat_apply();
+        CHECK("el cheat del usuario escribe 0xFFFF en 0x03003954",
+              mem_read16(0x03003954u), 0xFFFFu);
+    }
+
     /* --- Cargar NO vacia la lista: se puede apilar mas de un archivo. --- */
     {
         write_file("[Uno]\nactivo = 1\n0x02002000:8 = 1\n");
@@ -256,8 +331,9 @@ int main(void) {
                "y 32 bits sin pisar vecinos, aplicadas en CADA frame (que es "
                "lo que las hace servir), prendido/apagado, rechazo de la ROM "
                "y de los registros de I/O, round-trip por archivo, y "
-               "tolerancia a un archivo editado a mano sin que un error corte "
-               "la lectura del resto\n");
+               "codigos GameShark pegados tal cual (con los cifrados "
+               "rechazados por su direccion), y tolerancia a un archivo "
+               "editado a mano sin que un error corte la lectura del resto\n");
         return 0;
     }
     printf("%d test(s) fallaron\n", g_failures);

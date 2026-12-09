@@ -63,6 +63,31 @@ int cheat_add(const char *name, int enabled) {
     return g_count++;
 }
 
+int cheat_parse_gameshark(uint32_t word1, uint32_t word2, CheatPoke *out) {
+    /* GameShark Advance: el digito mas alto de la primera palabra es el
+     * tipo y los otros siete son la direccion. Solo se aceptan los tres
+     * tipos de escritura directa de un valor constante; los demas (los
+     * condicionales, los de "slide", los de enganche) necesitarian un
+     * interprete de codigos entero y no existen todavia. */
+    uint32_t tipo = word1 >> 28;
+    uint32_t dir = word1 & UINT32_C(0x0FFFFFFF);
+    uint8_t ancho;
+    uint32_t valor;
+    switch (tipo) {
+    case 0: ancho = 8;  valor = word2 & UINT32_C(0xFF); break;
+    case 1: ancho = 16; valor = word2 & UINT32_C(0xFFFF); break;
+    case 2: ancho = 32; valor = word2; break;
+    default: return 0;
+    }
+    if (!address_is_writable_ram(dir)) {
+        return 0;
+    }
+    out->address = dir;
+    out->value = valor;
+    out->width = ancho;
+    return 1;
+}
+
 int cheat_add_poke(int index, uint32_t address, uint32_t value, uint8_t width) {
     if (index < 0 || index >= g_count) {
         return -1;
@@ -216,8 +241,33 @@ int cheat_load_file(const char *path) {
 
         char *eq = strchr(buf, '=');
         if (!eq) {
+            /* Sin '=': puede ser un codigo GameShark de dos palabras. */
+            uint32_t w1 = 0, w2 = 0;
+            char extra[8];
+            if (sscanf(buf, "%8x %8x %7s", &w1, &w2, extra) == 2) {
+                if (actual < 0) {
+                    fprintf(stderr, "cheats: linea %d: hay un codigo antes del "
+                                    "primer [nombre] -- se ignora\n", linea);
+                    continue;
+                }
+                CheatPoke pk;
+                if (!cheat_parse_gameshark(w1, w2, &pk)) {
+                    fprintf(stderr, "cheats: linea %d: \"%08X %08X\" no es un "
+                                    "codigo que se pueda usar. Si su direccion "
+                                    "no cae en RAM, lo mas probable es que este "
+                                    "CIFRADO (GameShark/Action Replay v3), que "
+                                    "todavia no se soporta\n", linea, w1, w2);
+                    continue;
+                }
+                if (cheat_add_poke(actual, pk.address, pk.value, pk.width) != 1) {
+                    fprintf(stderr, "cheats: linea %d: no se pudo agregar el "
+                                    "codigo\n", linea);
+                }
+                continue;
+            }
             fprintf(stderr, "cheats: linea %d: no es ni [nombre] ni "
-                            "\"direccion:ancho = valor\" -- se ignora\n", linea);
+                            "\"direccion:ancho = valor\" ni un codigo "
+                            "GameShark -- se ignora\n", linea);
             continue;
         }
         *eq = '\0';
@@ -308,6 +358,12 @@ int cheat_save_file(const char *path) {
     fprintf(f, "# El VALOR se lee en decimal, salvo que lleve 0x adelante o h\n");
     fprintf(f, "# atras. Asi el dinero se escribe 999999 y un contador 0xFF,\n");
     fprintf(f, "# cada uno como uno espera.\n");
+    fprintf(f, "#\n");
+    fprintf(f, "# Tambien se aceptan codigos GameShark tal cual, en una\n");
+    fprintf(f, "# linea de dos palabras:  13003954 0000FFFF\n");
+    fprintf(f, "# (tipo 1 = 16 bits, direccion 0x03003954, valor 0xFFFF).\n");
+    fprintf(f, "# Los codigos CIFRADOS (GameShark v3) no se soportan: se\n");
+    fprintf(f, "# reconocen porque su direccion no cae en RAM.\n");
     fprintf(f, "#\n");
     fprintf(f, "# Las escrituras se aplican UNA VEZ POR FRAME, que es como\n");
     fprintf(f, "# funcionan los cheats de verdad: el juego recalcula sus\n");
