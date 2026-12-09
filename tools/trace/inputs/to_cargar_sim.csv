@@ -1,0 +1,38 @@
+# Llega AL JUEGO DE VERDAD: titulo -> menu principal -> Cargar Sim ->
+# ranura 1 -> la casa. Hasta ahora ningun input automatizado pasaba de
+# crear un Sim, y por eso las dos cosas que faltaban (las funciones que
+# corren interpretadas y el alpha blending) no se podian ni reproducir.
+#
+# NECESITA UNA PARTIDA GUARDADA: correr con BOOT_SAVE=<archivo .sav>. Sin
+# eso el menu no tiene "Cargar Sim" en la segunda fila y las teclas caen
+# en otro lado.
+#
+#   BOOT_SAVE=rom/baserom.sav BOOT_INPUT_CSV=tools/trace/inputs/to_cargar_sim.csv #   BOOT_FRAME_LIMIT=3200 ./build/test_boot.exe
+#
+# Hitos medidos: frame 1200 menu principal, 1600 pantalla de "Cargar
+# partida", 2400 ya dentro de la casa.
+frame,Up,Down,Left,Right,A,B,L,R,Select,Start
+40,0,1,0,0,0,0,0,0,0,0
+41,0,1,0,0,0,0,0,0,0,0
+60,0,1,0,0,0,0,0,0,0,0
+61,0,1,0,0,0,0,0,0,0,0
+80,0,1,0,0,0,0,0,0,0,0
+81,0,1,0,0,0,0,0,0,0,0
+100,0,1,0,0,0,0,0,0,0,0
+101,0,1,0,0,0,0,0,0,0,0
+120,0,1,0,0,0,0,0,0,0,0
+121,0,1,0,0,0,0,0,0,0,0
+150,0,0,0,0,1,0,0,0,0,0
+151,0,0,0,0,1,0,0,0,0,0
+152,0,0,0,0,1,0,0,0,0,0
+950,0,0,0,0,0,0,0,0,0,1
+951,0,0,0,0,0,0,0,0,0,1
+952,0,0,0,0,0,0,0,0,0,1
+1240,0,1,0,0,0,0,0,0,0,0
+1241,0,1,0,0,0,0,0,0,0,0
+1300,0,0,0,0,1,0,0,0,0,0
+1301,0,0,0,0,1,0,0,0,0,0
+1302,0,0,0,0,1,0,0,0,0,0
+1700,0,0,0,0,1,0,0,0,0,0
+1701,0,0,0,0,1,0,0,0,0,0
+1702,0,0,0,0,1,0,0,0,0,0

@@ -33,6 +33,7 @@
 #include "cpu.h"
 #include "bus.h"
 #include "mod.h"
+#include "save.h"
 #include "bios.h"
 #include "scheduler.h"
 #include "dispatch_hook.h"
@@ -392,6 +393,26 @@ int main(void) {
     if (!ok) {
         printf("FAIL: bus_init no pudo cargar %s\n", ROM_PATH);
         return 1;
+    }
+
+    /* Partida guardada. Sin esto el boot es siempre una partida nueva, y
+     * entonces NUNCA se llega al juego de verdad: las pantallas profundas
+     * (la casa, las misiones) estan a miles de frames de input que habria
+     * que grabar a mano. Con el .sav del usuario cargado, unas pocas
+     * teclas desde el titulo alcanzan -- y ahi es donde viven las cosas
+     * que todavia faltan (las funciones que corren interpretadas, el
+     * alpha blending que el menu nunca pide).
+     *
+     * Solo LEE el archivo. Nada aca lo vuelve a escribir: una partida es
+     * del usuario y un test no tiene por que poder pisarla. */
+    const char *save_path = getenv("BOOT_SAVE");
+    if (save_path && save_path[0]) {
+        int r = save_load_file(save_path);
+        if (r > 0) {
+            printf("partida: cargada de %s\n", save_path);
+        } else {
+            printf("partida: NO se pudo cargar %s (r=%d)\n", save_path, r);
+        }
     }
 
     /* Mods: la misma cadena que usa sims_play (src/platform/sdl_platform.c),
