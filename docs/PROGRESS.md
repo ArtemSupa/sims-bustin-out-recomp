@@ -2,6 +2,31 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-10, cont.) — Botones mas grandes y cruceta de 8 direcciones
+
+Pedido del usuario despues de probarlos. **Las diagonales ahora se VEN**:
+la cruceta es una cuadricula de 3x3 y las cuatro esquinas son celdas
+propias que mandan las dos teclas de su diagonal. Antes existian pero
+salian de un solape invisible entre brazos, y en un control tactil lo que
+no se dibuja no existe para quien lo usa. Con celdas propias ya no hace
+falta solape: las nueve se tocan sin huecos.
+
+**A y B** pasan de 2/3 a 5/6 de la tecla de la cruceta, **L y R** de 1/2
+a 2/3, y **MENU/turbo** al tamanio de los hombros.
+
+Agrandarlos rompio la disposicion y **lo encontro el test, no el ojo**:
+en vertical L se metia en la cruceta y MENU dentro de L; en horizontal
+los atajos pisaban los hombros. Ahora los cuatro chicos van juntos y
+lejos de los pulgares (franja de arriba si la hay, si no arriba de cada
+franja lateral).
+
+Tambien se arreglo un defecto que solo se vio renderizando: apretar
+izquierda encendia las dos diagonales que la contienen, porque el
+resaltado miraba "alguna" de sus teclas en vez de "todas".
+
+Verificado en el telefono: START responde y la diagonal abajo-derecha
+mueve la seleccion del menu del juego. 148/148 tests.
+
 ## (2026-12-10) — Controles tactiles PROBADOS en el telefono
 
 **Verificado tocando de verdad en el Galaxy S25 (Android 17):** la

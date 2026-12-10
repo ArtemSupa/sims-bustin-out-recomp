@@ -25,17 +25,23 @@ static void zona_rect(TouchLayout *l, int x, int y, int w, int h,
     z->es_dpad = (uint8_t)es_dpad;
 }
 
-/* Igual, pero con el area sensible mas grande que la dibujada. */
-static void zona_dpad(TouchLayout *l, int dx, int dy, int dw, int dh,
-                      int solape_x, int solape_y, uint16_t keys) {
+/* Una celda de la cruceta. El area SENSIBLE es el rectangulo completo;
+ * la DIBUJADA se achica `inset` pixeles por lado.
+ *
+ * Los dos no coinciden en las esquinas a proposito: dibujarlas enteras
+ * convertiria la cruz en un cuadrado, pero achicar tambien el area
+ * sensible dejaria huecos muertos entre las celdas, justo donde el dedo
+ * pasa al caminar en diagonal. */
+static void zona_dpad_rect(TouchLayout *l, int x, int y, int w, int h,
+                           int inset, uint16_t keys) {
     if (l->n >= TOUCH_MAX_ZONAS) {
         return;
     }
     TouchZona *z = &l->zonas[l->n++];
     memset(z, 0, sizeof(*z));
-    z->dx = dx; z->dy = dy; z->dw = dw; z->dh = dh;
-    z->x = dx - solape_x; z->y = dy - solape_y;
-    z->w = dw + 2 * solape_x; z->h = dh + 2 * solape_y;
+    z->x = x; z->y = y; z->w = w; z->h = h;
+    z->dx = x + inset; z->dy = y + inset;
+    z->dw = w - 2 * inset; z->dh = h - 2 * inset;
     z->keys = keys;
     z->etiqueta = "";
     z->es_dpad = 1;
@@ -152,24 +158,49 @@ void touch_layout(int w, int h, int juego_x, int juego_y,
         dcy = py - margen - tecla * 3 / 2;
     }
 
-    /* El solape va solo en el eje PERPENDICULAR al brazo: asi las cuatro
-     * esquinas quedan cubiertas por dos brazos (las diagonales) sin que
-     * arriba y abajo lleguen a tocarse nunca. */
-    int solape = tecla / 3;
-    zona_dpad(out, dcx - tecla / 2, dcy - tecla * 3 / 2, tecla, tecla,
-              solape, 0, TOUCH_UP);
-    zona_dpad(out, dcx - tecla / 2, dcy + tecla / 2, tecla, tecla,
-              solape, 0, TOUCH_DOWN);
-    zona_dpad(out, dcx - tecla * 3 / 2, dcy - tecla / 2, tecla, tecla,
-              0, solape, TOUCH_LEFT);
-    zona_dpad(out, dcx + tecla / 2, dcy - tecla / 2, tecla, tecla,
-              0, solape, TOUCH_RIGHT);
-    /* El centro, que no manda ninguna tecla pero cierra la cruz: sin el,
-     * los cuatro brazos se ven sueltos. */
-    zona_rect(out, dcx - tecla / 2, dcy - tecla / 2, tecla, tecla, 0, "", 1);
+    /* Cruceta de 8 direcciones: una cuadricula de 3x3 donde las cuatro
+     * esquinas mandan las DOS teclas de su diagonal.
+     *
+     * Antes las diagonales existian pero eran invisibles: salian de
+     * agrandar el area sensible de cada brazo para que se solaparan en
+     * las esquinas. Funcionaba, pero nadie puede adivinar que ese hueco
+     * entre dos brazos camina en diagonal. El usuario pidio verlas, y
+     * tiene razon: un control tactil tiene que mostrar donde tocar,
+     * porque no hay relieve que lo diga.
+     *
+     * Con las esquinas como piezas propias ya no hace falta ningun
+     * solape -- las nueve celdas se tocan sin huecos --, y eso ademas
+     * saca una fuente de sorpresas: el area sensible y la dibujada
+     * vuelven a coincidir en los brazos. Las esquinas se dibujan un poco
+     * mas chicas que su area sensible (ver abajo) para que la cruz se
+     * siga leyendo como una cruz y no como un cuadrado. */
+    int esq_inset = tecla / 5;
+    for (int fy = -1; fy <= 1; fy++) {
+        for (int fx = -1; fx <= 1; fx++) {
+            uint16_t k = 0;
+            if (fy < 0) { k |= TOUCH_UP; }
+            if (fy > 0) { k |= TOUCH_DOWN; }
+            if (fx < 0) { k |= TOUCH_LEFT; }
+            if (fx > 0) { k |= TOUCH_RIGHT; }
+            int x = dcx - tecla / 2 + fx * tecla;
+            int y = dcy - tecla / 2 + fy * tecla;
+            int diagonal = (fx != 0 && fy != 0);
+            int in = diagonal ? esq_inset : 0;
+            zona_dpad_rect(out, x, y, tecla, tecla, in, k);
+        }
+    }
 
     /* ---------------- A / B, lado derecho ---------------- */
-    int br = tecla * 2 / 3;
+    /* 5/6 de la tecla de la cruceta y no 2/3: el usuario los pidio mas
+     * grandes despues de probarlos en el telefono, y son los dos botones
+     * que mas se usan. El tope de abajo evita que se salgan de la franja
+     * cuando es angosta -- a mayor radio, mas lejos quedan del centro
+     * tambien, porque la separacion se mide EN radios (ver abajo). */
+    int br = tecla * 5 / 6;
+    int mitad = zd_w / 2;
+    while (br > 8 && br * 9 / 5 > mitad) {
+        br--;
+    }
     int bcx = zd_x + zd_w / 2;
     int bcy = dcy;
     /* A arriba-derecha y B abajo-izquierda, como en el GBA real.
@@ -185,36 +216,44 @@ void touch_layout(int w, int h, int juego_x, int juego_y,
     zona_circ(out, bcx - br * 4 / 5, bcy + br * 4 / 5, br,
               TOUCH_B, TOUCH_ACCION_NINGUNA, "B");
 
-    /* ---------------- L y R ---------------- */
-    /* Arriba de la cruceta si la franja es alta; a los costados si es
-     * baja, donde arriba no queda lugar. */
-    int hombro_r = tecla / 2;
-    if (vertical) {
-        zona_circ(out, dcx, libre_y + libre_h / 6, hombro_r,
+    /* ---------------- L, R, MENU y turbo ---------------- */
+    /* Los cuatro chicos van JUNTOS y lejos de la cruceta y de A/B. Al
+     * agrandar los botones (pedido del usuario) los que estaban cerca
+     * empezaron a pisarse: en vertical L se metia dentro de la cruceta y
+     * MENU dentro de L. Lo encontro el barrido del test, no el ojo.
+     *
+     * Si hay una franja libre ARRIBA del juego -- que es lo que pasa con
+     * el telefono parado -- los cuatro van ahi, que es el lugar mas
+     * lejos posible de donde caen los pulgares jugando. Si no la hay
+     * (telefono acostado), van arriba de cada franja lateral, con MENU y
+     * el turbo en el borde y los hombros debajo. */
+    int hombro_r = tecla * 2 / 3;   /* antes tecla/2 */
+    int ar = hombro_r;              /* antes hombro_r*3/4 */
+    if (ar < 10) { ar = 10; }
+    int sep = hombro_r + ar + margen;
+
+    if (juego_y >= 3 * hombro_r) {
+        int ay = juego_y / 2;
+        zona_circ(out, ar + margen, ay, ar, 0, TOUCH_ACCION_MENU, "MENU");
+        zona_circ(out, ar + margen + sep, ay, hombro_r,
                   TOUCH_L, TOUCH_ACCION_NINGUNA, "L");
-        zona_circ(out, bcx, libre_y + libre_h / 6, hombro_r,
+        zona_circ(out, w - ar - margen, ay, ar, 0, TOUCH_ACCION_TURBO, "FF");
+        zona_circ(out, w - ar - margen - sep, ay, hombro_r,
                   TOUCH_R, TOUCH_ACCION_NINGUNA, "R");
     } else {
-        zona_circ(out, zi_x + hombro_r + margen, dcy - tecla, hombro_r,
-                  TOUCH_L, TOUCH_ACCION_NINGUNA, "L");
-        zona_circ(out, zd_x + zd_w - hombro_r - margen, dcy - tecla, hombro_r,
-                  TOUCH_R, TOUCH_ACCION_NINGUNA, "R");
+        int ay = zona_y + ar + margen;
+        int hy = ay + sep;
+        zona_circ(out, zi_x + ar + margen, ay, ar,
+                  0, TOUCH_ACCION_MENU, "MENU");
+        zona_circ(out, zd_x + zd_w - ar - margen, ay, ar,
+                  0, TOUCH_ACCION_TURBO, "FF");
+        zona_circ(out, dcx, hy, hombro_r, TOUCH_L, TOUCH_ACCION_NINGUNA, "L");
+        zona_circ(out, bcx, hy, hombro_r, TOUCH_R, TOUCH_ACCION_NINGUNA, "R");
     }
 
     /* ---------------- START / SELECT ---------------- */
     zona_rect(out, zd_x + (zd_w - pw) / 2, py, pw, ph, TOUCH_START, "START", 0);
     zona_rect(out, zi_x + (zi_w - pw) / 2, py, pw, ph, TOUCH_SELECT, "SELECT", 0);
-
-    /* ---------------- MENU y turbo ---------------- */
-    /* Lo mas lejos posible de los botones de juego: se usan poco y
-     * tocarlos sin querer en medio de una partida es molesto. En vertical
-     * hay una franja libre ARRIBA del juego y van ahi. */
-    int ar = hombro_r * 3 / 4;
-    if (ar < 10) { ar = 10; }
-    int acc_y = (juego_y >= 2 * ar + margen) ? (juego_y / 2)
-                                             : (zona_y + ar + margen);
-    zona_circ(out, ar + margen, acc_y, ar, 0, TOUCH_ACCION_MENU, "MENU");
-    zona_circ(out, w - ar - margen, acc_y, ar, 0, TOUCH_ACCION_TURBO, "FF");
 }
 
 /* ------------------------------------------------------------------ */
@@ -321,7 +360,11 @@ void touch_render(uint32_t *px, int w, int h, const TouchLayout *l,
 
     for (int i = 0; i < l->n; i++) {
         const TouchZona *z = &l->zonas[i];
-        int activa = (z->keys && (apretados & z->keys)) ||
+        /* Se resalta solo si estan TODAS las teclas de la celda, no
+         * alguna. Con "alguna", apretar izquierda encendia tambien las
+         * dos diagonales que la contienen, y la cruceta parecia tener
+         * tres direcciones apretadas a la vez. */
+        int activa = (z->keys && (apretados & z->keys) == z->keys) ||
                      (z->accion != TOUCH_ACCION_NINGUNA && z->accion == accion_activa);
 
         uint32_t relleno = activa ? UI_SEL_FONDO

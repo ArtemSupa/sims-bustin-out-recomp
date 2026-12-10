@@ -187,22 +187,57 @@ static void test_diagonales(void) {
     check_true("estan arriba e izquierda", arriba && izq);
     if (!arriba || !izq) { return; }
 
-    /* La esquina entre arriba e izquierda: el punto donde se tocan los
-     * dos rectangulos. Un dedo ahi tiene que dar las DOS. */
-    int x = izq->x + izq->w - 1;
-    int y = arriba->y + arriba->h - 1;
-    uint16_t m = tocar(&l, x, y);
-    CHECK("la esquina arriba-izquierda da las dos teclas",
-          m, (uint16_t)(TOUCH_UP | TOUCH_LEFT));
-
     const TouchZona *abajo = zona_de(&l, TOUCH_DOWN);
     const TouchZona *der = zona_de(&l, TOUCH_RIGHT);
-    if (abajo && der) {
-        int x2 = der->x;
-        int y2 = abajo->y;
-        uint16_t m2 = tocar(&l, x2, y2);
-        CHECK("la esquina abajo-derecha da las dos teclas",
-              m2, (uint16_t)(TOUCH_DOWN | TOUCH_RIGHT));
+    check_true("estan abajo y derecha", abajo && der);
+    if (!abajo || !der) { return; }
+
+    /* Las cuatro diagonales son zonas PROPIAS y visibles, no un hueco
+     * entre dos brazos. El usuario las pidio asi despues de probar los
+     * controles, y tiene razon: un control tactil no tiene relieve, asi
+     * que una direccion que no se dibuja es una direccion que nadie sabe
+     * que esta.
+     *
+     * Se comprueba en el CENTRO de cada una, que es donde cae el dedo, y
+     * que la pieza tenga tamanio DIBUJADO de verdad (el area sensible
+     * sola no se ve). */
+    static const struct { uint16_t k; const char *nombre; } DIAGONALES[] = {
+        { TOUCH_UP   | TOUCH_LEFT,  "arriba-izquierda" },
+        { TOUCH_UP   | TOUCH_RIGHT, "arriba-derecha" },
+        { TOUCH_DOWN | TOUCH_LEFT,  "abajo-izquierda" },
+        { TOUCH_DOWN | TOUCH_RIGHT, "abajo-derecha" },
+    };
+    for (size_t i = 0; i < sizeof(DIAGONALES) / sizeof(DIAGONALES[0]); i++) {
+        const TouchZona *z = zona_de(&l, DIAGONALES[i].k);
+        char desc[96];
+        snprintf(desc, sizeof(desc), "existe la diagonal %s",
+                 DIAGONALES[i].nombre);
+        check_true(desc, z != NULL);
+        if (!z) { continue; }
+        snprintf(desc, sizeof(desc), "el centro de %s da las dos teclas",
+                 DIAGONALES[i].nombre);
+        CHECK(desc, tocar(&l, z->x + z->w / 2, z->y + z->h / 2),
+              DIAGONALES[i].k);
+        snprintf(desc, sizeof(desc), "la diagonal %s se DIBUJA",
+                 DIAGONALES[i].nombre);
+        check_true(desc, z->dw > 4 && z->dh > 4);
+    }
+
+    /* Y las nueve celdas cubren la cruceta SIN huecos muertos: un hueco
+     * entre dos celdas cae justo donde el dedo pasa al girar. */
+    for (int yy = arriba->y; yy < abajo->y + abajo->h; yy++) {
+        for (int xx = izq->x; xx < der->x + der->w; xx++) {
+            if (tocar(&l, xx, yy) != 0) { continue; }
+            /* El centro de la cruz no manda nada, a proposito. */
+            if (xx >= izq->x + izq->w && xx < der->x &&
+                yy >= arriba->y + arriba->h && yy < abajo->y) {
+                continue;
+            }
+            printf("FAIL: hueco muerto en la cruceta en (%d,%d)\n", xx, yy);
+            g_failures++;
+            yy = abajo->y + abajo->h;
+            break;
+        }
     }
 
     /* Y arriba y abajo NUNCA a la vez: si el solape fuera tan grande que

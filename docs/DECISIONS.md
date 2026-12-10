@@ -10407,3 +10407,41 @@ verdad:** la pantalla de inicio se ve entera y en horizontal; JUGAR entra
 al juego; START pasa del titulo al menu; la cruceta mueve la seleccion; A
 elige y carga la partida real del usuario; y se juega a 59-60 fps con los
 controles en las franjas negras sin tapar nada.
+## 2026-12-10 (cont.) — Botones mas grandes y cruceta de 8 direcciones
+
+Pedido del usuario despues de probar los controles en el telefono.
+
+**Diagonales VISIBLES.** Antes existian pero eran invisibles: salian de
+agrandar el area sensible de cada brazo hasta que se solaparan en las
+esquinas. Funcionaba, pero nadie puede adivinar que el hueco entre dos
+brazos camina en diagonal -- y un control tactil no tiene relieve, asi
+que lo que no se dibuja no existe para quien lo usa.
+
+Ahora la cruceta es una cuadricula de 3x3 donde las cuatro esquinas son
+celdas propias que mandan las dos teclas de su diagonal. Con eso **ya no
+hace falta ningun solape**: las nueve celdas se tocan sin huecos, y el
+area sensible vuelve a coincidir con la dibujada en los brazos. Las
+esquinas se dibujan un poco mas chicas que su area sensible, para que la
+cruz se siga leyendo como una cruz y no como un cuadrado -- pero sin
+dejar huecos muertos donde el dedo pasa al girar (lo verifica el test,
+recorriendo toda la cruceta punto por punto).
+
+**Botones mas grandes:** A y B pasan de 2/3 a 5/6 de la tecla de la
+cruceta, L y R de 1/2 a 2/3, y MENU/turbo quedan del tamanio de los
+hombros (antes 3/4 de eso).
+
+**Agrandarlos rompio la disposicion, y lo encontro el test, no el ojo.**
+Con los radios nuevos: en vertical L se metia dentro de la cruceta y MENU
+dentro de L; en horizontal MENU y el turbo se solapaban con los hombros.
+Ahora los cuatro chicos (L, R, MENU, turbo) van JUNTOS y lejos de donde
+caen los pulgares: en la franja libre de arriba si la hay (telefono
+parado), o arriba de cada franja lateral con los atajos en el borde y los
+hombros debajo (telefono acostado).
+
+**Y un defecto visual que solo se vio renderizando:** al apretar
+izquierda se encendian tambien las dos diagonales que la contienen,
+porque el resaltado preguntaba "alguna de mis teclas esta apretada". Con
+"todas mis teclas" la cruceta vuelve a mostrar una sola direccion.
+
+**Verificado en el telefono:** START (mas grande) responde, y la diagonal
+abajo-derecha mueve la seleccion del menu del juego.
