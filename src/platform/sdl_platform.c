@@ -977,9 +977,40 @@ void platform_init(const char *window_title, const char *rom_path) {
     record_open();
     save_open(rom_path);
     audio_open();
+    /* Orientacion en Android. El manifest ya pide sensorLandscape, pero
+     * SDLActivity llama a setOrientation() por su cuenta y termina
+     * mandando ella: el telefono de prueba aparecio en VERTICAL, con el
+     * juego en una franja angosta y los controles amontonados. Esta es
+     * la via que SDL respeta. En escritorio la pista se ignora.
+     *
+     * Horizontal porque el GBA es 3:2: en vertical el juego ocupa un
+     * tercio de la pantalla y se desperdicia todo lo demas. (La
+     * disposicion de los controles igual contempla el caso vertical,
+     * por si el usuario fuerza la rotacion.) */
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+
+    /* En Android la ventana va SIEMPRE a pantalla completa.
+     *
+     * No es una preferencia: en un telefono no existen las ventanas, y
+     * sin esto la barra de estado del sistema se dibuja ENCIMA de la
+     * nuestra. Medido en el telefono de prueba: tapa los 185 px de
+     * arriba de 1080, que es donde caen L, R, MENU y el turbo -- se
+     * veian cortados por la mitad. Y en la pantalla de inicio cortaba el
+     * titulo.
+     *
+     * La alternativa era reservar un margen de ese tamanio en la
+     * disposicion, pero eso desperdicia un sexto de la pantalla en
+     * escritorio para arreglar un problema que solo existe en Android.
+     * Pedir pantalla completa hace que SDLActivity entre en modo
+     * inmersivo y la barra desaparezca, que es lo que corresponde para
+     * un juego. */
+    Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
+#ifdef __ANDROID__
+    flags |= SDL_WINDOW_FULLSCREEN;
+#endif
     g_window = SDL_CreateWindow(window_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         GBA_SCREEN_WIDTH * g_cfg.scale, GBA_SCREEN_HEIGHT * g_cfg.scale,
-        SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
+        flags);
     if (!g_window) {
         fprintf(stderr, "platform_init: SDL_CreateWindow fallo: %s\n", SDL_GetError());
         exit(1);

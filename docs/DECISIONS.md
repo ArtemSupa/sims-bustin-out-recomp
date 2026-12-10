@@ -10344,3 +10344,66 @@ eventos de tecla), y con `keybd_event`/`mouse_event` llegan
 limitacion de la inyeccion de input en Windows, no del codigo: el camino
 de teclado del launcher es el MISMO que el del menu de ESC, que el
 usuario ya confirmo que anda. Queda para probar en el telefono.
+## 2026-12-10 — Controles tactiles PROBADOS en el telefono: tres cosas que solo aparecieron ahi
+
+El commit anterior dejo los controles y la pantalla de inicio hechos y
+testeados, pero sin probar en un telefono. Al probarlos aparecieron tres
+problemas, y ninguno se habria visto de otra forma.
+
+**1. El telefono quedo en VERTICAL.** El manifest pide `sensorLandscape`,
+pero `SDLActivity` llama a `setOrientation()` por su cuenta y termina
+mandando ella. La via que SDL respeta es
+`SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight")`
+antes de crear la ventana.
+
+**2. En vertical los controles se dibujaban ENCIMA del juego y encimados
+entre si** (SELECT sobre la cruceta, START sobre A/B). La disposicion
+solo miraba las franjas LATERALES; en vertical no hay ninguna, pero sobra
+muchisimo arriba y abajo -- el juego ocupa un tercio de la altura. El
+usuario lo vio y pidio que fueran al negro de abajo, que es exactamente
+lo correcto.
+
+Ahora hay tres disposiciones, en orden: franjas laterales (acostado),
+franja de abajo (parado), y encima del juego solo como ultimo recurso
+(una tablet 4:3 donde no sobre nada). `touch_layout()` se reescribio
+entera en vez de seguir parchandola: lo importante es que **START y
+SELECT se reservan PRIMERO** y el resto de los botones se reparte lo que
+queda. Al reves -- que era como estaba -- la cruceta se quedaba con toda
+la franja y despues SELECT se dibujaba encima.
+
+**3. La barra de estado del sistema tapaba los 185 px de arriba** (de
+1080), que es justo donde caen L, R, MENU y el turbo: se veian cortados
+por la mitad, y en la pantalla de inicio cortaba el titulo. Se podia
+reservar un margen de ese tamanio, pero eso desperdicia un sexto de la
+pantalla en escritorio para arreglar algo que solo pasa en Android. La
+solucion correcta para un juego es pedir **pantalla completa en Android**
+(`SDL_WINDOW_FULLSCREEN` bajo `#ifdef __ANDROID__`), que hace que
+SDLActivity entre en modo inmersivo y la barra desaparezca.
+
+**Un bug de los botones que el test encontro solo: A y B se SOLAPABAN.**
+Estaban desplazados 3/5 del radio desde el centro, lo que deja la
+distancia entre centros en 1,70 radios cuando hacen falta 2 -- un dedo
+apoyado entre los dos apretaba A y B A LA VEZ. Con 4/5 la distancia es
+2,26 radios. No es cosmetico: mandar dos botones con un dedo es un bug de
+jugabilidad.
+
+**Y el test que lo encontro cambio de forma.** El primero comparaba
+rectangulos, y eso no sirve: las zonas redondas se tocan por la CAJA sin
+tocarse de verdad, asi que o deja pasar solapes reales o inventa los que
+no existen. Ahora **barre la pantalla punto por punto** y verifica que
+un dedo nunca active una combinacion prohibida (A+B, L+R,
+START+SELECT, arriba+abajo, izquierda+derecha, o un boton de juego junto
+con una accion del emulador). Las diagonales de la cruceta son la unica
+combinacion permitida, y son a proposito. Eso prueba lo unico que el
+jugador puede notar, en vez de una propiedad geometrica que se le parece.
+
+**Tambien: una sola escala de texto para todas las filas** de la pantalla
+de inicio. La calculaba por fila, y en el telefono cada renglon salia de
+un tamanio distinto ("ESCALADO NITIDO" enorme y "TAMANIO DE VENTANA"
+chiquito), porque cada uno se agrandaba hasta llenar su propio ancho.
+
+**VERIFICADO EN EL TELEFONO (Galaxy S25, Android 17), tocando de
+verdad:** la pantalla de inicio se ve entera y en horizontal; JUGAR entra
+al juego; START pasa del titulo al menu; la cruceta mueve la seleccion; A
+elige y carga la partida real del usuario; y se juega a 59-60 fps con los
+controles en las franjas negras sin tapar nada.

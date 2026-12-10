@@ -79,6 +79,55 @@ static uint16_t tocar(const TouchLayout *l, int x, int y) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Que UN dedo no apriete nunca dos cosas que no sean una diagonal      */
+/* ------------------------------------------------------------------ */
+/* Se barre la pantalla entera punto por punto. Es mucho mas util que
+ * comparar rectangulos: las zonas redondas se tocan por la CAJA sin
+ * tocarse de verdad, asi que un chequeo geometrico o deja pasar solapes
+ * reales o inventa los que no existen. Lo que importa es lo unico que
+ * el jugador puede notar -- que apoyar un dedo en un lugar mande dos
+ * ordenes.
+ *
+ * Las diagonales de la cruceta SI son una combinacion legitima, y son a
+ * proposito (ver touch.c). El resto no: apretar A y B a la vez, o
+ * izquierda y derecha, o un boton de juego junto con el menu. */
+static void barrido_sin_combinaciones_malas(const TouchLayout *l,
+                                            int w, int h, const char *caso) {
+    static const struct { uint16_t a, b; const char *nombre; } PROHIBIDAS[] = {
+        { TOUCH_A, TOUCH_B, "A y B" },
+        { TOUCH_L, TOUCH_R, "L y R" },
+        { TOUCH_START, TOUCH_SELECT, "START y SELECT" },
+        { TOUCH_UP, TOUCH_DOWN, "arriba y abajo" },
+        { TOUCH_LEFT, TOUCH_RIGHT, "izquierda y derecha" },
+        { TOUCH_A, TOUCH_UP, "A y la cruceta" },
+        { TOUCH_START, TOUCH_A, "START y A" },
+    };
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int p[2] = { x, y };
+            uint16_t m = touch_keys(l, p, 1);
+            for (size_t k = 0; k < sizeof(PROHIBIDAS) / sizeof(PROHIBIDAS[0]); k++) {
+                if ((m & PROHIBIDAS[k].a) && (m & PROHIBIDAS[k].b)) {
+                    printf("FAIL: %s -- un dedo en (%d,%d) aprieta %s\n",
+                           caso, x, y, PROHIBIDAS[k].nombre);
+                    g_failures++;
+                    return;
+                }
+            }
+            /* Y ningun boton de juego puede compartir lugar con una
+             * accion del emulador: abrir el menu sin querer en medio de
+             * una partida es de lo mas molesto. */
+            if (m && touch_accion(l, p, 1) != TOUCH_ACCION_NINGUNA) {
+                printf("FAIL: %s -- un dedo en (%d,%d) aprieta un boton Y una "
+                       "accion\n", caso, x, y);
+                g_failures++;
+                return;
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* 1. Los bits son los mismos que los del runtime                      */
 /* ------------------------------------------------------------------ */
 static void test_bits_coinciden(void) {
@@ -188,6 +237,8 @@ static void test_no_tapa_el_juego(void) {
             g_failures++;
         }
     }
+
+    barrido_sin_combinaciones_malas(&l, W, H, "horizontal");
 
     /* Una pantalla 4:3 no deja franjas utiles: ahi SI se dibuja encima,
      * que es mejor que botones que no entran. */
@@ -315,8 +366,69 @@ static void test_render_no_crashea(void) {
     CHECK("no dibujo NADA encima del juego", pintados_juego, 0);
 }
 
+/* ------------------------------------------------------------------ */
+/* Telefono PARADO: los controles van en el negro de ABAJO              */
+/* ------------------------------------------------------------------ */
+/* Lo pidio el usuario despues de verlo en el telefono real, y tenia
+ * razon: en vertical no sobra nada a los costados pero sobra muchisimo
+ * arriba y abajo (el juego ocupa un tercio de la altura). La primera
+ * version solo miraba las franjas laterales, no las encontraba, y
+ * mandaba todo a dibujarse ENCIMA del juego -- y encimado entre si
+ * ademas: SELECT quedaba sobre la cruceta y START sobre A/B. */
+static void test_vertical(void) {
+    /* Pantalla de 1080x2340 llevada al lienzo de alto 540: 249x540.
+     * El juego, 3:2, entra por ancho: 249x166, centrado. */
+    const int vw = 249, vh = 540;
+    const int jw = 249, jh = 166;
+    const int jx = 0, jy = (vh - jh) / 2;
+
+    TouchLayout l;
+    touch_layout(vw, vh, jx, jy, jw, jh, &l);
+
+    CHECK("en vertical NO se dibuja encima del juego", l.sobre_el_juego, 0);
+    check_true("siguen estando todos los botones", l.n >= 10);
+
+    /* Ni un boton puede invadir el rectangulo del juego. */
+    for (int i = 0; i < l.n; i++) {
+        const TouchZona *z = &l.zonas[i];
+        if (!(z->dy + z->dh <= jy || z->dy >= jy + jh)) {
+            printf("FAIL: la zona %d invade el juego: y=%d..%d, juego=%d..%d\n",
+                   i, z->dy, z->dy + z->dh, jy, jy + jh);
+            g_failures++;
+            break;
+        }
+    }
+
+    barrido_sin_combinaciones_malas(&l, vw, vh, "vertical");
+
+    /* Y nada se sale del lienzo. */
+    for (int i = 0; i < l.n; i++) {
+        const TouchZona *z = &l.zonas[i];
+        if (z->dx < 0 || z->dy < 0 || z->dx + z->dw > vw || z->dy + z->dh > vh) {
+            printf("FAIL: la zona %d se sale del lienzo vertical: %d,%d %dx%d\n",
+                   i, z->dx, z->dy, z->dw, z->dh);
+            g_failures++;
+            break;
+        }
+    }
+
+    /* Los botones siguen respondiendo donde se ven. */
+    const TouchZona *a = zona_de(&l, TOUCH_A);
+    const TouchZona *arr = zona_de(&l, TOUCH_UP);
+    check_true("hay A y arriba en vertical", a && arr);
+    if (a) {
+        CHECK("A responde en vertical", tocar(&l, a->cx, a->cy), TOUCH_A);
+    }
+    if (arr) {
+        CHECK("arriba responde en vertical",
+              tocar(&l, arr->dx + arr->dw / 2, arr->dy + arr->dh / 2),
+              TOUCH_UP);
+    }
+}
+
 int main(void) {
     test_bits_coinciden();
+    test_vertical();
     test_cada_boton();
     test_diagonales();
     test_no_tapa_el_juego();
@@ -328,7 +440,8 @@ int main(void) {
     if (g_failures == 0) {
         printf("OK: controles tactiles -- bits atados a los del runtime, cada "
                "boton en su centro, diagonales de la cruceta, sin tapar el "
-               "juego cuando hay franjas, varios dedos, y el dibujo recorta\n");
+               "juego cuando hay franjas ni en vertical (ahi van en el negro "
+               "de abajo, sin encimarse), varios dedos, y el dibujo recorta\n");
         return 0;
     }
     printf("%d test(s) fallaron\n", g_failures);

@@ -2,6 +2,57 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-10) — Controles tactiles PROBADOS en el telefono
+
+**Verificado tocando de verdad en el Galaxy S25 (Android 17):** la
+pantalla de inicio se ve entera y en horizontal, **JUGAR** entra al
+juego, **START** pasa del titulo al menu, **la cruceta** mueve la
+seleccion, **A** elige y carga la partida real del usuario, y se juega a
+**59-60 fps** con los controles en las franjas negras sin tapar nada.
+
+Tres problemas aparecieron solo al probarlo, y ninguno se habria visto de
+otra forma:
+
+1. **El telefono quedaba en VERTICAL.** El manifest pide
+   `sensorLandscape` pero SDLActivity manda; la via que SDL respeta es
+   `SDL_SetHint(SDL_HINT_ORIENTATIONS, ...)` antes de crear la ventana.
+2. **En vertical los controles se dibujaban encima del juego y encimados
+   entre si.** La disposicion solo miraba las franjas laterales, y en
+   vertical no hay ninguna -- pero sobra muchisimo arriba y abajo. El
+   usuario pidio que fueran al negro de abajo, que es lo correcto. Ahora
+   hay tres disposiciones (laterales / abajo / encima como ultimo
+   recurso) y **START y SELECT se reservan primero**, que era el error de
+   fondo.
+3. **La barra de estado tapaba 185 px de arriba**, justo donde caen L, R,
+   MENU y el turbo. Se arregla pidiendo pantalla completa en Android, no
+   reservando margen (eso desperdiciaria un sexto de la pantalla en
+   escritorio).
+
+### Un bug de jugabilidad que encontro el test
+
+**A y B se solapaban**: desplazados 3/5 del radio, la distancia entre
+centros queda en 1,70 radios cuando hacen falta 2, asi que un dedo entre
+los dos apretaba los DOS. Con 4/5 son 2,26 radios.
+
+Y el test que lo encontro **cambio de forma**: comparar rectangulos no
+sirve para zonas redondas (se tocan por la caja sin tocarse). Ahora
+**barre la pantalla punto por punto** y verifica que un dedo nunca active
+una combinacion prohibida (A+B, L+R, START+SELECT, arriba+abajo,
+izquierda+derecha, boton de juego + accion del emulador). Las diagonales
+de la cruceta son la unica permitida. Prueba lo que el jugador puede
+notar, no una propiedad geometrica parecida.
+
+148/148 tests.
+
+### Lo que falta
+
+1. **Que el usuario lo juegue con los dedos** y diga si los botones caen
+   comodos (tamanio y posicion son decisiones de diseno que solo se
+   evaluan jugando).
+2. **Que escuche el audio en el telefono** (AAudio abre a 16384 Hz con 65
+   ms de colchon; el valor esta calibrado contra WASAPI en Windows).
+3. Selector de ROM: hoy hay que empujarla con `adb push`.
+
 ## (2026-12-09) — Controles tactiles, pantalla de inicio, y L/R que estaban invertidos
 
 Tres modulos nuevos en `src/platform/`, todos sin SDL y con tests:

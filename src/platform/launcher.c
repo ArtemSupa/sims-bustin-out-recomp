@@ -98,11 +98,6 @@ static int pos_de_fila(const Launcher *l, int fila) {
     return -1;
 }
 
-static int filas_opciones(void) {
-    int n = menu_row_count() - 1;
-    return (n < 0) ? 0 : n;
-}
-
 /* `top` es una posicion en la LISTA VISIBLE, no un indice del modelo:
  * con las teclas ocultas los indices del modelo tienen agujeros y usarlos
  * para desplazar dejaria huecos en blanco. */
@@ -264,6 +259,15 @@ static void fondo(uint32_t *px, int w, int h) {
     }
 }
 
+/* Margen seguro de arriba.
+ *
+ * En un telefono la barra de estado del sistema se dibuja ENCIMA de la
+ * ventana, y el titulo quedaba cortado por la mitad (se vio en el
+ * telefono real). SDL2 no expone las "safe areas" de Android, asi que se
+ * reserva una franja proporcional: alcanza para la barra de estado y en
+ * escritorio solo baja el titulo un poco. */
+#define MARGEN_SUPERIOR(h) ((h) / 12)
+
 static void titulo(uint32_t *px, int w, int h) {
     const char *l1 = "LOS SIMS";
     const char *l2 = "TOMAN LA CALLE";
@@ -277,7 +281,7 @@ static void titulo(uint32_t *px, int w, int h) {
     while (esc > 1 &&
            (ui_text_width(l1, esc) > w - 4 * MARGEN(h) ||
             ui_text_height(esc) + ui_text_height((esc + 1) / 2) + esc
-                > BANDA_TITULO(h) - MARGEN(h))) {
+                > BANDA_TITULO(h) - MARGEN_SUPERIOR(h) - MARGEN(h))) {
         esc--;
     }
     int esc2 = (esc + 1) / 2;
@@ -285,8 +289,8 @@ static void titulo(uint32_t *px, int w, int h) {
     while (esc2 > 1 && ui_text_width(l2, esc2) > w - 4 * MARGEN(h)) { esc2--; }
 
     int alto = ui_text_height(esc) + esc + ui_text_height(esc2);
-    int y = (BANDA_TITULO(h) - alto) / 2;
-    if (y < 0) { y = 0; }
+    int y = MARGEN_SUPERIOR(h) + (BANDA_TITULO(h) - MARGEN_SUPERIOR(h) - alto) / 2;
+    if (y < MARGEN_SUPERIOR(h)) { y = MARGEN_SUPERIOR(h); }
     ui_text(px, w, h, (w - ui_text_width(l1, esc)) / 2, y, l1, esc,
             UI_TEXTO, 1);
     ui_text(px, w, h, (w - ui_text_width(l2, esc2)) / 2,
@@ -340,6 +344,30 @@ void launcher_render(Launcher *l, const Config *c, uint32_t *px, int w, int h) {
     int filas[LAUNCHER_MAX_FILAS];
     int n = lista_filas(l, filas, LAUNCHER_MAX_FILAS);
 
+    /* UNA sola escala para todas las filas, la que hace entrar a la mas
+     * larga.
+     *
+     * El primer intento la calculaba por fila, y el resultado en el
+     * telefono fue una lista con cada renglon de un tamanio distinto:
+     * "ESCALADO NITIDO" enorme y "TAMANIO DE VENTANA" chiquito, porque
+     * cada uno se agrandaba hasta llenar su propio ancho. Se veia
+     * desprolijo y ademas hacia dificil leerla de un vistazo. */
+    int pad = fila_h / 2;
+    int esc = fila_h / 8;
+    if (esc < 1) { esc = 1; }
+    for (int k = 0; k < visibles && l->top + k < n; k++) {
+        char e2[64], v2[64];
+        if (!menu_row_text(&l->menu, c, filas[l->top + k], e2, sizeof(e2),
+                           v2, sizeof(v2))) {
+            continue;
+        }
+        while (esc > 1 &&
+               ui_text_width(e2, esc) + ui_text_width(v2, esc) + pad * 3
+                   > panel_w) {
+            esc--;
+        }
+    }
+
     for (int k = 0; k < visibles && l->top + k < n; k++) {
         int row = filas[l->top + k];
         char etiqueta[64], valor[64];
@@ -353,18 +381,6 @@ void launcher_render(Launcher *l, const Config *c, uint32_t *px, int w, int h) {
         ui_round_rect_border(px, w, h, panel_x, y, panel_w, fila_h, fila_h / 4,
                              2, sel ? UI_SEL_BORDE : UI_PANEL_BORDE);
 
-        /* La escala se achica hasta que la etiqueta y el valor entren
-         * SIN pisarse. Si no, un nombre de tecla largo ("Left Shift") se
-         * mete debajo de la etiqueta y se lee cualquier cosa -- es el
-         * mismo defecto que ya habia aparecido en el menu de ESC. */
-        int esc = fila_h / 8;
-        if (esc < 1) { esc = 1; }
-        int pad = fila_h / 2;
-        while (esc > 1 &&
-               ui_text_width(etiqueta, esc) + ui_text_width(valor, esc) +
-                   pad * 3 > panel_w) {
-            esc--;
-        }
         int ty = y + (fila_h - ui_text_height(esc)) / 2;
         ui_text(px, w, h, panel_x + pad, ty, etiqueta, esc,
                 sel ? UI_TEXTO_SEL : UI_TEXTO, 0);

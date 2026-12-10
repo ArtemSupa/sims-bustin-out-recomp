@@ -66,46 +66,91 @@ void touch_layout(int w, int h, int juego_x, int juego_y,
 
     int izq_w = juego_x;
     int der_w = w - (juego_x + juego_w);
-    int sobre = (izq_w < FRANJA_MINIMA || der_w < FRANJA_MINIMA);
-    out->sobre_el_juego = sobre;
+    int abajo_h = h - (juego_y + juego_h);
 
+    /* Tres disposiciones, en orden de preferencia. La primera que entre
+     * gana, y las dos primeras NO tapan el juego.
+     *
+     *  1. FRANJAS LATERALES (telefono acostado). El GBA es 3:2 y un
+     *     telefono casi 2:1, asi que sobran ~340 px a cada lado.
+     *  2. FRANJA DE ABAJO (telefono parado). Ahi no sobra nada a los
+     *     costados pero sobra muchisimo arriba y abajo: en vertical el
+     *     juego ocupa un tercio de la altura. Lo pidio el usuario
+     *     despues de ver la primera version, que no miraba esta franja y
+     *     mandaba todo encima del juego.
+     *  3. ENCIMA DEL JUEGO, semitransparente. Ultimo recurso para una
+     *     pantalla donde no sobre nada (una tablet 4:3).
+     *
+     * `vertical` distingue la forma de la zona, no la del telefono: una
+     * franja ALTA Y ANGOSTA (los costados) y una BAJA Y ANCHA (la de
+     * abajo) necesitan repartir los botones distinto. */
     int zi_x, zi_w, zd_x, zd_w, zona_y, zona_h;
-    if (!sobre) {
-        zi_x = 0;          zi_w = izq_w;
+    int vertical;   /* 1 = franja alta y angosta */
+    if (izq_w >= FRANJA_MINIMA && der_w >= FRANJA_MINIMA) {
+        zi_x = 0;                 zi_w = izq_w;
         zd_x = juego_x + juego_w; zd_w = der_w;
-        zona_y = 0;        zona_h = h;
+        zona_y = 0;               zona_h = h;
+        vertical = 1;
+        out->sobre_el_juego = 0;
+    } else if (abajo_h >= FRANJA_MINIMA) {
+        zi_x = 0;      zi_w = w / 2;
+        zd_x = w / 2;  zd_w = w - w / 2;
+        zona_y = juego_y + juego_h;
+        zona_h = abajo_h;
+        vertical = 0;
+        out->sobre_el_juego = 0;
     } else {
-        /* No hay franjas: los controles van ENCIMA del juego, en la
-         * mitad de abajo y a los costados, que es donde menos estorban
-         * (el HUD de este juego vive abajo al centro). */
         int ancho = w / 3;
         if (ancho > 320) { ancho = 320; }
-        zi_x = 0;      zi_w = ancho;
+        zi_x = 0;         zi_w = ancho;
         zd_x = w - ancho; zd_w = ancho;
         zona_y = juego_y + juego_h / 2;
         zona_h = (juego_y + juego_h) - zona_y;
+        vertical = 1;
+        out->sobre_el_juego = 1;
     }
     out->lado_izq_w = zi_w;
     out->lado_der_x = zd_x;
 
-    /* ---------------- cruceta, franja izquierda ---------------- */
-    /* Se arma con 4 rectangulos en cruz y 4 diagonales implicitas: un
-     * toque en una esquina cae en los DOS rectangulos vecinos porque se
-     * solapan a proposito, y asi se puede caminar en diagonal. Sin ese
-     * solape hay que acertar la cruz exacta y el personaje se traba en
-     * las esquinas, que es la queja numero uno de los controles
-     * tactiles. */
-    /* La cruceta entera mide 3 teclas de lado, asi que la tecla sale de
-     * dividir el ancho disponible MENOS un margen. Sin el margen la
-     * cruceta toca el borde de la pantalla y el brazo izquierdo queda
-     * cortado -- paso en el primer render. */
-    int margen_d = zi_w / 10;
-    int tecla = (zi_w - 2 * margen_d) / 3;
-    if (tecla > zona_h / 5) { tecla = zona_h / 5; }
+    /* START y SELECT se reservan PRIMERO, y el resto de los botones se
+     * reparte lo que queda. Hacerlo al reves fue el bug: la cruceta se
+     * quedaba con toda la franja y despues SELECT se dibujaba encima.
+     * Lo encontro el test del caso vertical. */
+    int ph = zona_h / 7;
+    if (ph < 14) { ph = 14; }
+    int pw = (zi_w < zd_w ? zi_w : zd_w) * 3 / 4;
+    int margen = zona_h / 20;
+    if (margen < 4) { margen = 4; }
+
+    int py;          /* donde va la fila de START/SELECT */
+    int libre_y;     /* la sub-zona que queda para cruceta y botones */
+    int libre_h;
+    if (vertical) {
+        /* Franja alta: START/SELECT abajo del todo, el resto arriba. */
+        py = zona_y + zona_h - ph - margen;
+        libre_y = zona_y;
+        libre_h = py - margen - zona_y;
+    } else {
+        /* Franja baja: tambien abajo, pero queda poco arriba y hay que
+         * contarlo bien. */
+        py = zona_y + zona_h - ph - margen;
+        libre_y = zona_y + margen;
+        libre_h = py - margen - libre_y;
+    }
+    if (libre_h < 24) { libre_h = 24; }
+
+    /* ---------------- cruceta, lado izquierdo ---------------- */
+    /* La cruceta entera mide 3 teclas de lado. Sale de dividir lo que hay
+     * MENOS un margen: sin el, toca el borde de la pantalla y el brazo
+     * izquierdo queda cortado (paso en el primer render). */
+    int tecla = (zi_w - 2 * (zi_w / 10)) / 3;
+    if (tecla > libre_h / 3) { tecla = libre_h / 3; }
     if (tecla < 8) { tecla = 8; }
     int dcx = zi_x + zi_w / 2;
-    int dcy = zona_y + zona_h - zona_h / 4 - tecla / 2;
-    if (!sobre) { dcy = zona_y + zona_h * 3 / 5; }
+    int dcy = libre_y + libre_h - libre_h / 3;
+    if (dcy + tecla * 3 / 2 > py - margen) {
+        dcy = py - margen - tecla * 3 / 2;
+    }
 
     /* El solape va solo en el eje PERPENDICULAR al brazo: asi las cuatro
      * esquinas quedan cubiertas por dos brazos (las diagonales) sin que
@@ -119,46 +164,57 @@ void touch_layout(int w, int h, int juego_x, int juego_y,
               0, solape, TOUCH_LEFT);
     zona_dpad(out, dcx + tecla / 2, dcy - tecla / 2, tecla, tecla,
               0, solape, TOUCH_RIGHT);
-    /* El centro, que no manda ninguna tecla pero cierra la cruz
-     * visualmente: sin el, los cuatro brazos se ven sueltos. */
+    /* El centro, que no manda ninguna tecla pero cierra la cruz: sin el,
+     * los cuatro brazos se ven sueltos. */
     zona_rect(out, dcx - tecla / 2, dcy - tecla / 2, tecla, tecla, 0, "", 1);
 
-    /* L arriba a la izquierda. */
-    int hombro_r = tecla / 2;
-    zona_circ(out, zi_x + zi_w / 2, zona_y + zona_h / 6, hombro_r,
-              TOUCH_L, TOUCH_ACCION_NINGUNA, "L");
-
-    /* ---------------- A / B, franja derecha ---------------- */
+    /* ---------------- A / B, lado derecho ---------------- */
     int br = tecla * 2 / 3;
     int bcx = zd_x + zd_w / 2;
     int bcy = dcy;
-    /* A arriba-derecha y B abajo-izquierda, como en el GBA real. */
-    zona_circ(out, bcx + br * 3 / 5, bcy - br * 3 / 5, br,
+    /* A arriba-derecha y B abajo-izquierda, como en el GBA real.
+     *
+     * El desplazamiento es 4/5 del radio y no 3/5 por una razon que no
+     * es estetica: con 3/5 los dos CIRCULOS SENSIBLES se solapan (la
+     * distancia entre centros queda en 1,70 radios y hacen falta 2), y
+     * un dedo apoyado entre los dos apretaria A y B A LA VEZ. Con 4/5 la
+     * distancia es 2,26 radios y no se tocan. Lo encontro el test que
+     * compara todas las zonas entre si. */
+    zona_circ(out, bcx + br * 4 / 5, bcy - br * 4 / 5, br,
               TOUCH_A, TOUCH_ACCION_NINGUNA, "A");
-    zona_circ(out, bcx - br * 3 / 5, bcy + br * 3 / 5, br,
+    zona_circ(out, bcx - br * 4 / 5, bcy + br * 4 / 5, br,
               TOUCH_B, TOUCH_ACCION_NINGUNA, "B");
-    zona_circ(out, zd_x + zd_w / 2, zona_y + zona_h / 6, hombro_r,
-              TOUCH_R, TOUCH_ACCION_NINGUNA, "R");
 
-    /* ---------------- START / SELECT y atajos ---------------- */
-    int pw = zd_w * 3 / 4;
-    int ph = tecla / 2;
-    if (ph < 16) { ph = 16; }
-    int px_ = zd_x + (zd_w - pw) / 2;
-    int py = zona_y + zona_h - ph * 5 / 2;
-    zona_rect(out, px_, py, pw, ph, TOUCH_START, "START", 0);
+    /* ---------------- L y R ---------------- */
+    /* Arriba de la cruceta si la franja es alta; a los costados si es
+     * baja, donde arriba no queda lugar. */
+    int hombro_r = tecla / 2;
+    if (vertical) {
+        zona_circ(out, dcx, libre_y + libre_h / 6, hombro_r,
+                  TOUCH_L, TOUCH_ACCION_NINGUNA, "L");
+        zona_circ(out, bcx, libre_y + libre_h / 6, hombro_r,
+                  TOUCH_R, TOUCH_ACCION_NINGUNA, "R");
+    } else {
+        zona_circ(out, zi_x + hombro_r + margen, dcy - tecla, hombro_r,
+                  TOUCH_L, TOUCH_ACCION_NINGUNA, "L");
+        zona_circ(out, zd_x + zd_w - hombro_r - margen, dcy - tecla, hombro_r,
+                  TOUCH_R, TOUCH_ACCION_NINGUNA, "R");
+    }
 
-    int sx = zi_x + (zi_w - pw) / 2;
-    zona_rect(out, sx, py, pw, ph, TOUCH_SELECT, "SELECT", 0);
+    /* ---------------- START / SELECT ---------------- */
+    zona_rect(out, zd_x + (zd_w - pw) / 2, py, pw, ph, TOUCH_START, "START", 0);
+    zona_rect(out, zi_x + (zi_w - pw) / 2, py, pw, ph, TOUCH_SELECT, "SELECT", 0);
 
-    /* MENU y TURBO arriba del todo, chicos y lejos de los botones de
-     * juego: se usan poco y tocarlos sin querer en medio de una partida
-     * es molesto. */
+    /* ---------------- MENU y turbo ---------------- */
+    /* Lo mas lejos posible de los botones de juego: se usan poco y
+     * tocarlos sin querer en medio de una partida es molesto. En vertical
+     * hay una franja libre ARRIBA del juego y van ahi. */
     int ar = hombro_r * 3 / 4;
-    zona_circ(out, zi_x + ar + ar / 2, zona_y + ar + ar / 2, ar,
-              0, TOUCH_ACCION_MENU, "MENU");
-    zona_circ(out, zd_x + zd_w - ar - ar / 2, zona_y + ar + ar / 2, ar,
-              0, TOUCH_ACCION_TURBO, "FF");
+    if (ar < 10) { ar = 10; }
+    int acc_y = (juego_y >= 2 * ar + margen) ? (juego_y / 2)
+                                             : (zona_y + ar + margen);
+    zona_circ(out, ar + margen, acc_y, ar, 0, TOUCH_ACCION_MENU, "MENU");
+    zona_circ(out, w - ar - margen, acc_y, ar, 0, TOUCH_ACCION_TURBO, "FF");
 }
 
 /* ------------------------------------------------------------------ */
