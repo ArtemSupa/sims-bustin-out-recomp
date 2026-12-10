@@ -51,6 +51,14 @@ int sims_main(int argc, char **argv) {
     cycle_set_tick_hook(scheduler_tick);
 
     platform_init("The Sims: Bustin' Out (recomp)", rom_path);
+
+    /* La pantalla de inicio va ANTES del juego y no vuelve hasta que se
+     * elige JUGAR. Tiene que ser despues de platform_init() (necesita la
+     * ventana y la configuracion ya cargada) y antes de func_08000000:
+     * varias opciones solo se aplican al arrancar, y cambiarlas con el
+     * juego ya corriendo no haria nada. */
+    platform_run_launcher();
+
     scheduler_set_frame_hook(platform_present_and_poll);
 
     CpuState cpu;

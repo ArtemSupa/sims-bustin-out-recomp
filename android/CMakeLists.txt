@@ -71,6 +71,9 @@ add_library(main SHARED
     ${REPO_ROOT}/src/platform/config.c
     ${REPO_ROOT}/src/platform/font.c
     ${REPO_ROOT}/src/platform/menu.c
+    ${REPO_ROOT}/src/platform/ui_draw.c
+    ${REPO_ROOT}/src/platform/touch.c
+    ${REPO_ROOT}/src/platform/launcher.c
     ${REPO_ROOT}/src/runtime/cheat.c
     ${REPO_ROOT}/src/runtime/mod.c
     ${REPO_ROOT}/src/runtime/bus.c

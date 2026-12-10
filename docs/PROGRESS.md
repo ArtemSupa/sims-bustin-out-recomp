@@ -2,6 +2,65 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-09) — Controles tactiles, pantalla de inicio, y L/R que estaban invertidos
+
+Tres modulos nuevos en `src/platform/`, todos sin SDL y con tests:
+`ui_draw.c` (dibujo sobre un lienzo ARGB), `touch.c` (cruceta, A/B, L/R,
+START/SELECT, MENU y turbo) y `launcher.c` (la pantalla de inicio).
+
+**La pantalla de inicio** corre antes del juego y no vuelve hasta que se
+elige JUGAR. No duplica las opciones: salen del mismo modelo que el menu
+de ESC, asi que una opcion nueva aparece sola en las dos.
+
+**Los controles van en las franjas negras**, sin tapar el juego: el GBA
+es 3:2 y un telefono casi 2:1, asi que sobran ~340 px a cada lado. Es lo
+contrario de lo que hace la mayoria de los emuladores en telefono, y aca
+se puede porque el espacio sobra. Solo se dibujan encima si la pantalla
+es tan cuadrada que no quedan franjas utiles.
+
+**Sin teclado no se muestran las filas de asignar teclas** (pedido del
+usuario): en Android no se pueden completar -- hay que apretar la tecla
+que se quiere asignar -- y ademas no se usan. Son 14 de 23 filas.
+
+Opcion nueva `controles_tactiles`: 0 nunca, 1 siempre, 2 auto (el
+defecto, que consulta si hay pantalla tactil).
+
+### Un bug real de hace mes y medio: L y R invertidos
+
+GBATEK pone **R en el bit 8 y L en el bit 9** de KEYINPUT -- al reves de
+lo intuitivo -- y `src/runtime/input.h` los tenia cambiados desde la Fase
+4. Apretar L le llegaba al juego como R. En este juego rotan la camara,
+asi que se sentia como que gira para el lado contrario y se le echaba la
+culpa al juego.
+
+Lo encontro `test_touch.c`, que ata sus bits a los del runtime a
+proposito. `test_input.c` **no ejercitaba L ni R** (solo A, B y START),
+que es por lo que nadie lo vio. Ahora fija los diez bits uno por uno
+contra la tabla de GBATEK.
+
+### Lo que esta verificado y lo que no
+
+Verificado: el dibujo, mirando renders a PNG -- lo que encontro tres
+defectos (cruceta cortada contra el borde, brazos horizontales dibujados
+girados, contornos redondeados con marcas en las puntas); el acierto de
+cada boton y las diagonales de la cruceta; que los controles no invadan
+el juego; que la pantalla de inicio corra en la app real y retenga al
+juego; y que sin teclado desaparezcan exactamente las filas de tecla.
+
+**NO verificado: el toque real y JUGAR -> juego.** El telefono se
+desconecto a mitad del trabajo. En escritorio no se pudo suplir porque
+los eventos de teclado y de boton SINTETIZADOS no llegan a SDL (medido:
+`SendKeys` produce `SDL_TEXTEDITING` sin `SDL_KEYDOWN` porque postea
+`WM_CHAR`; `keybd_event`/`mouse_event` no producen ningun evento de tecla
+ni de boton). Es del arnes, no del codigo -- el camino de teclado del
+launcher es el mismo que el del menu de ESC, ya confirmado por el
+usuario. 148/148 tests.
+
+### Proximo paso
+
+Probarlo en el telefono: instalar el APK, tocar JUGAR, y ver si la
+cruceta y los botones responden donde se ven.
+
 ## (2026-12-09) — ANDROID: corre en un telefono real a velocidad plena
 
 **Verificado en un Samsung Galaxy S25 (Android 17, arm64-v8a) por USB.**

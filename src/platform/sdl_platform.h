@@ -20,6 +20,16 @@
  * (rom/baserom.gba -> rom/baserom.sav); `SIMS_SAVE` la cambia. */
 void platform_init(const char *window_title, const char *rom_path);
 
+/* Muestra la pantalla de inicio y no vuelve hasta que el usuario elige
+ * JUGAR. Si elige salir, termina el proceso.
+ *
+ * Se llama DESPUES de platform_init() y ANTES de arrancar el juego: hay
+ * opciones que solo tienen efecto al arrancar (la escala de ventana,
+ * prender o apagar el audio, que mods se aplican), y en un telefono es
+ * ademas la unica forma de llegar a la configuracion sin tener ya algo
+ * en pantalla que tocar. */
+void platform_run_launcher(void);
+
 /* Firma exacta de SchedulerFrameHook (scheduler.h): se registra
  * directo con scheduler_set_frame_hook(), se llama una vez por cada
  * VBlank NATURAL real -- el mismo punto que ya usa test_boot.c para

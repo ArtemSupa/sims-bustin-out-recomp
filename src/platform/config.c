@@ -60,6 +60,7 @@ void config_defaults(Config *c) {
     c->fullscreen = 0;
     c->smooth_scaling = 0;  /* nitido: es un juego de pixeles */
     c->show_fps = 0;
+    c->touch_controls = 2;   /* automatico */
     c->turbo_speed = 4;
     c->audio_enabled = 1;
     c->audio_latency_ms = 60;
@@ -177,6 +178,8 @@ int config_load(Config *c, const char *path) {
             c->smooth_scaling = parse_int_range(val, 0, 1, c->smooth_scaling);
         } else if (strcmp(key, "mostrar_fps") == 0) {
             c->show_fps = parse_int_range(val, 0, 1, c->show_fps);
+        } else if (strcmp(key, "controles_tactiles") == 0) {
+            c->touch_controls = parse_int_range(val, 0, 2, c->touch_controls);
         } else if (strcmp(key, "turbo_velocidad") == 0) {
             c->turbo_speed = parse_int_range(val, 2, 16, c->turbo_speed);
         }
@@ -225,6 +228,9 @@ int config_save(const Config *c, const char *path) {
     fprintf(f, "escalado_suave    = %d\n", c->smooth_scaling);
     fprintf(f, "# 1 = muestra los cuadros por segundo en pantalla.\n");
     fprintf(f, "mostrar_fps       = %d\n", c->show_fps);
+    fprintf(f, "# Controles tactiles en pantalla: 0 nunca, 1 siempre,\n"
+               "# 2 automatico (solo si hay pantalla tactil).\n");
+    fprintf(f, "controles_tactiles = %d\n", c->touch_controls);
     fprintf(f, "# Cuantas veces mas rapido corre con la tecla de turbo (2 a 16).\n");
     fprintf(f, "turbo_velocidad   = %d\n", c->turbo_speed);
     fprintf(f, "\n");

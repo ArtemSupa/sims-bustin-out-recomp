@@ -10244,3 +10244,103 @@ la casa sin tener controles todavia.
 **Lo que sigue siendo cierto: sin controles tactiles no se juega.** Todo
 lo de arriba se hizo inyectando teclas por USB. En el telefono solo, hoy,
 la app arranca y se ve pero no responde a nada.
+## 2026-12-09 — Controles tactiles y pantalla de inicio
+
+**Decision:** tres modulos nuevos en `src/platform/`, todos sin SDL y
+probados con tests: `ui_draw.c` (primitivas de dibujo sobre un lienzo
+ARGB), `touch.c` (donde cae cada boton y que boton toca un dedo) y
+`launcher.c` (la pantalla de inicio). La capa de SDL solo traduce eventos
+y presenta.
+
+**El lienzo de interfaz es APARTE del framebuffer del GBA.** Mide
+540 filas de alto por lo que de el ancho segun la proporcion de la
+ventana, y se compone encima. No se dibuja en los 240x160 del juego
+porque en un telefono de 2340x1080 el juego ocupa el centro y quedan dos
+franjas negras de ~340 px a cada lado: ahi van los controles, y a esa
+zona no se llega en coordenadas del GBA. Ademas un boton dibujado a 240
+de ancho y escalado nueve veces seria un bloque de pixeles.
+
+Por eso se saco `SDL_RenderSetLogicalSize()`: mantenia la proporcion
+solo, pero dejaba esas franjas FUERA del sistema de coordenadas. El
+rectangulo del juego lo calcula ahora `ui_actualizar_tamanio()`.
+
+**Los controles NO tapan el juego** cuando hay franjas, que es lo
+contrario de lo que hace la mayoria de los emuladores en telefono. Aca el
+espacio sobra y este juego tiene barras de necesidades y menus chicos que
+conviene no esconder. Si la pantalla es tan cuadrada que no quedan
+franjas utiles (una tablet 4:3), ahi si se dibujan encima y
+semitransparentes -- es el unico caso, y mejor eso que botones que no
+entran.
+
+**La cruceta tiene las teclas mas grandes de lo que se ve.** El area
+sensible se extiende en el eje perpendicular a cada brazo, asi que las
+cuatro esquinas quedan cubiertas por dos brazos y se puede caminar en
+diagonal. Sin ese solape hay que acertar la cruz exacta y el personaje se
+traba en las esquinas, que es la queja numero uno de los controles
+tactiles. El rectangulo DIBUJADO y el SENSIBLE se guardan por separado
+(`dx,dy,dw,dh` contra `x,y,w,h`): el primer intento deducia la
+orientacion del brazo comparando ancho con alto, y como el solape va en
+el eje perpendicular, un brazo horizontal terminaba mas alto que ancho y
+se dibujaba girado.
+
+**La pantalla de inicio no duplica las opciones.** Las filas salen del
+mismo modelo que el menu de ESC (`menu_row_count` / `menu_row_text` /
+`menu_handle`); lo unico propio es como se ve y la fila de JUGAR. Si se
+agrega una opcion al menu, aparece sola. Mantener dos listas seria la
+misma trampa que obligo a escribir `tools/android/verificar_fuentes.py`.
+
+**Tocar una fila de VALOR la cambia.** El menu de ESC distingue ENTER
+(para las filas que hacen algo) de IZQUIERDA/DERECHA (para cambiar un
+valor), que funciona con teclado. En una pantalla tactil solo se puede
+tocar, asi que si tocar una fila de valor no hiciera nada, la mitad de
+las opciones serian inalcanzables en un telefono -- y justo las que mas
+se quieren tocar antes de jugar. Ahora "activar" es ENTER para las que lo
+entienden y DERECHA para las de valor, y vale igual con teclado para que
+las dos formas coincidan.
+
+**SIN TECLADO NO SE MUESTRAN LAS FILAS DE ASIGNAR TECLAS.** Lo pidio el
+usuario y tiene razon: en Android no hay teclado, esas filas no se pueden
+completar (hay que APRETAR la tecla que se quiere asignar) y ademas no se
+usan, porque ahi se juega tocando. Son 14 de 23 filas: dejarlas entierra
+la configuracion que importa detras de un desplazamiento largo. Lo decide
+la plataforma con `launcher_set_mostrar_teclas(!tactiles_activos())`.
+
+**Opcion nueva `controles_tactiles`** (0 nunca, 1 siempre, 2 auto;
+automatico por defecto, que consulta `SDL_GetNumTouchDevices()`). Sin esa
+distincion no hay un valor que sirva para los dos lados: en un telefono
+sin controles la app arranca y no responde a nada, y en una PC los
+botones se dibujarian encima del juego sin que nadie los pueda usar.
+
+**UN BUG REAL QUE ENCONTRO EL TEST DE LOS CONTROLES: L y R estaban
+INVERTIDOS** en todo el runtime, desde la Fase 4. GBATEK ("Keypad Input")
+pone **R en el bit 8 y L en el bit 9** -- contraintuitivo, porque en la
+consola L esta a la izquierda -- y `src/runtime/input.h` los tenia al
+reves. El sintoma era mudo: apretar L le llegaba al juego como R. En este
+juego esos botones rotan la camara, asi que se sentia como que gira para
+el lado contrario, algo que se le echa la culpa al juego.
+
+No lo encontro nadie jugando: lo encontro `tests/platform/test_touch.c`,
+que ata sus propios bits a los del runtime a proposito.
+`tests/runtime/test_input.c` **no ejercitaba L ni R** -- solo A, B y
+START -- que es por lo que paso un mes y medio sin que se notara. Ahora
+ese test fija los diez bits uno por uno contra la tabla de GBATEK.
+
+**Lo que esta verificado y lo que no.** Verificado: el dibujo (mirando
+renders a PNG, que encontro tres defectos -- la cruceta cortada contra el
+borde, los brazos horizontales girados, y los contornos redondeados con
+marcas en las puntas); el acierto de cada boton y las diagonales; que los
+controles no invadan el juego; que la pantalla de inicio corra de verdad
+en la app y RETENGA al juego (captura de la ventana + el log, que no
+llega a la linea del interprete); y que sin teclado desaparezcan
+exactamente las filas de tecla.
+
+**NO verificado: el toque real y la transicion JUGAR -> juego.** El
+telefono se desconecto a mitad del trabajo, y en escritorio no se pudo
+suplir: los eventos de teclado y de boton de mouse SINTETIZADOS no llegan
+a SDL. Medido instrumentando el bucle de eventos -- con `SendKeys` llega
+`SDL_TEXTEDITING` pero nunca `SDL_KEYDOWN` (SendKeys postea `WM_CHAR`, no
+eventos de tecla), y con `keybd_event`/`mouse_event` llegan
+`SDL_MOUSEMOTION` y `SDL_WINDOWEVENT` pero ningun boton ni tecla. Es una
+limitacion de la inyeccion de input en Windows, no del codigo: el camino
+de teclado del launcher es el MISMO que el del menu de ESC, que el
+usuario ya confirmo que anda. Queda para probar en el telefono.

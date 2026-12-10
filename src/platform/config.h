@@ -49,6 +49,15 @@ typedef struct {
     int  fullscreen;        /* 0 o 1 */
     int  smooth_scaling;    /* 0 = nitido (pixel), 1 = suavizado */
     int  show_fps;          /* 0 o 1; contador en pantalla */
+    /* Controles tactiles en pantalla: 0 nunca, 1 siempre, 2 automatico.
+     *
+     * AUTOMATICO ES EL DEFECTO, y quiere decir "si el sistema dice que
+     * hay una pantalla tactil". Sin esa distincion no hay un valor que
+     * sirva para los dos lados: en un telefono sin controles la app
+     * arranca y no responde a nada, y en una PC los botones se dibujan
+     * encima del juego sin que nadie los pueda usar. Lo decide la capa
+     * de SDL, que es la unica que sabe si hay tactil. */
+    int  touch_controls;    /* 0 nunca, 1 siempre, 2 auto */
     int  turbo_speed;       /* 2..16; cuantas veces mas rapido con turbo */
     int  audio_enabled;     /* 0 o 1 */
     int  audio_latency_ms;  /* 15..500; colchon del anillo de audio */

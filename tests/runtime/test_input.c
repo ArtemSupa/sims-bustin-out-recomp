@@ -50,6 +50,48 @@ int main(void) {
     check_true("bit de A en 0 (presionado)", (mem_read16(REG_KEYINPUT) & KEY_A) == 0);
     check_true("bit de B en 1 (no presionado)", (mem_read16(REG_KEYINPUT) & KEY_B) != 0);
 
+    /* --- CADA bit en su lugar, contra la tabla de GBATEK ---
+     *
+     * Esto no estaba, y por eso L y R estuvieron INVERTIDOS desde la
+     * Fase 4 hasta el 2026-12-09 sin que nadie lo notara: el test de
+     * arriba solo ejercitaba A, B y START, asi que los dos bits
+     * equivocados nunca se miraron.
+     *
+     * GBATEK, "Keypad Input", KEYINPUT (4000130h):
+     *   0 A, 1 B, 2 Select, 3 Start, 4 Right, 5 Left, 6 Up, 7 Down,
+     *   8 Button R, 9 Button L
+     *
+     * El orden de R y L es contraintuitivo (en la consola L esta a la
+     * izquierda y uno espera que vaya primero), que es justo por lo que
+     * hay que fijarlo con un test y no confiar en la memoria. */
+    static const struct { uint16_t bit; const char *nombre; } BITS[] = {
+        { UINT16_C(0x0001), "bit0 = A" },
+        { UINT16_C(0x0002), "bit1 = B" },
+        { UINT16_C(0x0004), "bit2 = Select" },
+        { UINT16_C(0x0008), "bit3 = Start" },
+        { UINT16_C(0x0010), "bit4 = Right" },
+        { UINT16_C(0x0020), "bit5 = Left" },
+        { UINT16_C(0x0040), "bit6 = Up" },
+        { UINT16_C(0x0080), "bit7 = Down" },
+        { UINT16_C(0x0100), "bit8 = R (GBATEK: R antes que L)" },
+        { UINT16_C(0x0200), "bit9 = L" },
+    };
+    static const uint16_t ESPERADOS[] = {
+        KEY_A, KEY_B, KEY_SELECT, KEY_START,
+        KEY_RIGHT, KEY_LEFT, KEY_UP, KEY_DOWN,
+        KEY_R, KEY_L,
+    };
+    for (size_t i = 0; i < sizeof(BITS) / sizeof(BITS[0]); i++) {
+        CHECK(BITS[i].nombre, ESPERADOS[i], BITS[i].bit);
+        /* Y que de verdad llegue a KEYINPUT en ese bit, no solo que el
+         * #define valga eso. */
+        input_set_keys(ESPERADOS[i]);
+        check_true(BITS[i].nombre,
+                   (mem_read16(REG_KEYINPUT) & BITS[i].bit) == 0 &&
+                   (uint16_t)(~mem_read16(REG_KEYINPUT) & KEY_ALL_MASK) == BITS[i].bit);
+    }
+    input_set_keys((uint16_t)(KEY_A | KEY_START));
+
     /* --- KEYCNT modo OR: alcanza con UNA de las seleccionadas. --- */
     mem_write16(REG_IF, 0xFFFFu);
     mem_write16(REG_KEYCNT, (uint16_t)(KEYCNT_IRQ_ENABLE | KEY_A | KEY_B)); /* OR, selecciona A y B */

@@ -34,7 +34,7 @@ typedef enum {
  * emulador, y al final las opciones y "volver al juego". */
 /* Filas que hay siempre: botones, teclas del emulador, opciones y la de
  * "volver al juego". Las de cheats se suman aparte (menu_row_count). */
-#define MENU_FIXED_ROWS (CFG_BUTTON_COUNT + CFG_HOTKEY_COUNT + 9)
+#define MENU_FIXED_ROWS (CFG_BUTTON_COUNT + CFG_HOTKEY_COUNT + 10)
 
 /* Indices de cada fila. Viven aca y no en el .c para que no haya DOS
  * copias del layout: el test referenciaba las filas por "CFG_BUTTON_COUNT
@@ -46,14 +46,15 @@ typedef enum {
 #define MENU_ROW_FULLSCREEN (MENU_ROW_OPTIONS + 1)
 #define MENU_ROW_SMOOTH     (MENU_ROW_OPTIONS + 2)
 #define MENU_ROW_SHOWFPS    (MENU_ROW_OPTIONS + 3)
-#define MENU_ROW_TURBO      (MENU_ROW_OPTIONS + 4)
-#define MENU_ROW_AUDIO      (MENU_ROW_OPTIONS + 5)
-#define MENU_ROW_VOLUME     (MENU_ROW_OPTIONS + 6)
-#define MENU_ROW_LATENCY    (MENU_ROW_OPTIONS + 7)
+#define MENU_ROW_TACTILES   (MENU_ROW_OPTIONS + 4)
+#define MENU_ROW_TURBO      (MENU_ROW_OPTIONS + 5)
+#define MENU_ROW_AUDIO      (MENU_ROW_OPTIONS + 6)
+#define MENU_ROW_VOLUME     (MENU_ROW_OPTIONS + 7)
+#define MENU_ROW_LATENCY    (MENU_ROW_OPTIONS + 8)
 /* Las filas de cheats se meten ACA, entre las opciones y "volver al
  * juego": lo de volver tiene que quedar ULTIMO, o el menu se lee como si
  * terminara en el medio. */
-#define MENU_ROW_CHEATS     (MENU_ROW_OPTIONS + 8)
+#define MENU_ROW_CHEATS     (MENU_ROW_OPTIONS + 9)
 
 /* Cuantas filas entran en el panel a la vez. Con mas filas que esto el
  * menu se desplaza siguiendo al cursor. */

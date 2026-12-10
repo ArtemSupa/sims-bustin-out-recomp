@@ -479,6 +479,47 @@ else()
 endif()
 add_test(NAME menu COMMAND test_menu)
 
+# Controles tactiles (src/platform/touch.c) y las primitivas de dibujo
+# de interfaz (src/platform/ui_draw.c). Igual que el menu: la logica esta
+# separada de SDL para poder probar DONDE cae cada boton sin abrir una
+# ventana -- un boton mal puesto se encuentra aca o con el telefono en la
+# mano, y lo segundo cuesta una sesion. Linkea src/runtime/input.h solo
+# por los #define de las teclas (el test ata los bits de touch.h a los
+# del runtime para que no se desincronicen).
+add_executable(test_touch
+    tests/platform/test_touch.c
+    src/platform/touch.c
+    src/platform/ui_draw.c
+    src/platform/font.c
+)
+target_include_directories(test_touch PRIVATE src/platform src/runtime)
+if(MSVC)
+    target_compile_options(test_touch PRIVATE /W4)
+else()
+    target_compile_options(test_touch PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME touch COMMAND test_touch)
+
+# Pantalla de inicio (src/platform/launcher.c). Reusa el modelo de filas
+# del menu de ESC, asi que linkea menu.c: lo que se prueba aca es la
+# navegacion propia (la fila de JUGAR), el toque, y que el dibujo no se
+# salga de los rectangulos que despues usa para acertar los toques.
+add_executable(test_launcher
+    tests/platform/test_launcher.c
+    src/platform/launcher.c
+    src/platform/menu.c
+    src/platform/config.c
+    src/platform/ui_draw.c
+    src/platform/font.c
+)
+target_include_directories(test_launcher PRIVATE src/platform)
+if(MSVC)
+    target_compile_options(test_launcher PRIVATE /W4)
+else()
+    target_compile_options(test_launcher PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME launcher COMMAND test_launcher)
+
 # Test del interprete ARM7TDMI de respaldo (src/runtime/interp.c). Usa el
 # bus REAL (bus.c + la ROM) porque escribe y ejecuta instrucciones en
 # IWRAM de verdad, no un mock -- asi tambien queda cubierto que el
@@ -828,6 +869,9 @@ if(EXISTS "${DISPATCH_TABLE_FILE}")
         src/platform/config.c
         src/platform/font.c
         src/platform/menu.c
+        src/platform/ui_draw.c
+        src/platform/touch.c
+        src/platform/launcher.c
         src/runtime/cheat.c
         src/runtime/mod.c
         src/runtime/bus.c

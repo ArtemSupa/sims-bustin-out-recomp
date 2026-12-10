@@ -30,8 +30,20 @@
 #define KEY_LEFT   UINT16_C(0x0020)
 #define KEY_UP     UINT16_C(0x0040)
 #define KEY_DOWN   UINT16_C(0x0080)
-#define KEY_L      UINT16_C(0x0100)
-#define KEY_R      UINT16_C(0x0200)
+/* OJO con estos dos: GBATEK ("Keypad Input") pone **R en el bit 8 y L en
+ * el bit 9**, no al reves. Es contraintuitivo -- en la consola el boton L
+ * esta a la izquierda y uno espera que vaya primero -- y estuvieron
+ * invertidos en este proyecto desde la Fase 4 hasta el 2026-12-09.
+ *
+ * El sintoma era mudo: apretar L le llegaba al juego como R y al reves.
+ * En este juego L y R rotan la camara, asi que se sentia como que la
+ * camara gira para el lado contrario, algo que se le echa la culpa al
+ * juego y no al emulador. No lo encontro nadie jugando: lo encontro el
+ * test de los controles tactiles (tests/platform/test_touch.c), que ata
+ * sus propios bits a estos. tests/runtime/test_input.c no ejercitaba L
+ * ni R, que es por lo que paso un mes y medio sin que se notara. */
+#define KEY_R      UINT16_C(0x0100)
+#define KEY_L      UINT16_C(0x0200)
 #define KEY_ALL_MASK UINT16_C(0x03FF)
 
 #define KEYCNT_IRQ_ENABLE    UINT16_C(0x4000)

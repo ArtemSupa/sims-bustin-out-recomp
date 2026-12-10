@@ -16,6 +16,9 @@
 #include "mod.h"
 #include "config.h"
 #include "menu.h"
+#include "touch.h"
+#include "launcher.h"
+#include "ui_draw.h"
 #include "font.h"
 
 /* Escala real del reloj del GBA (GBATEK): 16.78 MHz / 280896 ciclos
@@ -25,6 +28,50 @@
 static SDL_Window *g_window = NULL;
 static SDL_Renderer *g_renderer = NULL;
 static SDL_Texture *g_texture = NULL;
+
+/* ------------------------------------------------------------------ */
+/* Lienzo de interfaz (controles tactiles y pantalla de inicio)        */
+/* ------------------------------------------------------------------ */
+/* Es un buffer ARGB APARTE del framebuffer de 240x160 del GBA, del
+ * tamanio de la ventana (con el alto fijado en UI_ALTO y el ancho segun
+ * la proporcion). Se compone ENCIMA del juego.
+ *
+ * Por que aparte y no dibujar en el framebuffer del GBA: en un telefono
+ * de 2340x1080 el juego ocupa el centro y quedan dos franjas negras
+ * enormes a los costados. Ahi van los controles, y a esa zona no se
+ * puede llegar en coordenadas del GBA. Ademas un boton dibujado a 240 de
+ * ancho y escalado 9 veces se veria como un bloque de pixeles.
+ *
+ * Alto fijo en vez del real de la ventana: 540 filas alcanzan para que
+ * todo se vea nitido una vez escalado, y acotan el costo de redibujar
+ * (un lienzo de 2340x1080 son 10 MB por pasada). Igual solo se redibuja
+ * cuando algo cambia, ver g_ui_sucio. */
+#define UI_ALTO 540
+static SDL_Texture *g_ui_tex = NULL;
+static uint32_t *g_ui_px = NULL;
+static int g_ui_w = 0, g_ui_h = 0;
+static int g_ui_sucio = 1;
+
+/* El rectangulo del juego DENTRO del lienzo, y dentro de la ventana. */
+static SDL_Rect g_juego_lienzo;
+static SDL_Rect g_juego_ventana;
+
+static TouchLayout g_touch;
+static uint16_t g_touch_keys = 0;
+static TouchAccion g_touch_accion = TOUCH_ACCION_NINGUNA;
+
+/* Dedos activos, en coordenadas del lienzo. SDL da un id por dedo; se
+ * guarda el id para poder borrar el que se levanta sin confundirlo con
+ * otro. El raton se trata como un dedo mas, con un id reservado: asi el
+ * mismo codigo sirve para probar en escritorio. */
+#define MAX_DEDOS 10
+#define ID_RATON  ((SDL_FingerID)-1)
+static struct { SDL_FingerID id; int x, y; int usado; } g_dedos[MAX_DEDOS];
+
+static int hay_pantalla_tactil(void) {
+    return SDL_GetNumTouchDevices() > 0;
+}
+
 static uint64_t g_perf_freq = 0;
 static uint64_t g_next_frame_perf = 0;
 
@@ -40,6 +87,13 @@ static uint64_t g_next_frame_perf = 0;
  * puntual para depurar (y varias ya existian antes que el archivo). Si
  * alguna esta puesta, la del archivo se ignora para ese campo. */
 static Config g_cfg;
+/* Si los controles tactiles se dibujan y responden, segun la
+ * configuracion (0 nunca, 1 siempre, 2 auto). */
+static int tactiles_activos(void) {
+    if (g_cfg.touch_controls == 0) { return 0; }
+    if (g_cfg.touch_controls == 1) { return 1; }
+    return hay_pantalla_tactil();
+}
 static char g_cfg_path[1024];
 
 /* Directorio donde viven los archivos del jugador (configuracion, cheats).
@@ -710,6 +764,191 @@ static void record_open(void) {
     fprintf(stderr, "Grabando el input en %s\n", path);
 }
 
+/* ------------------------------------------------------------------ */
+/* Lienzo: tamanio, rectangulo del juego y composicion                 */
+/* ------------------------------------------------------------------ */
+/* Rehace el lienzo y los rectangulos cuando cambia el tamanio de la
+ * ventana. Es barato y se llama en cada frame: compara primero y solo
+ * reserva si de verdad cambio algo. */
+static void ui_actualizar_tamanio(void) {
+    int win_w = 0, win_h = 0;
+    SDL_GetRendererOutputSize(g_renderer, &win_w, &win_h);
+    if (win_w <= 0 || win_h <= 0) {
+        return;
+    }
+
+    /* El rectangulo del juego en la VENTANA: lo mas grande que entra
+     * manteniendo 3:2, centrado. Es lo que antes hacia
+     * SDL_RenderSetLogicalSize(); se calcula a mano porque ahora hace
+     * falta saber DONDE quedo para poner los controles en las franjas
+     * que sobran, y con logical size esas franjas no son direccionables. */
+    int jw = win_w;
+    int jh = jw * GBA_SCREEN_HEIGHT / GBA_SCREEN_WIDTH;
+    if (jh > win_h) {
+        jh = win_h;
+        jw = jh * GBA_SCREEN_WIDTH / GBA_SCREEN_HEIGHT;
+    }
+    g_juego_ventana.x = (win_w - jw) / 2;
+    g_juego_ventana.y = (win_h - jh) / 2;
+    g_juego_ventana.w = jw;
+    g_juego_ventana.h = jh;
+
+    int nuevo_h = UI_ALTO;
+    int nuevo_w = win_w * nuevo_h / win_h;
+    if (nuevo_w < 160) { nuevo_w = 160; }
+    if (nuevo_w > 4096) { nuevo_w = 4096; }
+
+    /* El mismo rectangulo, en coordenadas del lienzo. */
+    g_juego_lienzo.x = g_juego_ventana.x * nuevo_w / win_w;
+    g_juego_lienzo.y = g_juego_ventana.y * nuevo_h / win_h;
+    g_juego_lienzo.w = g_juego_ventana.w * nuevo_w / win_w;
+    g_juego_lienzo.h = g_juego_ventana.h * nuevo_h / win_h;
+
+    if (nuevo_w == g_ui_w && nuevo_h == g_ui_h && g_ui_px && g_ui_tex) {
+        return;
+    }
+
+    uint32_t *px = (uint32_t *)calloc((size_t)nuevo_w * (size_t)nuevo_h,
+                                      sizeof(uint32_t));
+    SDL_Texture *tex = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888,
+                                         SDL_TEXTUREACCESS_STREAMING,
+                                         nuevo_w, nuevo_h);
+    if (!px || !tex) {
+        /* Se conserva lo viejo: quedarse sin interfaz es mejor que
+         * quedarse sin puntero. Mismo criterio que la textura del juego
+         * al cambiar la escala. */
+        free(px);
+        if (tex) { SDL_DestroyTexture(tex); }
+        fprintf(stderr, "ui: no se pudo crear el lienzo de %dx%d\n",
+                nuevo_w, nuevo_h);
+        return;
+    }
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    free(g_ui_px);
+    if (g_ui_tex) { SDL_DestroyTexture(g_ui_tex); }
+    g_ui_px = px;
+    g_ui_tex = tex;
+    g_ui_w = nuevo_w;
+    g_ui_h = nuevo_h;
+    g_ui_sucio = 1;
+    touch_layout(g_ui_w, g_ui_h, g_juego_lienzo.x, g_juego_lienzo.y,
+                 g_juego_lienzo.w, g_juego_lienzo.h, &g_touch);
+}
+
+static void ui_limpiar(void) {
+    if (g_ui_px) {
+        memset(g_ui_px, 0, (size_t)g_ui_w * (size_t)g_ui_h * sizeof(uint32_t));
+    }
+}
+
+static void ui_subir(void) {
+    if (g_ui_tex && g_ui_px) {
+        SDL_UpdateTexture(g_ui_tex, NULL, g_ui_px,
+                          g_ui_w * (int)sizeof(uint32_t));
+    }
+}
+
+/* Dibuja el frame del juego y, encima, el lienzo de interfaz. */
+static void presentar(const void *rgb) {
+    ui_actualizar_tamanio();
+    if (rgb) {
+        SDL_UpdateTexture(g_texture, NULL, rgb,
+                          GBA_SCREEN_WIDTH * (int)sizeof(uint32_t));
+    }
+    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
+    SDL_RenderClear(g_renderer);
+    if (rgb) {
+        SDL_RenderCopy(g_renderer, g_texture, NULL, &g_juego_ventana);
+    }
+    if (g_ui_tex) {
+        SDL_RenderCopy(g_renderer, g_ui_tex, NULL, NULL);
+    }
+    SDL_RenderPresent(g_renderer);
+}
+
+/* ------------------------------------------------------------------ */
+/* Dedos                                                               */
+/* ------------------------------------------------------------------ */
+static void dedos_limpiar(void) {
+    memset(g_dedos, 0, sizeof(g_dedos));
+}
+
+static void dedo_poner(SDL_FingerID id, int x, int y) {
+    for (int i = 0; i < MAX_DEDOS; i++) {
+        if (g_dedos[i].usado && g_dedos[i].id == id) {
+            g_dedos[i].x = x; g_dedos[i].y = y;
+            return;
+        }
+    }
+    for (int i = 0; i < MAX_DEDOS; i++) {
+        if (!g_dedos[i].usado) {
+            g_dedos[i].usado = 1; g_dedos[i].id = id;
+            g_dedos[i].x = x; g_dedos[i].y = y;
+            return;
+        }
+    }
+}
+
+static void dedo_sacar(SDL_FingerID id) {
+    for (int i = 0; i < MAX_DEDOS; i++) {
+        if (g_dedos[i].usado && g_dedos[i].id == id) {
+            g_dedos[i].usado = 0;
+            return;
+        }
+    }
+}
+
+/* Vuelca los dedos activos a un arreglo de pares (x,y). */
+static int dedos_puntos(int *out, int max_pares) {
+    int n = 0;
+    for (int i = 0; i < MAX_DEDOS && n < max_pares; i++) {
+        if (g_dedos[i].usado) {
+            out[2 * n] = g_dedos[i].x;
+            out[2 * n + 1] = g_dedos[i].y;
+            n++;
+        }
+    }
+    return n;
+}
+
+/* Traduce un evento de dedo o de raton a coordenadas del lienzo y
+ * actualiza la lista. Devuelve 1 si el evento era de los que importan.
+ *
+ * El raton entra por el mismo camino con un id reservado: asi los
+ * controles se pueden probar en escritorio con un clic, que es lo que
+ * permitio verificarlos antes de tener el telefono a mano. */
+static int dedos_procesar_evento(const SDL_Event *ev) {
+    switch (ev->type) {
+    case SDL_FINGERDOWN:
+    case SDL_FINGERMOTION:
+        dedo_poner(ev->tfinger.fingerId,
+                   (int)(ev->tfinger.x * (float)g_ui_w),
+                   (int)(ev->tfinger.y * (float)g_ui_h));
+        return 1;
+    case SDL_FINGERUP:
+        dedo_sacar(ev->tfinger.fingerId);
+        return 1;
+    case SDL_MOUSEBUTTONDOWN:
+    case SDL_MOUSEMOTION: {
+        if (ev->type == SDL_MOUSEMOTION && !(ev->motion.state & SDL_BUTTON_LMASK)) {
+            return 0;
+        }
+        int win_w = 0, win_h = 0;
+        SDL_GetRendererOutputSize(g_renderer, &win_w, &win_h);
+        if (win_w <= 0 || win_h <= 0) { return 0; }
+        int mx = (ev->type == SDL_MOUSEMOTION) ? ev->motion.x : ev->button.x;
+        int my = (ev->type == SDL_MOUSEMOTION) ? ev->motion.y : ev->button.y;
+        dedo_poner(ID_RATON, mx * g_ui_w / win_w, my * g_ui_h / win_h);
+        return 1;
+    }
+    case SDL_MOUSEBUTTONUP:
+        dedo_sacar(ID_RATON);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static void record_frame(uint16_t mask) {
     uint32_t frame = g_record_frame++;
     if (!g_record_file || mask == 0u) { return; }
@@ -755,9 +994,12 @@ void platform_init(const char *window_title, const char *rom_path) {
         fprintf(stderr, "platform_init: SDL_CreateRenderer fallo: %s\n", SDL_GetError());
         exit(1);
     }
-    /* La ventana se puede redimensionar; esto hace que al estirarla el
-     * juego mantenga su proporcion con bandas, en vez de deformarse. */
-    SDL_RenderSetLogicalSize(g_renderer, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT);
+    /* NO se usa SDL_RenderSetLogicalSize. Mantenia la proporcion solo,
+     * pero deja las franjas negras de los costados FUERA del sistema de
+     * coordenadas, y ahi es justo donde van los controles tactiles. El
+     * rectangulo del juego lo calcula ui_actualizar_tamanio(), que ademas
+     * lo necesita para saber cuanto espacio sobra. */
+    SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_BLEND);
 
     g_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING,
         GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT);
@@ -1050,16 +1292,128 @@ static void menu_run(uint32_t (*px)[GBA_SCREEN_WIDTH]) {
         memcpy(dibujo, frame, sizeof(dibujo));
         menu_render(&g_menu, &g_cfg, (uint32_t *)dibujo,
                     GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT);
-        SDL_UpdateTexture(g_texture, NULL, dibujo,
-                          GBA_SCREEN_WIDTH * (int)sizeof(uint32_t));
-        SDL_RenderClear(g_renderer);
-        SDL_RenderCopy(g_renderer, g_texture, NULL, NULL);
-        SDL_RenderPresent(g_renderer);
+        presentar(dibujo);
         SDL_Delay(16);
     }
 
     /* El juego no tiene que ver las teclas que se apretaron en el menu. */
     input_set_keys(0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Pantalla de inicio                                                  */
+/* ------------------------------------------------------------------ */
+/* Corre ANTES de que el juego arranque y no vuelve hasta que se elige
+ * JUGAR (o se cierra la app). Ver src/platform/launcher.h para por que
+ * existe: en un telefono no hay forma de llegar a la configuracion sin
+ * algo que ya este en pantalla, y varias opciones solo tienen efecto al
+ * arrancar.
+ *
+ * La logica y el dibujo estan en launcher.c, sin SDL. Aca solo se
+ * traducen eventos y se presenta. */
+void platform_run_launcher(void) {
+    Launcher l;
+    launcher_init(&l);
+    /* Las filas de asignar teclas solo tienen sentido donde hay teclado.
+     * Con los controles en pantalla activos no se pueden completar (hay
+     * que APRETAR la tecla que se quiere asignar) y ademas no se usan,
+     * porque ahi se juega tocando. Son 14 de 23 filas: ocultarlas deja a
+     * la vista la configuracion que de verdad importa. */
+    launcher_set_mostrar_teclas(&l, !tactiles_activos());
+    dedos_limpiar();
+
+    while (l.resultado == LAUNCHER_EN_PANTALLA) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) {
+                l.resultado = LAUNCHER_SALIR;
+                break;
+            }
+            /* Un toque se atiende al LEVANTAR el dedo, no al apoyarlo:
+             * asi se puede apoyar, ver que quedo marcado y correr el
+             * dedo antes de soltar sin activar nada. Es lo que espera
+             * cualquiera que haya usado un telefono. */
+            if (ev.type == SDL_FINGERUP) {
+                int x = (int)(ev.tfinger.x * (float)g_ui_w);
+                int y = (int)(ev.tfinger.y * (float)g_ui_h);
+                launcher_tocar(&l, &g_cfg, x, y);
+                continue;
+            }
+            if (ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) {
+                int win_w = 0, win_h = 0;
+                SDL_GetRendererOutputSize(g_renderer, &win_w, &win_h);
+                if (win_w > 0 && win_h > 0) {
+                    launcher_tocar(&l, &g_cfg,
+                                   ev.button.x * g_ui_w / win_w,
+                                   ev.button.y * g_ui_h / win_h);
+                }
+                continue;
+            }
+            if (ev.type == SDL_KEYDOWN && ev.key.repeat == 0) {
+                /* Si esta esperando una tecla para reasignar un boton,
+                 * la proxima que se apriete ES esa. */
+                /* OJO: menu_action_from_key() toma un KEYCODE
+                 * (keysym.sym), no un SCANCODE. Son dos numeraciones
+                 * distintas -- SDLK_RETURN vale 13 y el scancode de la
+                 * misma tecla vale 40 -- y pasar una por la otra no da
+                 * error de compilacion porque las dos son enteros.
+                 * El primer intento de este bucle pasaba el scancode y
+                 * el resultado era que Enter no hacia nada y otras
+                 * teclas disparaban acciones que no les correspondian.
+                 *
+                 * Para ASIGNAR, en cambio, se usa el SCANCODE a
+                 * proposito: el nombre se guarda por posicion fisica de
+                 * la tecla, no por el caracter que produce (ver
+                 * config.h). Es la misma distincion que ya hace
+                 * menu_on_keydown(). */
+                if (l.menu.state == MENU_WAITING_KEY) {
+                    if (ev.key.keysym.sym == SDLK_ESCAPE) {
+                        menu_assign_key(&l.menu, &g_cfg, NULL);
+                    } else {
+                        const char *nombre =
+                            SDL_GetScancodeName(ev.key.keysym.scancode);
+                        if (nombre && nombre[0]) {
+                            menu_assign_key(&l.menu, &g_cfg, nombre);
+                            l.dirty = 1;
+                        }
+                    }
+                    continue;
+                }
+                MenuAction a;
+                if (menu_action_from_key(ev.key.keysym.sym, &a)) {
+                    launcher_handle(&l, &g_cfg, a);
+                }
+            }
+        }
+
+        ui_actualizar_tamanio();
+        ui_limpiar();
+        launcher_render(&l, &g_cfg, g_ui_px, g_ui_w, g_ui_h);
+        ui_subir();
+        /* Sin frame de juego: el launcher ocupa la pantalla entera. */
+        presentar(NULL);
+        SDL_Delay(16);
+    }
+
+    if (l.dirty) {
+        config_persist();
+        cheats_persist();
+        menu_apply_live();
+    }
+
+    if (l.resultado == LAUNCHER_SALIR) {
+        platform_shutdown();
+        exit(0);
+    }
+
+    /* Se limpia el lienzo y los dedos: lo que se toco para apretar
+     * JUGAR no tiene que llegarle al juego como un boton apretado. */
+    dedos_limpiar();
+    g_touch_keys = 0;
+    g_touch_accion = TOUCH_ACCION_NINGUNA;
+    g_ui_sucio = 1;
+    ui_limpiar();
+    ui_subir();
 }
 
 void platform_present_and_poll(CpuState *cpu) {
@@ -1077,6 +1431,9 @@ void platform_present_and_poll(CpuState *cpu) {
             platform_shutdown();
             bus_shutdown();
             exit(0);
+        }
+        if (dedos_procesar_evento(&event)) {
+            continue;
         }
         if (event.type == SDL_KEYDOWN && event.key.repeat == 0) {
             SDL_Scancode sc = event.key.keysym.scancode;
@@ -1136,6 +1493,37 @@ void platform_present_and_poll(CpuState *cpu) {
 
     /* Pausa: se queda dando vueltas presentando el mismo frame. El juego no
      * avanza porque este hook no vuelve, igual que con el menu. */
+    /* Estado tactil del frame. Va ACA, despues de leer los eventos y
+     * ANTES de atender `abrir_menu`, para que el boton de MENU en
+     * pantalla entre por el mismo camino que la tecla y no por uno
+     * paralelo que haya que mantener aparte. */
+    if (tactiles_activos()) {
+        int puntos[MAX_DEDOS * 2];
+        int n = dedos_puntos(puntos, MAX_DEDOS);
+        uint16_t tk = touch_keys(&g_touch, puntos, n);
+        TouchAccion ta = touch_accion(&g_touch, puntos, n);
+        if (tk != g_touch_keys || ta != g_touch_accion) {
+            g_touch_keys = tk;
+            g_touch_accion = ta;
+            g_ui_sucio = 1;   /* cambio lo que hay que resaltar */
+        }
+        /* El turbo se MANTIENE mientras el dedo este encima, igual que
+         * la tecla. El menu en cambio se abre con el FLANCO: con un dedo
+         * apoyado medio segundo se abriria treinta veces. */
+        if (ta == TOUCH_ACCION_TURBO) {
+            g_turbo = 1;
+        }
+        static TouchAccion accion_previa = TOUCH_ACCION_NINGUNA;
+        if (ta == TOUCH_ACCION_MENU && accion_previa != TOUCH_ACCION_MENU) {
+            abrir_menu = 1;
+        }
+        accion_previa = ta;
+    } else if (g_touch_keys || g_touch_accion != TOUCH_ACCION_NINGUNA) {
+        g_touch_keys = 0;
+        g_touch_accion = TOUCH_ACCION_NINGUNA;
+        g_ui_sucio = 1;
+    }
+
     while (g_paused && !abrir_menu) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -1164,11 +1552,7 @@ void platform_present_and_poll(CpuState *cpu) {
         memcpy(pausa, rgb, sizeof(pausa));
         font_draw((uint32_t *)pausa, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT,
                   4, 4, "PAUSA", 0xFFFFD040u, 1);
-        SDL_UpdateTexture(g_texture, NULL, pausa,
-                          GBA_SCREEN_WIDTH * (int)sizeof(uint32_t));
-        SDL_RenderClear(g_renderer);
-        SDL_RenderCopy(g_renderer, g_texture, NULL, NULL);
-        SDL_RenderPresent(g_renderer);
+        presentar(pausa);
         SDL_Delay(16);
     }
 
@@ -1206,12 +1590,29 @@ void platform_present_and_poll(CpuState *cpu) {
                   4, 4, texto, 0xFF40FF40u, 1);
     }
 
-    SDL_UpdateTexture(g_texture, NULL, rgb, GBA_SCREEN_WIDTH * (int)sizeof(uint32_t));
-    SDL_RenderClear(g_renderer);
-    SDL_RenderCopy(g_renderer, g_texture, NULL, NULL);
-    SDL_RenderPresent(g_renderer);
+    /* Los controles tactiles se redibujan solo cuando cambia algo: son
+     * ~30 mil pixeles de formas suavizadas y hacerlo en cada frame
+     * costaria mas que el juego entero. */
+    if (tactiles_activos()) {
+        if (g_ui_sucio) {
+            ui_limpiar();
+            touch_render(g_ui_px, g_ui_w, g_ui_h, &g_touch, g_touch_keys,
+                         g_touch_accion);
+            ui_subir();
+            g_ui_sucio = 0;
+        }
+    } else if (!g_ui_sucio) {
+        ui_limpiar();
+        ui_subir();
+        g_ui_sucio = 0;
+    }
+    presentar(rgb);
 
     uint16_t keys = read_keys_from_keyboard();
+    /* Los dedos se SUMAN al teclado en vez de reemplazarlo: un telefono
+     * con un mando bluetooth conectado tiene los dos, y en escritorio el
+     * raton sirve para probar los controles sin soltar el teclado. */
+    keys |= g_touch_keys;
     record_frame(keys);
     input_set_keys(keys);
     input_check_irq();

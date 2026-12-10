@@ -19,6 +19,7 @@
 #define ROW_FULLSCREEN MENU_ROW_FULLSCREEN
 #define ROW_SMOOTH     MENU_ROW_SMOOTH
 #define ROW_SHOWFPS    MENU_ROW_SHOWFPS
+#define ROW_TACTILES   MENU_ROW_TACTILES
 #define ROW_TURBO      MENU_ROW_TURBO
 #define ROW_AUDIO      MENU_ROW_AUDIO
 #define ROW_VOLUME     MENU_ROW_VOLUME
@@ -151,6 +152,7 @@ int menu_handle(Menu *m, Config *c, MenuAction a) {
         case ROW_FULLSCREEN: changed = bump(&c->fullscreen, d, 0, 1); break;
         case ROW_SMOOTH:     changed = bump(&c->smooth_scaling, d, 0, 1); break;
         case ROW_SHOWFPS:    changed = bump(&c->show_fps, d, 0, 1); break;
+        case ROW_TACTILES:   changed = bump(&c->touch_controls, d, 0, 2); break;
         case ROW_TURBO:      changed = bump(&c->turbo_speed, d, 2, 16); break;
         case ROW_AUDIO:      changed = bump(&c->audio_enabled, d, 0, 1); break;
         case ROW_VOLUME:     changed = bump(&c->audio_volume, d * 5, 0, 100); break;
@@ -294,6 +296,12 @@ int menu_row_text(const Menu *m, const Config *c, int row,
     case ROW_SHOWFPS:
         snprintf(out_label, (size_t)label_size, "Mostrar FPS");
         snprintf(out_value, (size_t)value_size, "%s", c->show_fps ? "si" : "no");
+        return 1;
+    case ROW_TACTILES:
+        snprintf(out_label, (size_t)label_size, "Controles en pantalla");
+        snprintf(out_value, (size_t)value_size, "%s",
+                 (c->touch_controls == 0) ? "nunca"
+                 : (c->touch_controls == 1) ? "siempre" : "auto");
         return 1;
     case ROW_TURBO:
         snprintf(out_label, (size_t)label_size, "Velocidad del turbo");
