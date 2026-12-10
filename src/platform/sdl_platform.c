@@ -927,6 +927,26 @@ static void fps_tick(void) {
         g_fps = (double)g_fps_frames * (double)g_perf_freq / (double)elapsed;
         g_fps_frames = 0;
         g_fps_mark = now;
+
+        /* Ademas de dibujarlo, imprimirlo cada 5 segundos.
+         *
+         * POR QUE: en un telefono el contador en pantalla es ilegible
+         * desde afuera. Para medir el rendimiento hay que sacar una
+         * captura, recortar la esquina y agrandarla -- y aun asi un
+         * numero de 3 pixeles de alto escalado no se lee con confianza.
+         * Por stderr va a logcat (ver src/platform/android_entry.c), que
+         * se lee con `adb logcat -s sims` y da un numero exacto.
+         *
+         * Cada 5 segundos y no cada uno: alcanza para ver si el ritmo se
+         * sostiene, y no llena la consola de escritorio, donde el
+         * contador en pantalla ya se lee bien. */
+        static int segundos = 0;
+        if (++segundos >= 5) {
+            segundos = 0;
+            if (g_cfg.show_fps) {
+                fprintf(stderr, "fps: %.1f%s\n", g_fps, g_turbo ? " (turbo)" : "");
+            }
+        }
     }
 }
 

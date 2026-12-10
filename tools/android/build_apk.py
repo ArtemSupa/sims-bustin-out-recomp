@@ -256,8 +256,28 @@ def firmar(bt: Path, apk: Path, trabajo: Path) -> Path:
     zipalign = exe(bt / "zipalign")
     apksigner = exe(bt / "apksigner")
     alineado = trabajo / "alineado.apk"
-    print("  zipalign")
-    correr([zipalign, "-f", "-p", "4", apk, alineado])
+    print("  zipalign (paginas de 16 KB)")
+    # -P 16: las .so quedan alineadas a 16 KB dentro del zip.
+    #
+    # Android paso de paginas de 4 KB a 16 KB. Desde Android 6 el sistema
+    # mapea las librerias DIRECTO del APK sin extraerlas, asi que su
+    # offset dentro del zip tiene que caer en un limite de pagina. Con 4
+    # KB, un telefono moderno muestra un dialogo de "Compatibilidad de
+    # apps" al arrancar (pasó de verdad, Galaxy S25 con Android 17) y en
+    # un dispositivo con paginas de 16 KB la app no carga.
+    #
+    # Esta es la mitad del arreglo; la otra es que el enlazador alinee
+    # los segmentos, en android/CMakeLists.txt. Hacen falta las dos.
+    #
+    # OJO con la linea de comandos: `-P` y `-p` NO se pueden combinar
+    # (`-p` es el modo viejo de 4 KB), y el `4` del final NO es el
+    # tamanio de pagina sino la alineacion general de las entradas del
+    # zip, que es un argumento posicional obligatorio. Poner "-P 16 -p 4"
+    # hace que zipalign imprima su ayuda y salga con error, y el APK
+    # queda SIN FIRMAR -- el sintoma despues es un
+    # INSTALL_PARSE_FAILED_NO_CERTIFICATES al instalar, que no se parece
+    # en nada a la causa.
+    correr([zipalign, "-f", "-P", "16", "4", apk, alineado])
     ks = keystore_de_debug(bt, trabajo)
     print("  apksigner")
     correr([apksigner, "sign",

@@ -2,6 +2,64 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-09) — ANDROID: corre en un telefono real a velocidad plena
+
+**Verificado en un Samsung Galaxy S25 (Android 17, arm64-v8a) por USB.**
+La app se instala, arranca, carga la partida real del usuario y se juega.
+
+```
+pantalla de titulo   59,5 - 59,9 fps
+dentro del juego     57,8 - 58,9 fps   (~98% de los 59,7275 Hz del GBA)
+```
+
+En la practica es velocidad plena. **No esta medido si el 2% que falta es
+CPU o el control de ritmo** (2% de 16,7 ms son 0,3 ms, del orden de la
+granularidad del `SDL_Delay`); distinguirlo no cambia la conclusion.
+
+Recorrido hecho sin tocar el telefono, inyectando teclas por adb: titulo
+-> menu principal -> Cargar Sim -> ranura 1 -> la casa, con el Sim en la
+moto y el HUD completo.
+
+**Cero codigo especifico de Android para los archivos del jugador.** La
+configuracion, los cheats, los mods y la partida se crearon solos en el
+directorio privado de la app, porque sus rutas se derivan de la de la ROM
+-- el cambio hecho horas antes por un bug de rutas en Windows.
+
+### Tres cosas que solo aparecieron al correrlo de verdad
+
+1. **Paginas de 16 KB.** Android 17 mostro un dialogo de compatibilidad:
+   las librerias no estaban alineadas. Google ya lo exige para publicar, y
+   en un dispositivo con paginas de 16 KB la app no carga. El arreglo son
+   dos partes: el enlazador (`-Wl,-z,max-page-size=16384`) y zipalign
+   (`-P 16`). Verificado con `llvm-readelf -l`: los LOAD pasaron a 0x4000.
+2. **`zipalign -P` y `-p` son excluyentes** y el `4` final es posicional.
+   Combinarlos hace que imprima su ayuda y falle; el APK queda sin firmar
+   y el sintoma es un `INSTALL_PARSE_FAILED_NO_CERTIFICATES` al instalar.
+3. **El contador de FPS en pantalla no se lee en un telefono.** Ahora
+   `mostrar_fps` tambien lo imprime cada 5 s por stderr -> logcat.
+
+### Para probar input sin controles tactiles
+
+`adb shell input keyevent <cod>` **no alcanza**: manda pulsacion y suelta
+en el mismo instante y el runtime muestrea una vez por frame, asi que la
+tecla se pierde. Con `--longpress` si llega.
+
+```
+adb shell input keyevent --longpress 66   # Return = START
+adb shell input keyevent --longpress 54   # Z = A
+adb shell input keyevent --longpress 20   # Abajo
+```
+
+### Lo que falta
+
+1. **Controles tactiles.** Todo lo de arriba se hizo por USB; en el
+   telefono solo la app arranca y se ve pero no responde. Es el siguiente
+   trabajo y es de diseno: cruceta y botones en pantalla, y repensar el
+   menu de ESC (hoy todo es teclas asignables).
+2. **Que el usuario escuche el audio.** AAudio abre a 16384 Hz con 65 ms
+   de colchon; nadie lo escucho todavia en el telefono.
+3. **Selector de ROM.** Hoy hay que empujarla con `adb push`.
+
 ## (2026-12-09) — Android: compila para las dos arquitecturas y se empaqueta en un APK
 
 El riesgo grande del port era si las ~280.000 lineas de C generado

@@ -122,3 +122,28 @@ target_compile_options(main PRIVATE -Wall -Wextra)
 target_compile_options(main PRIVATE $<$<CONFIG:Debug>:-O2>)
 
 target_link_libraries(main PRIVATE SDL2 SDL2main android log)
+
+# ---------------------------------------------------------------------
+# Paginas de 16 KB
+# ---------------------------------------------------------------------
+# Android paso de paginas de 4 KB a 16 KB, y una libreria alineada a 4 KB
+# no se puede mapear en un dispositivo con paginas de 16. El telefono de
+# prueba (Galaxy S25, Android 17) lo detecto solo y mostro un dialogo de
+# "Compatibilidad de apps" al arrancar: "Esta app no es compatible con 16
+# KB... Las siguientes bibliotecas no estan alineadas".
+#
+# No es cosmetico: Google ya exige 16 KB para publicar, y en un
+# dispositivo que arranque con paginas de 16 KB la app directamente no
+# carga. El arreglo son dos partes y hacen falta las dos:
+#
+#   - aca, que el ENLAZADOR deje los segmentos alineados a 16 KB;
+#   - y en tools/android/build_apk.py, que zipalign deje los .so
+#     alineados a 16 KB DENTRO del zip del APK (zipalign -P 16), porque
+#     desde Android 6 el sistema los mapea directo del APK sin
+#     extraerlos.
+#
+# Alinear solo de un lado no sirve y el aviso sigue apareciendo.
+target_link_options(main PRIVATE "-Wl,-z,max-page-size=16384")
+if(TARGET SDL2)
+    target_link_options(SDL2 PRIVATE "-Wl,-z,max-page-size=16384")
+endif()

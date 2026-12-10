@@ -10185,3 +10185,62 @@ entrada, y las dos fuentes que en escritorio llegan via la biblioteca
 - **No hay controles tactiles.** Sin teclado, la app arranca y se ve pero
   no se juega. Es el siguiente trabajo, y es de diseno, no de
   portabilidad.
+## 2026-12-09 — Android CORRIENDO en un telefono real, a velocidad plena
+
+**Verificado en un Samsung Galaxy S25 (SM-S938B), Android 17, arm64-v8a,
+conectado por depuracion USB.** La app se instala, arranca, carga la
+partida real del usuario y se juega.
+
+**Rendimiento, que era la pregunta que no se podia contestar sin medir:**
+
+    pantalla de titulo   59,5 - 59,9 fps
+    dentro del juego     57,8 - 58,9 fps   (promedio ~58,5)
+
+El GBA real corre a **59,7275 Hz**, asi que dentro del juego esta a ~98%
+del ritmo nominal. En la practica es velocidad plena. **Lo que NO esta
+medido es si ese 2% que falta es CPU o es el control de ritmo** (el
+`SDL_Delay` del frame pacing tiene granularidad de milisegundos, y 2% de
+16,7 ms son 0,3 ms). Distinguirlo pide una medicion aparte y no cambia la
+conclusion practica.
+
+**Nada de esto necesito codigo especifico de Android.** La configuracion,
+los cheats, los mods y la partida se crearon solos en el directorio
+privado de la app, porque sus rutas se derivan de la de la ROM -- el
+cambio del 2026-12-09, hecho por un bug de rutas en Windows.
+
+**Tres cosas que aparecieron al correrlo de verdad:**
+
+1. **Paginas de 16 KB.** Android 17 detecto solo que las librerias no
+   estaban alineadas y mostro un dialogo de "Compatibilidad de apps" al
+   arrancar. No es cosmetico: Google ya lo exige para publicar, y en un
+   dispositivo que arranque con paginas de 16 KB la app directamente no
+   carga. El arreglo son DOS partes y hacen falta las dos: el enlazador
+   (`-Wl,-z,max-page-size=16384`, en android/CMakeLists.txt) y zipalign
+   (`-P 16`, en build_apk.py), porque desde Android 6 el sistema mapea
+   las .so directo del APK sin extraerlas. Verificado con
+   `llvm-readelf -l`: los segmentos LOAD pasaron a alineacion 0x4000.
+
+2. **`zipalign -P` y `-p` son excluyentes**, y el `4` del final es un
+   argumento posicional obligatorio (la alineacion general de las
+   entradas del zip, no el tamanio de pagina). Poner `-P 16 -p 4` hace
+   que zipalign imprima su ayuda y salga con error; el APK queda SIN
+   FIRMAR y el sintoma despues es un `INSTALL_PARSE_FAILED_NO_CERTIFICATES`
+   al instalar, que no se parece en nada a la causa.
+
+3. **El contador de FPS en pantalla es inservible en un telefono.** Son
+   3 pixeles de alto escalados, en una esquina que la barra de estado
+   tapa; no se lee ni sacando una captura. Ahora `mostrar_fps` ademas lo
+   IMPRIME cada 5 segundos por stderr, que en Android va a logcat. Esa
+   es la unica forma practica de medir el rendimiento desde afuera, y en
+   escritorio tampoco molesta.
+
+**Como se maneja el input desde adb para probar sin controles tactiles:**
+`adb shell input keyevent <codigo>` NO alcanza -- manda pulsacion y
+suelta en el mismo instante y el runtime muestrea el teclado una vez por
+frame, asi que la tecla se pierde entera. Con `--longpress` si llega. Es
+el truco que permitio navegar titulo -> menu -> Cargar Sim -> ranura 1 ->
+la casa sin tener controles todavia.
+
+**Lo que sigue siendo cierto: sin controles tactiles no se juega.** Todo
+lo de arriba se hizo inyectando teclas por USB. En el telefono solo, hoy,
+la app arranca y se ve pero no responde a nada.
