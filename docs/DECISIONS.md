@@ -10492,3 +10492,42 @@ los tests de `menu.c` siguen cubriendo.
 vuelve al juego, pero en la pantalla de INICIO sale de la app.
 Confundirlos seria cerrarle la partida a alguien que aprieta ESC. Lo fija
 un test.
+## 2026-12-10 (cont.) — Dos bugs del toque que solo aparecen en Android
+
+Probando el menu de pausa en el telefono aparecieron dos defectos reales
+del manejo de toque. Ninguno se puede ver en escritorio, porque los dos
+son consecuencia de como Android entrega los eventos.
+
+**1. CADA TOQUE CONTABA DOBLE.** Android manda DOS eventos por cada
+toque: el de dedo y uno de raton SINTETIZADO a partir de el, para que
+las apps viejas que solo entienden raton sigan andando. El bucle de la
+pantalla de opciones atendia los dos, asi que un solo toque en
+"velocidad del turbo" lo movia de 4X a 6X en vez de a 5X. Medido asi,
+tocando una fila una sola vez y mirando cuanto cambiaba.
+
+SDL marca los sintetizados con `SDL_TOUCH_MOUSEID`, y ahora se ignoran
+(`es_raton_sintetizado()`). El raton de verdad sigue andando en
+escritorio, que es para lo que estaba ese camino.
+
+**2. EL BOTON DE MENU ABRIA UNA DE CADA DOS VECES.** La accion se
+decidia MUESTREANDO que dedos habia al terminar de leer los eventos del
+frame. Un toque corto puede entrar y salir de la cola DENTRO del mismo
+frame -- llegan el apoyar y el levantar juntos -- y entonces al muestrear
+no hay ningun dedo y la accion se pierde entera.
+
+Ahora el menu se dispara con el EVENTO de apoyar el dedo, que no se puede
+perder. Los botones del juego (cruceta, A/B, hombros) siguen por
+muestreo, que es lo correcto para algo que se sostiene: ahi lo que
+importa es si el dedo esta puesto, no cuando se apoyo.
+
+**Y el contador de FPS mentia despues de una pausa.** Promedia sobre un
+segundo de reloj de PARED, y ese segundo incluia el rato que el menu
+estuvo abierto: marcaba 3,9 fps al volver al juego. Se reinicia la
+ventana de medicion al salir del menu -- y tambien el reloj del proximo
+frame, porque si no el control de ritmo cree que se atraso todo lo que
+duro la pausa y el juego sale corriendo para recuperar un tiempo que
+nunca tuvo que simular.
+
+**Verificado en el telefono:** un toque en una fila la mueve UN paso; el
+boton de MENU abre las tres veces de tres y VOLVER AL JUEGO devuelve al
+juego; y el FPS al volver marca 59,6-59,9 en vez de 3,9.

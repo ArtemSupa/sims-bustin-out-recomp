@@ -916,6 +916,17 @@ static int dedos_puntos(int *out, int max_pares) {
  * El raton entra por el mismo camino con un id reservado: asi los
  * controles se pueden probar en escritorio con un clic, que es lo que
  * permitio verificarlos antes de tener el telefono a mano. */
+/* 1 si este evento de raton lo invento el sistema a partir de un toque
+ * (ver el comentario de abajo). En escritorio siempre es 0. */
+static int es_raton_sintetizado(const SDL_Event *ev) {
+    switch (ev->type) {
+    case SDL_MOUSEMOTION:     return ev->motion.which == SDL_TOUCH_MOUSEID;
+    case SDL_MOUSEBUTTONDOWN:
+    case SDL_MOUSEBUTTONUP:   return ev->button.which == SDL_TOUCH_MOUSEID;
+    default:                  return 0;
+    }
+}
+
 static int dedos_procesar_evento(const SDL_Event *ev) {
     switch (ev->type) {
     case SDL_FINGERDOWN:
@@ -929,6 +940,15 @@ static int dedos_procesar_evento(const SDL_Event *ev) {
         return 1;
     case SDL_MOUSEBUTTONDOWN:
     case SDL_MOUSEMOTION: {
+        /* Android manda DOS eventos por cada toque: el de dedo y uno de
+         * raton SINTETIZADO a partir de el, para que las apps viejas que
+         * solo entienden raton sigan andando. Atender los dos hace que
+         * cada toque cuente DOBLE -- un solo toque en "velocidad del
+         * turbo" lo movia de 4X a 6X en vez de a 5X. SDL marca los
+         * sintetizados con SDL_TOUCH_MOUSEID. */
+        if (es_raton_sintetizado(ev)) {
+            return 0;
+        }
         if (ev->type == SDL_MOUSEMOTION && !(ev->motion.state & SDL_BUTTON_LMASK)) {
             return 0;
         }
@@ -941,6 +961,9 @@ static int dedos_procesar_evento(const SDL_Event *ev) {
         return 1;
     }
     case SDL_MOUSEBUTTONUP:
+        if (es_raton_sintetizado(ev)) {
+            return 0;
+        }
         dedo_sacar(ID_RATON);
         return 1;
     default:
@@ -1204,6 +1227,14 @@ static double g_fps = 0.0;
 static uint64_t g_fps_mark = 0;
 static int g_fps_frames = 0;
 
+/* Arranca de nuevo la ventana de medicion. Hace falta despues de una
+ * pausa: lo que se mide es tiempo de pared, y el rato que el menu estuvo
+ * abierto no es tiempo de juego. */
+static void fps_reset(void) {
+    g_fps_frames = 0;
+    g_fps_mark = 0;
+}
+
 static void fps_tick(void) {
     g_fps_frames++;
     uint64_t now = SDL_GetPerformanceCounter();
@@ -1331,7 +1362,8 @@ static void correr_launcher(LauncherModo modo,
                 launcher_tocar(&l, &g_cfg, x, y);
                 continue;
             }
-            if (ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) {
+            if (ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT
+                    && !es_raton_sintetizado(&ev)) {
                 int win_w = 0, win_h = 0;
                 SDL_GetRendererOutputSize(g_renderer, &win_w, &win_h);
                 if (win_w > 0 && win_h > 0) {
@@ -1433,6 +1465,28 @@ void platform_present_and_poll(CpuState *cpu) {
             exit(0);
         }
         if (dedos_procesar_evento(&event)) {
+            /* El boton de MENU se decide con el EVENTO de apoyar el
+             * dedo, no mirando que dedos hay al final del frame.
+             *
+             * Muestrear no alcanza: un toque corto puede entrar y salir
+             * de la cola DENTRO del mismo frame, y entonces al terminar
+             * de leer los eventos no hay ningun dedo apoyado y la accion
+             * se pierde entera. Pasaba de verdad -- el boton de MENU
+             * abria el menu una de cada dos veces. Los botones del juego
+             * no sufren esto porque se mantienen apretados.
+             *
+             * Los de abajo (cruceta, A/B...) siguen por muestreo, que es
+             * lo correcto para algo que se sostiene. */
+            if (event.type == SDL_FINGERDOWN ||
+                    (event.type == SDL_MOUSEBUTTONDOWN &&
+                     !es_raton_sintetizado(&event))) {
+                int p[2];
+                int n = dedos_puntos(p, 1);
+                if (n > 0 && tactiles_activos() &&
+                        touch_accion(&g_touch, p, 1) == TOUCH_ACCION_MENU) {
+                    abrir_menu = 1;
+                }
+            }
             continue;
         }
         if (event.type == SDL_KEYDOWN && event.key.repeat == 0) {
@@ -1513,11 +1567,6 @@ void platform_present_and_poll(CpuState *cpu) {
         if (ta == TOUCH_ACCION_TURBO) {
             g_turbo = 1;
         }
-        static TouchAccion accion_previa = TOUCH_ACCION_NINGUNA;
-        if (ta == TOUCH_ACCION_MENU && accion_previa != TOUCH_ACCION_MENU) {
-            abrir_menu = 1;
-        }
-        accion_previa = ta;
     } else if (g_touch_keys || g_touch_accion != TOUCH_ACCION_NINGUNA) {
         g_touch_keys = 0;
         g_touch_accion = TOUCH_ACCION_NINGUNA;
@@ -1565,6 +1614,16 @@ void platform_present_and_poll(CpuState *cpu) {
         /* Lo que se haya tocado en el menu no tiene que llegarle al
          * juego como un boton apretado. */
         input_set_keys(0);
+        /* El contador de FPS promedia sobre un segundo de reloj de
+         * pared; si ese segundo incluye el rato que estuvo abierto el
+         * menu, el promedio sale ridiculo (se vio marcando 3,9 despues
+         * de una pausa). Se reinicia la ventana de medicion.
+         *
+         * Y tambien el reloj del proximo frame: si no, el ritmo cree que
+         * se atraso todo lo que duro la pausa y el juego sale corriendo
+         * para "recuperar" un tiempo que nunca tuvo que simular. */
+        fps_reset();
+        g_next_frame_perf = SDL_GetPerformanceCounter();
     }
 
     /* Aviso en pantalla mientras haya cheats activos. Solo aparece si los

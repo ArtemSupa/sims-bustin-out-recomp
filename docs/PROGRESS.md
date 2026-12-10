@@ -2,6 +2,31 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-10, cont.) — Dos bugs del toque, visibles solo en Android
+
+Probando el menu de pausa en el telefono salieron dos defectos reales,
+los dos por como Android entrega los eventos (en escritorio no pasan).
+
+**Cada toque contaba DOBLE.** Android manda dos eventos por toque: el de
+dedo y uno de raton SINTETIZADO. Se atendian los dos, asi que un toque en
+"velocidad del turbo" lo movia de 4X a 6X. SDL los marca con
+`SDL_TOUCH_MOUSEID` y ahora se ignoran.
+
+**El boton de MENU abria una de cada dos veces.** La accion se decidia
+muestreando que dedos habia al final del frame, y un toque corto puede
+entrar y salir de la cola dentro del MISMO frame -- entonces no hay
+ningun dedo y la accion se pierde. Ahora el menu se dispara con el evento
+de apoyar el dedo. Los botones del juego siguen por muestreo, que es lo
+correcto para algo que se sostiene.
+
+**El contador de FPS mentia tras una pausa** (marcaba 3,9): promedia
+tiempo de pared e incluia el rato con el menu abierto. Se reinicia al
+salir, junto con el reloj del proximo frame -- si no, el control de ritmo
+cree que se atraso toda la pausa y el juego sale corriendo.
+
+Verificado en el telefono: un toque = un paso; MENU abre 3 de 3 y VOLVER
+AL JUEGO vuelve; FPS al volver 59,6-59,9. 148/148 tests.
+
 ## (2026-12-10, cont.) — Barra de estado y menu de pausa tactil
 
 Dos cosas que el usuario reporto jugando en el telefono.
