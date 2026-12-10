@@ -2,6 +2,65 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-09) — Android: compila para las dos arquitecturas y se empaqueta en un APK
+
+El riesgo grande del port era si las ~280.000 lineas de C generado
+compilaban con el NDK. **Compilan, sin un solo error ni warning**, para
+`x86_64` (emulador) y `arm64-v8a` (telefonos reales). El runtime no tenia
+ni una API no portable fuera de `src/platform/` -- medido con grep: cero
+`windows.h`, cero `_WIN32`. El principio 4 de CLAUDE.md se sostuvo.
+
+```
+python tools/android/preparar.py    # NDK + SDL2 + clases Java de SDL
+python tools/android/build_apk.py --abi x86_64     # emulador
+python tools/android/build_apk.py --abi arm64-v8a  # telefono
+python tools/android/build_apk.py --abi todos --instalar
+```
+
+| | |
+|---|---|
+| `libmain.so` x86_64 | 38,4 MB |
+| `libmain.so` arm64-v8a | 47,8 MB |
+| APK (una ABI) | 44,7 MB |
+| Escritorio | 146/146 tests, intacto |
+
+**Sin Gradle, a proposito.** Esta maquina tiene JDK 23 y el `sdkmanager`
+del SDK ya no corre con el (`javax.xml.bind` se saco en Java 11); el
+plugin de Android para Gradle tiene la misma clase de problema de
+versiones. Lo que hace Gradle para un APK de una actividad son seis pasos
+con herramientas que ya estan en `build-tools`, y hacerlos a mano los
+deja reproducibles y sin red en tiempo de build. Ver DECISIONS.md.
+
+**La decision de rutas de diciembre pago sola.** La ROM va al directorio
+privado de la app (`getExternalFilesDir`), que no necesita ningun permiso
+y que adb escribe directo. Como la configuracion, los cheats, los mods y
+la partida se derivan de la ruta de la ROM -- cambio hecho por un bug en
+Windows, sin pensar en Android -- los cinco archivos caen solos ahi **sin
+una linea de codigo especifica de Android**.
+
+**stdout/stderr -> logcat.** En Android esos descriptores van a la nada, y
+todo el runtime diagnostica por `stderr`. `android_entry.c` los redirige a
+logcat, asi `adb logcat -s sims` muestra lo mismo que la consola en
+escritorio sin tocar el runtime.
+
+**Las dos listas de fuentes estan atadas** por
+`tools/android/verificar_fuentes.py`: si alguien agrega un `.c` a
+`sims_play` y se olvida de Android, falla con el nombre del archivo.
+
+### Lo que falta (y por que todavia no se probo)
+
+1. **No se ejecuto.** Las dos AVDs de esta maquina apuntan a imagenes de
+   sistema que **no estan instaladas** (`system-images/` vacio): son ~1,5
+   GB mas, mas `cmdline-tools` modernas (~150 MB) porque el `sdkmanager`
+   viejo no corre con Java 23. Un telefono real por USB evita las dos
+   descargas y ademas mide el rendimiento donde importa.
+2. **Rendimiento desconocido.** El emulador con GL por software no lo
+   contestaria bien.
+3. **Controles tactiles.** Sin teclado la app arranca pero no se juega.
+   Es el siguiente trabajo, y es de diseno: hay que dibujar cruceta y
+   botones, y repensar el menu de ESC (hoy todo es teclas asignables).
+4. **Selector de ROM.** Hoy hay que empujarla con `adb push`.
+
 ## (2026-12-09) — 31 funciones lifteadas y alpha blending implementado
 
 Con el harness llegando al juego de verdad (entrada anterior), las dos

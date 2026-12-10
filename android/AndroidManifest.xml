@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Manifest del build de Android.
+
+  minSdk 24 (Android 7): es el piso de SDL2 que vale la pena sostener, y
+  el mismo android-24 contra el que se compila la libreria nativa.
+
+  SIN NINGUN PERMISO, a proposito. La ROM no se busca en el
+  almacenamiento compartido sino en el directorio privado de la app
+  (getExternalFilesDir), que no necesita permiso ninguno y que adb puede
+  escribir directo. Pedir permisos de almacenamiento para la primera
+  prueba de arranque seria agregar una pantalla de permisos entre
+  nosotros y la pregunta que queremos contestar.
+
+  android:debuggable lo pone el script del APK, no esto.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.recomp.simsbustinout"
+    android:versionCode="1"
+    android:versionName="0.1">
+
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="33" />
+
+    <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+
+    <application
+        android:label="Sims Bustin Out (recomp)"
+        android:allowBackup="false"
+        android:hasCode="true">
+
+        <activity
+            android:name="com.recomp.simsbustinout.MainActivity"
+            android:exported="true"
+            android:label="Sims Bustin Out"
+            android:launchMode="singleInstance"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

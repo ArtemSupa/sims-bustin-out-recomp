@@ -10090,3 +10090,98 @@ Habia 127 sprites fantasma encimados en la esquina. Los escenarios que ya
 existian pasaban igual porque sus sprites dibujaban exactamente lo mismo
 que los fantasmas. Ahora `clear_all()` los deshabilita (attr0 bit9), y
 cada escenario prueba lo que dice que prueba.
+## 2026-12-09 — Android: compila y se empaqueta, SIN Gradle
+
+**Decision:** el build de Android vive en `android/`, con su propio
+`CMakeLists.txt`, y el APK lo arma `tools/android/build_apk.py` llamando
+directo a las herramientas del SDK. **No se usa Gradle.**
+
+**Por que sin Gradle.** Esta maquina tiene JDK 23. El plugin de Android
+para Gradle es muy exigente con la version de JDK, y los que soportan 23
+son recientes y arrastran su propia cadena de descargas (el wrapper, la
+distribucion de Gradle, el plugin, sus dependencias). El `sdkmanager` que
+trae este SDK YA no corre con Java 23 -- muere con
+`NoClassDefFoundError: javax/xml/bind/annotation/XmlSchema`, porque ese
+paquete se saco del JDK en Java 11. Es la misma clase de problema
+esperando mas adelante.
+
+Y lo que hace Gradle para un APK de una sola actividad son seis pasos con
+herramientas que YA estan en `build-tools`:
+
+    1. cmake + ninja con el toolchain del NDK  -> libmain.so, libSDL2.so
+    2. aapt2 link                              -> APK base con el manifest
+    3. javac contra android.jar                -> .class
+    4. d8                                      -> classes.dex
+    5. meter dex y .so en el zip
+    6. zipalign + apksigner
+
+Hacerlos a mano los deja a la vista y reproducibles (CLAUDE.md:
+"preferir scripts reproducibles en tools/"), sin red en tiempo de build y
+sin versiones que negociar. Cuando algo falla, el error es del paso que
+fallo. Si algun dia hace falta Gradle (para publicar en Play, por
+ejemplo), este script sigue siendo la documentacion ejecutable de que
+produce el APK.
+
+**SDL2 compartida, no estatica** (al reves que en escritorio): la
+actividad Java hace `System.loadLibrary("SDL2")` y despues llama por JNI
+a simbolos que tienen que estar EN esa libreria. Con SDL metido dentro de
+`libmain.so`, Java no los encuentra.
+
+**El punto de entrada.** En Android el proceso arranca por Java, y SDL
+llama a `SDL_main`. `main_play.c` paso a exponer `sims_main()`, y cada
+plataforma pone su entrada: escritorio un `main()` al final del mismo
+archivo (bajo `#ifndef SIMS_NO_MAIN`), Android
+`src/platform/android_entry.c`. Asi el `#ifdef __ANDROID__` queda dentro
+de `src/platform/`, que es donde CLAUDE.md (principio 4) lo quiere, y
+`main_play.c` no sabe en que plataforma corre.
+
+**stdout y stderr van a logcat.** En Android los dos descriptores de un
+proceso de app van a la nada: nadie los lee. TODO el runtime diagnostica
+con `fprintf(stderr, ...)` -- las rutas de configuracion, los avisos del
+motor de mods, "esta direccion no esta lifteada". Sin redirigirlos, el
+primer arranque que falle seria una pantalla negra sin una sola pista.
+`android_entry.c` los reemplaza por un pipe y un hilo que manda cada
+linea a logcat, asi `adb logcat -s sims` muestra lo mismo que la consola
+en escritorio, sin tocar una linea del runtime.
+
+**Donde esta la ROM, y la decision de diciembre que pago sola.** La app
+no puede traer la ROM (es del usuario, principio 5). La actividad Java le
+pasa como `argv[1]` la ruta dentro del directorio privado de la app
+(`getExternalFilesDir`), que no necesita NINGUN permiso y que adb puede
+escribir directo. Y como la configuracion, los cheats, los mods y la
+partida se derivan de la ruta de la ROM -- cambio hecho el 2026-12-09 por
+un bug de rutas en Windows, no pensando en Android -- los cinco archivos
+caen solos en ese directorio **sin una sola linea de codigo especifica de
+Android**.
+
+**Dos listas de fuentes, y un chequeo que las ata.** El build de Android
+lista sus fuentes a mano igual que `sims_play`. El dia que alguien agregue
+un `.c` a una y no a la otra, Android se queda atras en silencio.
+`tools/android/verificar_fuentes.py` compara las dos y falla con el
+nombre del archivo que falta; las diferencias legitimas (el punto de
+entrada, y las dos fuentes que en escritorio llegan via la biblioteca
+`generated_funcs`) estan declaradas con su motivo.
+
+**Lo que esta VERIFICADO:**
+
+- Las ~280.000 lineas de C generado compilan con el NDK r27c **sin un
+  solo error ni warning**, para **x86_64** (`libmain.so` 38,4 MB) y para
+  **arm64-v8a** (47,8 MB). Era el riesgo grande y no se materializo: el
+  runtime no tenia ni una API no portable fuera de `src/platform/`
+  (medido con grep: cero `windows.h`, cero `_WIN32`).
+- El APK se arma y se firma: **44,7 MB** con una sola ABI.
+- El build de escritorio sigue intacto: 146/146 tests.
+
+**Lo que NO esta verificado, y es lo que falta:**
+
+- **No se ejecuto todavia.** Las dos AVDs de esta maquina (Pixel 6 Pro,
+  Medium Phone) apuntan a imagenes de sistema que NO estan instaladas
+  (`system-images/` esta vacio), y bajarlas son ~1,5 GB mas, mas unas
+  `cmdline-tools` modernas (~150 MB) porque el `sdkmanager` viejo no corre
+  con Java 23.
+- **El rendimiento es desconocido.** Y el emulador con GL por software no
+  lo contestaria bien de todas formas: un telefono real es la medicion
+  que vale.
+- **No hay controles tactiles.** Sin teclado, la app arranca y se ve pero
+  no se juega. Es el siguiente trabajo, y es de diseno, no de
+  portabilidad.

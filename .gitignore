@@ -62,3 +62,12 @@ busqueda.json
 # principio 5. Las HERRAMIENTAS para hacerlos si van (tools/mods/).
 sims_mods.txt
 *.ips
+
+# Codigo de terceros bajado por tools/android/preparar.py (SDL2) y las
+# clases Java copiadas de ahi. No es nuestro y no va al repo.
+android/third_party/
+android/java/org/libsdl/
+android/build/
+android/*.apk
+android/*.apk.idsig
+android/*.keystore

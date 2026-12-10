@@ -28,7 +28,17 @@ static void vblank_wait_hook(CpuState *cpu) {
     scheduler_wait_vblank(cpu);
 }
 
-int main(int argc, char **argv) {
+/* El cuerpo real del programa, separado de main().
+ *
+ * POR QUE SEPARADO: en Android el punto de entrada no es main(). SDL
+ * arranca desde Java y espera una funcion `SDL_main`, asi que ahi el
+ * main() real lo pone src/platform/android_entry.c. Si este archivo
+ * definiera main() incondicionalmente habria dos, y el `#ifdef
+ * __ANDROID__` iria aca, fuera de src/platform/, que es justo lo que
+ * CLAUDE.md (principio 4) no quiere. Con el cuerpo en sims_main() cada
+ * plataforma pone su entrada donde corresponde y este archivo no sabe en
+ * cual esta corriendo. */
+int sims_main(int argc, char **argv) {
     const char *rom_path = (argc > 1) ? argv[1] : ROM_PATH;
 
     if (bus_init(rom_path) != 0) {
@@ -57,3 +67,12 @@ int main(int argc, char **argv) {
     bus_shutdown();
     return 1;
 }
+
+/* En escritorio la entrada es main() a secas. En Android la pone
+ * src/platform/android_entry.c (ver arriba), y ese build define
+ * SIMS_NO_MAIN para que no haya dos. */
+#ifndef SIMS_NO_MAIN
+int main(int argc, char **argv) {
+    return sims_main(argc, argv);
+}
+#endif
