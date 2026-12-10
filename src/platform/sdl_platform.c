@@ -113,7 +113,6 @@ static char g_data_dir[1024];
 
 static SDL_Scancode g_binding[CFG_BUTTON_COUNT];
 static SDL_Scancode g_hotkey[CFG_HOTKEY_COUNT];
-static Menu g_menu;
 
 /* Estado de las acciones del emulador. */
 static int g_paused = 0;
@@ -971,7 +970,6 @@ void platform_init(const char *window_title, const char *rom_path) {
     }
     data_dir_from_rom(rom_path);
     config_open();
-    menu_init(&g_menu);
     cheats_open();
     mods_open();
     record_open();
@@ -1112,6 +1110,23 @@ static uint16_t read_keys_from_keyboard(void) {
 static void menu_apply_live(void) {
     config_apply_bindings();
 
+    /* La parte de la VENTANA solo corre en escritorio.
+     *
+     * En Android la ventana es siempre pantalla completa y su tamanio lo
+     * decide el sistema, asi que "tamanio de ventana" y "pantalla
+     * completa" no tienen nada que manejar. Y no es inofensivo dejarlas
+     * pasar: esto comparaba el estado REAL de la ventana (pantalla
+     * completa, puesta asi al crearla) contra la opcion de configuracion
+     * (que vale "no" por defecto) y, al no coincidir, APAGABA la
+     * pantalla completa. El resultado era que la barra de estado del
+     * sistema volvia a aparecer en cuanto se tocaba cualquier opcion --
+     * el usuario la reporto tapando el 10% de arriba.
+     *
+     * El `#ifdef` encierra SOLO este bloque, no la funcion entera: el
+     * primer intento ponia un `return` arriba de todo y de paso se
+     * saltaba el filtro de escalado y la latencia de audio, que en
+     * Android si hacen falta. */
+#ifndef __ANDROID__
     if (g_window) {
         int fs_ahora = (SDL_GetWindowFlags(g_window) &
                         SDL_WINDOW_FULLSCREEN_DESKTOP) ? 1 : 0;
@@ -1147,6 +1162,7 @@ static void menu_apply_live(void) {
             }
         }
     }
+#endif
 
     /* El filtro de escalado es propiedad de la TEXTURA, asi que cambiarlo
      * obliga a recrearla. Es barato y pasa solo al salir del menu. */
@@ -1267,69 +1283,6 @@ static int menu_action_from_key(SDL_Keycode key, MenuAction *out) {
     }
 }
 
-/* Procesa un KEYDOWN con el menu abierto. */
-static void menu_on_keydown(const SDL_KeyboardEvent *kb) {
-    SDL_Keycode key = kb->keysym.sym;
-
-    if (g_menu.state == MENU_WAITING_KEY) {
-        if (key == SDLK_ESCAPE) {
-            menu_handle(&g_menu, &g_cfg, MENU_ACT_CANCEL);
-            return;
-        }
-        /* Cualquier otra tecla es la que se quiere asignar. Se guarda por
-         * NOMBRE (ver config.h): asi el .ini se entiende y se edita. */
-        const char *name = SDL_GetScancodeName(kb->keysym.scancode);
-        if (name && name[0]) {
-            menu_assign_key(&g_menu, &g_cfg, name);
-        }
-        return;
-    }
-
-    MenuAction a;
-    if (menu_action_from_key(key, &a)) {
-        menu_handle(&g_menu, &g_cfg, a);
-        if (!menu_is_open(&g_menu) && g_menu.dirty) {
-            config_persist();
-            cheats_persist();
-            g_menu.dirty = 0;
-            menu_apply_live();
-        }
-    }
-}
-
-/* Corre el menu hasta que se cierre, dibujando sobre `px`. El juego no
- * avanza mientras esto no vuelva. */
-static void menu_run(uint32_t (*px)[GBA_SCREEN_WIDTH]) {
-    static uint32_t frame[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
-    memcpy(frame, px, sizeof(frame));
-
-    while (menu_is_open(&g_menu)) {
-        SDL_Event ev;
-        while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_QUIT) {
-                /* La partida primero, igual que en el camino normal. */
-                if (g_menu.dirty) { config_persist(); cheats_persist(); }
-                save_close();
-                platform_shutdown();
-                bus_shutdown();
-                exit(0);
-            }
-            if (ev.type == SDL_KEYDOWN && ev.key.repeat == 0) {
-                menu_on_keydown(&ev.key);
-            }
-        }
-
-        static uint32_t dibujo[GBA_SCREEN_HEIGHT][GBA_SCREEN_WIDTH];
-        memcpy(dibujo, frame, sizeof(dibujo));
-        menu_render(&g_menu, &g_cfg, (uint32_t *)dibujo,
-                    GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT);
-        presentar(dibujo);
-        SDL_Delay(16);
-    }
-
-    /* El juego no tiene que ver las teclas que se apretaron en el menu. */
-    input_set_keys(0);
-}
 
 /* ------------------------------------------------------------------ */
 /* Pantalla de inicio                                                  */
@@ -1342,15 +1295,23 @@ static void menu_run(uint32_t (*px)[GBA_SCREEN_WIDTH]) {
  *
  * La logica y el dibujo estan en launcher.c, sin SDL. Aca solo se
  * traducen eventos y se presenta. */
-void platform_run_launcher(void) {
+/* Corre la pantalla de opciones y no vuelve hasta que se sale de ella.
+ *
+ * `frame` es el framebuffer del juego para dibujar DETRAS (en pausa), o
+ * NULL en la pantalla de inicio, donde todavia no hay juego.
+ *
+ * El mismo codigo sirve para los dos momentos (ver LauncherModo en
+ * launcher.h): el menu de ESC original solo entendia teclado y dibujaba
+ * un panel diminuto dentro del framebuffer de 240x160, lo que en un
+ * telefono es inservible dos veces -- no hay teclado, y a esa escala las
+ * filas quedan de tres pixeles. El usuario abrio el menu tactil y, con
+ * razon, dijo que "no hace nada". */
+static void correr_launcher(LauncherModo modo,
+                            uint32_t (*frame)[GBA_SCREEN_WIDTH]) {
     Launcher l;
     launcher_init(&l);
-    /* Las filas de asignar teclas solo tienen sentido donde hay teclado.
-     * Con los controles en pantalla activos no se pueden completar (hay
-     * que APRETAR la tecla que se quiere asignar) y ademas no se usan,
-     * porque ahi se juega tocando. Son 14 de 23 filas: ocultarlas deja a
-     * la vista la configuracion que de verdad importa. */
-    launcher_set_mostrar_teclas(&l, !tactiles_activos());
+    launcher_set_modo(&l, modo);
+    launcher_set_tactil(&l, tactiles_activos());
     dedos_limpiar();
 
     while (l.resultado == LAUNCHER_EN_PANTALLA) {
@@ -1421,8 +1382,7 @@ void platform_run_launcher(void) {
         ui_limpiar();
         launcher_render(&l, &g_cfg, g_ui_px, g_ui_w, g_ui_h);
         ui_subir();
-        /* Sin frame de juego: el launcher ocupa la pantalla entera. */
-        presentar(NULL);
+        presentar(frame);
         SDL_Delay(16);
     }
 
@@ -1433,7 +1393,12 @@ void platform_run_launcher(void) {
     }
 
     if (l.resultado == LAUNCHER_SALIR) {
+        /* La partida PRIMERO, igual que en el camino de SDL_QUIT: si
+         * algo de abajo falla, lo que no se puede perder es lo que el
+         * jugador jugo. */
+        save_close();
         platform_shutdown();
+        bus_shutdown();
         exit(0);
     }
 
@@ -1445,6 +1410,10 @@ void platform_run_launcher(void) {
     g_ui_sucio = 1;
     ui_limpiar();
     ui_subir();
+}
+
+void platform_run_launcher(void) {
+    correr_launcher(LAUNCHER_MODO_INICIO, NULL);
 }
 
 void platform_present_and_poll(CpuState *cpu) {
@@ -1588,16 +1557,14 @@ void platform_present_and_poll(CpuState *cpu) {
     }
 
     if (abrir_menu) {
-        /* El menu corre sobre ESTE frame y no vuelve hasta cerrarse: el
-         * juego queda detenido donde estaba. */
-        menu_open(&g_menu);
-        menu_run(rgb);
-        if (g_menu.dirty) {
-            config_persist();
-            cheats_persist();
-            g_menu.dirty = 0;
-            menu_apply_live();
-        }
+        /* Corre sobre ESTE frame y no vuelve hasta cerrarse: el juego
+         * queda detenido donde estaba, sin ningun mecanismo especial --
+         * avanza solo cuando el runtime le entrega un frame, y eso pasa
+         * dentro de esta misma funcion. */
+        correr_launcher(LAUNCHER_MODO_PAUSA, rgb);
+        /* Lo que se haya tocado en el menu no tiene que llegarle al
+         * juego como un boton apretado. */
+        input_set_keys(0);
     }
 
     /* Aviso en pantalla mientras haya cheats activos. Solo aparece si los

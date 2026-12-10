@@ -296,22 +296,33 @@ static void test_sin_teclado(void) {
     Launcher con_teclado, sin_teclado;
     launcher_init(&con_teclado);
     launcher_init(&sin_teclado);
-    launcher_set_mostrar_teclas(&sin_teclado, 0);
+    launcher_set_tactil(&sin_teclado, 1);
 
     int n_con = launcher_filas_total(&con_teclado);
     int n_sin = launcher_filas_total(&sin_teclado);
     check_true("con teclado se ven mas filas", n_sin < n_con);
 
-    /* Lo que desaparece son EXACTAMENTE las filas de tecla, ni una mas. */
-    int teclas = 0;
+    /* Lo que desaparece es EXACTAMENTE: las filas de tecla (no hay
+     * teclado con que completarlas) mas TAMANIO DE VENTANA y PANTALLA
+     * COMPLETA (en Android la ventana es siempre toda la pantalla y el
+     * sistema decide su tamanio; peor todavia, tocarlas hacia reaparecer
+     * la barra de estado). Ni una fila mas. */
+    int deben_irse = 0;
     for (int i = 0; i < n_con; i++) {
-        if (menu_row_is_key(launcher_fila_modelo(&con_teclado, i))) { teclas++; }
+        int row = launcher_fila_modelo(&con_teclado, i);
+        if (menu_row_is_key(row) || row == MENU_ROW_SCALE ||
+                row == MENU_ROW_FULLSCREEN) {
+            deben_irse++;
+        }
     }
-    CHECK("desaparecieron justo las filas de tecla", n_con - n_sin, teclas);
+    CHECK("desaparecieron justo las filas que no sirven con el dedo",
+          n_con - n_sin, deben_irse);
     for (int i = 0; i < n_sin; i++) {
         int row = launcher_fila_modelo(&sin_teclado, i);
-        if (menu_row_is_key(row)) {
-            printf("FAIL: quedo una fila de tecla visible (modelo %d)\n", row);
+        if (menu_row_is_key(row) || row == MENU_ROW_SCALE ||
+                row == MENU_ROW_FULLSCREEN) {
+            printf("FAIL: quedo visible una fila que no sirve con el dedo "
+                   "(modelo %d)\n", row);
             g_failures++;
             break;
         }
@@ -331,10 +342,11 @@ static void test_sin_teclado(void) {
      * flechas se moverian sin que nada cambie en pantalla. */
     for (int i = 0; i < n_sin + 5; i++) {
         launcher_handle(&sin_teclado, &c, MENU_ACT_DOWN);
-        if (sin_teclado.fila != LAUNCHER_FILA_JUGAR &&
-                menu_row_is_key(sin_teclado.fila)) {
-            printf("FAIL: el cursor cayo en una fila de tecla oculta (%d)\n",
-                   sin_teclado.fila);
+        int row = sin_teclado.fila;
+        if (row != LAUNCHER_FILA_JUGAR &&
+                (menu_row_is_key(row) || row == MENU_ROW_SCALE ||
+                 row == MENU_ROW_FULLSCREEN)) {
+            printf("FAIL: el cursor cayo en una fila oculta (%d)\n", row);
             g_failures++;
             break;
         }
@@ -344,11 +356,13 @@ static void test_sin_teclado(void) {
      * ser una de las visibles. */
     Launcher l;
     launcher_init(&l);
-    launcher_set_mostrar_teclas(&l, 0);
+    launcher_set_tactil(&l, 1);
     render(&l, &c);
     for (int i = 0; i < l.filas_n; i++) {
-        if (menu_row_is_key(l.filas_idx[i])) {
-            printf("FAIL: se dibujo una fila de tecla con el teclado oculto\n");
+        int row = l.filas_idx[i];
+        if (menu_row_is_key(row) || row == MENU_ROW_SCALE ||
+                row == MENU_ROW_FULLSCREEN) {
+            printf("FAIL: se dibujo una fila oculta (modelo %d)\n", row);
             g_failures++;
             break;
         }
@@ -356,8 +370,60 @@ static void test_sin_teclado(void) {
     check_true("se dibujaron filas igual", l.filas_n > 3);
 }
 
+/* El menu de PAUSA es la misma pantalla con otro boton arriba.
+ *
+ * Lo que importa: que de ahi SE PUEDA SALIR. El menu anterior solo
+ * entendia teclado, asi que en un telefono abrirlo dejaba el juego
+ * congelado sin forma de volver -- el usuario lo reporto como "el menu
+ * tactil no hace nada". */
+static void test_modo_pausa(void) {
+    Config c;
+    config_defaults(&c);
+    Launcher l;
+    launcher_init(&l);
+    launcher_set_modo(&l, LAUNCHER_MODO_PAUSA);
+
+    CHECK("empieza en el boton de arriba", l.fila, LAUNCHER_FILA_JUGAR);
+    launcher_handle(&l, &c, MENU_ACT_ACCEPT);
+    CHECK("el boton de arriba vuelve al juego", l.resultado, LAUNCHER_JUGAR);
+
+    /* Cancelar en PAUSA vuelve al juego; en la pantalla de inicio, en
+     * cambio, sale de la app. Confundirlos seria cerrar la partida de
+     * alguien al apretar ESC. */
+    launcher_init(&l);
+    launcher_set_modo(&l, LAUNCHER_MODO_PAUSA);
+    launcher_handle(&l, &c, MENU_ACT_CANCEL);
+    CHECK("cancelar en pausa vuelve al juego", l.resultado, LAUNCHER_JUGAR);
+
+    launcher_init(&l);
+    launcher_handle(&l, &c, MENU_ACT_CANCEL);
+    CHECK("cancelar en la pantalla de inicio sale de la app",
+          l.resultado, LAUNCHER_SALIR);
+
+    /* Y con el dedo: tocar el boton de arriba tiene que volver al juego.
+     * Es la unica salida en un telefono. */
+    launcher_init(&l);
+    launcher_set_modo(&l, LAUNCHER_MODO_PAUSA);
+    launcher_set_tactil(&l, 1);
+    render(&l, &c);
+    int bx = l.boton_jugar[0] + l.boton_jugar[2] / 2;
+    int by = l.boton_jugar[1] + l.boton_jugar[3] / 2;
+    CHECK("tocar el boton acierta", launcher_tocar(&l, &c, bx, by), 1);
+    CHECK("y vuelve al juego", l.resultado, LAUNCHER_JUGAR);
+
+    /* Las filas son las mismas que en la pantalla de inicio: el modo
+     * cambia el boton de arriba y el fondo, no el modelo. */
+    Launcher inicio, pausa;
+    launcher_init(&inicio);
+    launcher_init(&pausa);
+    launcher_set_modo(&pausa, LAUNCHER_MODO_PAUSA);
+    CHECK("las mismas filas en los dos modos",
+          launcher_filas_total(&pausa), launcher_filas_total(&inicio));
+}
+
 int main(void) {
     test_jugar();
+    test_modo_pausa();
     test_sin_teclado();
     test_mismas_opciones();
     test_toque_cae_donde_se_ve();

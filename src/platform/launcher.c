@@ -44,14 +44,19 @@ void launcher_init(Launcher *l) {
     /* El menu se abre para que menu_handle() procese acciones: su estado
      * CERRADO significa "el juego recibe el input", que aca no aplica. */
     menu_open(&l->menu);
-    l->mostrar_teclas = 1;
+    l->modo = LAUNCHER_MODO_INICIO;
+    l->tactil = 0;
     l->fila = LAUNCHER_FILA_JUGAR;
     l->resultado = LAUNCHER_EN_PANTALLA;
 }
 
-void launcher_set_mostrar_teclas(Launcher *l, int mostrar) {
+void launcher_set_modo(Launcher *l, LauncherModo modo) {
+    if (l) { l->modo = modo; }
+}
+
+void launcher_set_tactil(Launcher *l, int tactil) {
     if (!l) { return; }
-    l->mostrar_teclas = mostrar ? 1 : 0;
+    l->tactil = tactil ? 1 : 0;
     /* El cursor puede estar parado en una fila que acaba de
      * desaparecer. Volver arriba es lo unico sensato: dejarlo donde
      * estaba lo pondria sobre una fila invisible y las flechas se
@@ -68,7 +73,9 @@ static int lista_filas(const Launcher *l, int *out, int max) {
     int n = 0;
     int total = menu_row_count() - 1;
     for (int row = 0; row < total && n < max; row++) {
-        if (!l->mostrar_teclas && menu_row_is_key(row)) {
+        if (l->tactil &&
+            (menu_row_is_key(row) ||
+             row == MENU_ROW_SCALE || row == MENU_ROW_FULLSCREEN)) {
             continue;
         }
         out[n++] = row;
@@ -162,10 +169,11 @@ int launcher_handle(Launcher *l, Config *c, MenuAction a) {
         activar_fila(l, c);
         break;
     case MENU_ACT_CANCEL:
-        /* Cancelar en la pantalla de inicio es salir de la app. Es la
-         * unica salida que tiene sentido aca: no hay partida atras a la
-         * que "volver". */
-        l->resultado = LAUNCHER_SALIR;
+        /* En la pantalla de inicio, cancelar es salir de la app: no hay
+         * partida atras a la que volver. En pausa, en cambio, es
+         * justamente volver a ella. */
+        l->resultado = (l->modo == LAUNCHER_MODO_PAUSA) ? LAUNCHER_JUGAR
+                                                        : LAUNCHER_SALIR;
         return 1;
     case MENU_ACT_LEFT:
     case MENU_ACT_RIGHT:
@@ -240,11 +248,18 @@ int launcher_tocar(Launcher *l, Config *c, int x, int y) {
 /* ------------------------------------------------------------------ */
 /* Dibujo                                                              */
 /* ------------------------------------------------------------------ */
-static void fondo(uint32_t *px, int w, int h) {
+static void fondo(const Launcher *l, uint32_t *px, int w, int h) {
     /* El degradado de la pantalla de titulo del juego: rojo oscuro
      * arriba, azul profundo abajo. Es lo que hace que esto se lea como
-     * una pantalla mas del juego y no como un cuadro de dialogo. */
-    ui_vgradient(px, w, h, 0, 0, w, h, UI_FONDO_ARRIBA, UI_FONDO_ABAJO);
+     * una pantalla mas del juego y no como un cuadro de dialogo.
+     *
+     * En PAUSA el mismo degradado va semitransparente: deja ver la
+     * partida detenida atras, que es la forma de decir "esto no es otra
+     * pantalla, el juego sigue ahi". */
+    uint32_t a = (uint32_t)(l->modo == LAUNCHER_MODO_PAUSA ? 0xE4 : 0xFF);
+    ui_vgradient(px, w, h, 0, 0, w, h,
+                 (a << 24) | (UI_FONDO_ARRIBA & 0x00FFFFFFu),
+                 (a << 24) | (UI_FONDO_ABAJO & 0x00FFFFFFu));
 
     /* Un par de bandas diagonales tenues, que es el patron del fondo del
      * menu principal real. Baratas y rompen el degradado plano. */
@@ -303,7 +318,7 @@ void launcher_render(Launcher *l, const Config *c, uint32_t *px, int w, int h) {
     }
     l->filas_n = 0;
 
-    fondo(px, w, h);
+    fondo(l, px, w, h);
     titulo(px, w, h);
 
     int margen = MARGEN(h);
@@ -325,12 +340,14 @@ void launcher_render(Launcher *l, const Config *c, uint32_t *px, int w, int h) {
     ui_round_rect_border(px, w, h, jug_x, jug_y, jug_w, jug_h, jug_h / 3, 3,
                          sel_jugar ? UI_SEL_BORDE : UI_PANEL_BORDE);
     {
+        const char *texto = (l->modo == LAUNCHER_MODO_PAUSA)
+                            ? "VOLVER AL JUEGO" : "JUGAR";
         int esc = jug_h / 8;
         if (esc < 2) { esc = 2; }
-        while (esc > 1 && ui_text_width("JUGAR", esc) > jug_w - jug_h) { esc--; }
-        int tw = ui_text_width("JUGAR", esc);
+        while (esc > 1 && ui_text_width(texto, esc) > jug_w - jug_h) { esc--; }
+        int tw = ui_text_width(texto, esc);
         ui_text(px, w, h, jug_x + (jug_w - tw) / 2,
-                jug_y + (jug_h - ui_text_height(esc)) / 2, "JUGAR", esc,
+                jug_y + (jug_h - ui_text_height(esc)) / 2, texto, esc,
                 sel_jugar ? UI_TEXTO_SEL : UI_TEXTO, 1);
     }
     l->boton_jugar[0] = jug_x; l->boton_jugar[1] = jug_y;
@@ -417,9 +434,16 @@ void launcher_render(Launcher *l, const Config *c, uint32_t *px, int w, int h) {
     }
 
     /* ---------------- ayuda ---------------- */
-    const char *ayuda = (l->menu.state == MENU_WAITING_KEY)
-                        ? menu_hint(&l->menu)
-                        : "TOCA UNA FILA PARA CAMBIARLA. JUGAR PARA EMPEZAR.";
+    const char *ayuda;
+    if (l->menu.state == MENU_WAITING_KEY) {
+        ayuda = menu_hint(&l->menu);
+    } else if (l->modo == LAUNCHER_MODO_PAUSA) {
+        ayuda = l->tactil ? "TOCA UNA FILA PARA CAMBIARLA. EL JUEGO ESTA EN PAUSA."
+                          : "FLECHAS PARA MOVERSE, ENTER PARA CAMBIAR, ESC PARA VOLVER.";
+    } else {
+        ayuda = l->tactil ? "TOCA UNA FILA PARA CAMBIARLA. JUGAR PARA EMPEZAR."
+                          : "FLECHAS PARA MOVERSE, ENTER PARA CAMBIAR. JUGAR PARA EMPEZAR.";
+    }
     int esc_a = h / 180;
     if (esc_a < 1) { esc_a = 1; }
     while (esc_a > 1 && ui_text_width(ayuda, esc_a) > w - 2 * margen) { esc_a--; }

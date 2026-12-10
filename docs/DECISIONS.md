@@ -10445,3 +10445,50 @@ porque el resaltado preguntaba "alguna de mis teclas esta apretada". Con
 
 **Verificado en el telefono:** START (mas grande) responde, y la diagonal
 abajo-derecha mueve la seleccion del menu del juego.
+## 2026-12-10 (cont.) — La barra de estado y el menu tactil que "no hacia nada"
+
+Dos problemas reportados por el usuario al jugar en el telefono.
+
+**1. Una barra con el nombre de la app tapaba el 10% de arriba.** La
+causa no era Android: era un bug nuestro. `menu_apply_live()` comparaba
+el estado REAL de la ventana (pantalla completa, puesta asi al crearla en
+Android) contra la opcion de configuracion "pantalla completa" -- que
+vale "no" por defecto -- y, al no coincidir, APAGABA la pantalla
+completa. O sea que la barra volvia en cuanto se tocaba cualquier opcion
+del menu.
+
+En Android la ventana es siempre toda la pantalla y su tamanio lo decide
+el sistema, asi que ese bloque entero no tiene nada que manejar ahi y
+queda bajo `#ifndef __ANDROID__`. El `#ifdef` encierra SOLO ese bloque:
+el primer intento puso un `return` arriba de la funcion y de paso se
+saltaba el filtro de escalado y la latencia de audio, que en Android si
+hacen falta.
+
+Y las dos filas que lo provocaban (TAMANIO DE VENTANA y PANTALLA
+COMPLETA) ahora no se muestran cuando se juega con el dedo: no significan
+nada en un telefono.
+
+**2. El menu tactil no hacia nada.** Era cierto y la causa es de fondo:
+el menu de ESC dibujaba un panel compacto DENTRO del framebuffer de
+240x160 y solo entendia teclado. En un telefono eso es inservible por
+partida doble -- no hay teclado con que moverse, y a esa escala las filas
+quedan de tres pixeles de alto. Abrirlo dejaba el juego congelado sin
+forma de volver.
+
+**El arreglo no fue agregarle toque a ese menu, sino borrarlo.** La
+pantalla de inicio ya sabia mostrar ESAS MISMAS filas en grande y
+responder al dedo, asi que ahora sirve para los dos momentos
+(`LauncherModo`): en INICIO el boton de arriba dice JUGAR, en PAUSA dice
+VOLVER AL JUEGO y el fondo va semitransparente para dejar ver la partida
+detenida. Mantener dos interfaces para el mismo modelo de opciones es la
+clase de duplicacion que siempre termina desincronizada.
+
+Se borraron `menu_render()` y el dibujo de `menu.c` (unos 80 renglones).
+Lo que queda ahi es el MODELO: que filas hay, que dice cada una y que
+hace cada accion -- que es lo que las dos pantallas comparten y lo que
+los tests de `menu.c` siguen cubriendo.
+
+**Un detalle que importa y es facil de errar:** cancelar (ESC) en PAUSA
+vuelve al juego, pero en la pantalla de INICIO sale de la app.
+Confundirlos seria cerrarle la partida a alguien que aprieta ESC. Lo fija
+un test.

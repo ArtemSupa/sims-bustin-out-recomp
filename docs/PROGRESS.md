@@ -2,6 +2,39 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-10, cont.) — Barra de estado y menu de pausa tactil
+
+Dos cosas que el usuario reporto jugando en el telefono.
+
+**La barra con el nombre de la app que tapaba el 10% de arriba era un bug
+nuestro**, no de Android: `menu_apply_live()` comparaba el estado real de
+la ventana (pantalla completa) contra la opcion "pantalla completa" (que
+vale "no") y la APAGABA. Volvia en cuanto se tocaba cualquier opcion. En
+Android ese bloque no tiene nada que manejar y queda bajo
+`#ifndef __ANDROID__` -- encerrando SOLO ese bloque, porque el primer
+intento puso un `return` arriba de la funcion y se saltaba tambien el
+filtro de escalado y la latencia de audio.
+
+**El menu tactil "no hacia nada" y era cierto.** El menu de ESC dibujaba
+un panel dentro del framebuffer de 240x160 y solo entendia teclado: en un
+telefono no hay con que moverse y las filas quedan de tres pixeles. El
+arreglo no fue agregarle toque sino **borrarlo**: la pantalla de inicio
+ya mostraba esas mismas filas en grande y respondia al dedo, asi que
+ahora sirve para los dos momentos (`LauncherModo`). En pausa el boton de
+arriba dice VOLVER AL JUEGO y el fondo va semitransparente para dejar ver
+la partida detenida.
+
+Se borraron `menu_render()` y el dibujo de `menu.c`; lo que queda ahi es
+el modelo de filas, que es lo que las dos pantallas comparten.
+
+Con el dedo tampoco se muestran ya TAMANIO DE VENTANA ni PANTALLA
+COMPLETA: no significan nada en un telefono, y eran justo las que hacian
+reaparecer la barra.
+
+148/148 tests.
+
+**SIN PROBAR EN EL TELEFONO**: se desconecto antes de poder instalarlo.
+
 ## (2026-12-10, cont.) — Botones mas grandes y cruceta de 8 direcciones
 
 Pedido del usuario despues de probarlos. **Las diagonales ahora se VEN**:

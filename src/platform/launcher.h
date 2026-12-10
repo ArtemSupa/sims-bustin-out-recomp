@@ -29,9 +29,26 @@
 
 typedef enum {
     LAUNCHER_EN_PANTALLA = 0,
-    LAUNCHER_JUGAR,        /* el usuario eligio empezar */
+    LAUNCHER_JUGAR,        /* el usuario eligio empezar (o volver al juego) */
     LAUNCHER_SALIR         /* el usuario cerro la app */
 } LauncherResultado;
+
+/* Esta misma pantalla sirve para dos momentos.
+ *
+ * POR QUE LA MISMA Y NO DOS. El menu de ESC original dibujaba un panel
+ * chico dentro del framebuffer de 240x160 y solo entendia teclado. En un
+ * telefono eso es inservible por partida doble: no hay teclado con que
+ * moverse, y a esa escala las filas quedan de tres pixeles de alto. El
+ * usuario abrio el menu tactil y, con razon, dijo que "no hace nada".
+ *
+ * Como esta pantalla ya sabe dibujar las mismas filas en grande y
+ * responder al dedo, usarla tambien para la pausa evita mantener dos
+ * interfaces para el mismo modelo de opciones -- que es la clase de
+ * duplicacion que siempre termina desincronizada. */
+typedef enum {
+    LAUNCHER_MODO_INICIO = 0,  /* antes de arrancar: el boton dice JUGAR */
+    LAUNCHER_MODO_PAUSA        /* con el juego detenido atras: dice VOLVER */
+} LauncherModo;
 
 #define LAUNCHER_MAX_FILAS 64
 
@@ -48,7 +65,18 @@ typedef struct {
      *
      * Lo decide la capa de plataforma, que es la unica que sabe si hay
      * pantalla tactil. */
-    int  mostrar_teclas;
+    LauncherModo modo;
+    /* 1 = se maneja con el dedo (telefono). Oculta las filas que ahi no
+     * sirven: las de ASIGNAR TECLAS (no hay teclado con que completarlas
+     * -- hay que apretar la tecla que se quiere asignar) y las de TAMANIO
+     * DE VENTANA y PANTALLA COMPLETA (en Android la ventana es siempre
+     * toda la pantalla y el sistema decide su tamanio; peor aun, tocar
+     * esas dos hacia reaparecer la barra de estado).
+     *
+     * Son 16 de 23 filas: dejarlas entierra la configuracion que si
+     * importa detras de un desplazamiento largo. Lo decide la capa de
+     * plataforma, que es la unica que sabe si hay pantalla tactil. */
+    int  tactil;
     int  fila;              /* -1 = la fila de JUGAR (va arriba de todo) */
     int  top;               /* primera fila de opciones visible */
     LauncherResultado resultado;
@@ -66,9 +94,13 @@ typedef struct {
 
 void launcher_init(Launcher *l);
 
-/* Muestra u oculta las filas de asignar teclas (ver mostrar_teclas). Hay
- * que llamarla ANTES del primer render. */
-void launcher_set_mostrar_teclas(Launcher *l, int mostrar);
+/* En que momento se esta mostrando (ver LauncherModo). Hay que llamarla
+ * antes del primer render. */
+void launcher_set_modo(Launcher *l, LauncherModo modo);
+
+/* Si se maneja con el dedo, lo que oculta las filas que no sirven ahi
+ * (ver el campo `tactil`). Hay que llamarla antes del primer render. */
+void launcher_set_tactil(Launcher *l, int tactil);
 
 /* Cuantas filas de opciones se muestran con la configuracion actual, y
  * cual es la fila del modelo en la posicion `i`. Expuesto para que el
