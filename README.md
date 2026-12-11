@@ -243,7 +243,10 @@ Griptonite Games. Este proyecto no tiene ninguna relación con ellos ni está
 avalado por ellos: es un trabajo de ingeniería inversa, hecho por interés
 técnico y de preservación.
 
-El código propio se publica bajo la licencia [MIT](LICENSE).
+El código propio se publica bajo la licencia [MIT](LICENSE). Lo que esa
+licencia cubre y lo que no está escrito aparte, en [`NOTICE.md`](NOTICE.md):
+una licencia solo puede cubrir lo que es de uno, y lo que viene de la ROM no lo
+es.
 
 ---
 

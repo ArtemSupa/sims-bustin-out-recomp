@@ -19,21 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-ALCANCE DE ESTA LICENCIA
-
-Cubre unicamente el codigo de este repositorio: el runtime de hardware, el
-traductor, las herramientas, los tests y la documentacion. Todo eso es obra
-original de sus autores.
-
-NO cubre -- ni puede cubrir -- nada que provenga de la ROM de The Sims:
-Bustin' Out (GBA): el codigo original del juego, el C que el traductor produce
-a partir de el, los graficos, los sonidos, las paletas ni el texto. Esos
-derechos son de sus titulares (Electronic Arts / Maxis / Griptonite Games) y
-este proyecto no los distribuye ni los licencia. Hace falta una copia legitima
-propia del juego.
-
-SDL2 se descarga durante el build y no esta incluido aca; tiene su propia
-licencia (zlib).
