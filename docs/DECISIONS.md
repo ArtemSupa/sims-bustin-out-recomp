@@ -10531,3 +10531,112 @@ nunca tuvo que simular.
 **Verificado en el telefono:** un toque en una fila la mueve UN paso; el
 boton de MENU abre las tres veces de tres y VOLVER AL JUEGO devuelve al
 juego; y el FPS al volver marca 59,6-59,9 en vez de 3,9.
+
+## 2026-12-10 (cont.) — Publicar en GitHub: qué sube, qué no, y por qué los binarios no van al repo
+
+Pedido del usuario: subir el proyecto a un repositorio **público**, con un
+README, y dejar el `.exe` y el `.apk` para descargar.
+
+### Qué se auditó antes de subir
+
+El riesgo no es el repo de hoy, es la **historia**: en un repo público queda
+expuesto todo commit que alguna vez existió. Se revisó, no se supuso:
+
+- **Archivos prohibidos en toda la historia** (`git log --all --diff-filter=A`
+  filtrado por `rom/`, `generated/`, `traces/`, `.gba`, `.sav`, `.ips`,
+  `.apk`, `.exe`, `.bin`): lo único que apareció fueron los dos `.gitkeep`
+  de `rom/` y `generated/`. El `.gitignore` hizo su trabajo desde el primer
+  commit.
+- **Blobs grandes de la historia**: el más grande es `docs/DECISIONS.md`.
+  No hay un solo binario.
+- **Bytes de ROM en archivos de texto rastreados** (tiras de 16+ pares hex):
+  cero coincidencias.
+- **Desensamblado del juego en `docs/`**: 7 líneas, en una sola explicación
+  (el auto-parche de `0300004C`). Comentario de análisis, no un listado.
+- **`symbols/functions.csv`**: direcciones, tamaños y modo ARM/Thumb, con
+  nombres `FUN_<dirección>` genéricos. El único nombre propio es
+  `_user_irq_handler`, que lo pusimos nosotros. **Nada copiado de la decomp
+  matching de terceros** (ver `reference_tsbodp`): se usó solo para
+  *verificar* nuestros límites, nunca como fuente de nombres.
+- **Datos personales en archivos rastreados** (usuario de Windows, correo,
+  rutas absolutas): cero. Las rutas que aparecen son genéricas
+  (`C:\ruta\a\...`) o ya estaban anonimizadas (`C:/Users/.../BizHawk/...`).
+
+### Decisión: el código fuente sube entero; los binarios van a Releases
+
+**El repositorio no cambia de contenido.** Los 392 archivos rastreados son
+obra propia: runtime, lifter, herramientas, tests y documentación. Se agregan
+solo `README.md` y `LICENSE`.
+
+**Los binarios NO se commitean**, y no es por tamaño. `sims_play.exe`
+(10,9 MB en Release) y el `libmain.so` del APK (50 MB) son las ~280.000 líneas
+de C traducido de la ROM **ya compiladas**: son el principio 5 de `CLAUDE.md`
+en forma binaria. Van **adjuntos a un GitHub Release**, que es un mecanismo
+aparte del repositorio:
+
+- no entran en la historia de git, así que no engordan el clon de nadie para
+  siempre;
+- se pueden **borrar** sin reescribir la historia, que es exactamente la
+  propiedad que se quiere tener si alguna vez hay que bajarlos;
+- no chocan con los límites de GitHub (100 MB por archivo en el repo; los
+  assets de un Release llegan a 2 GB).
+
+Se agregó `dist/` al `.gitignore` como lugar de armado, con un
+`SHA256SUMS.txt` para que una descarga se pueda verificar.
+
+**Lo que sí se dice en voz alta en el README:** el `.exe` y el `.apk` no
+traen la ROM (medido: 0 de 20 fragmentos de 64 bytes de la ROM aparecen
+dentro del `.exe`; el APK tiene 8 entradas y ninguna es la ROM), y no sirven
+sin una copia propia del juego. Pero el **código traducido sí está adentro**,
+y eso es una obra derivada del programa original. Es la misma postura que
+toman los recomps del ambiente (*Zelda 64: Recompiled* y compañía) y la misma
+que recibe reclamos cuando el titular de los derechos se da cuenta. Es
+decisión del usuario, tomada con ese dato a la vista; el repositorio de
+código, por su lado, queda limpio porque `generated/` nunca se commitea: lo
+que se publica es la **herramienta** que produce la traducción, no la
+traducción.
+
+### Licencia: MIT, con el alcance escrito aparte
+
+MIT para el código propio. Lo importante no es la elección (es la habitual en
+el ambiente) sino el párrafo que se le agregó debajo: una licencia solo puede
+cubrir lo que es de uno. El `LICENSE` dice explícitamente que **no** cubre
+nada que venga de la ROM — ni el código del juego, ni el C que el traductor
+produce a partir de él, ni gráficos, sonidos, paletas o texto. Sin ese
+párrafo, un `LICENSE` MIT suelto arriba de un recomp da a entender que se
+está licenciando el juego, que es justo lo que no se puede hacer.
+
+### Alternativas descartadas
+
+- **Subir los binarios al repo** (o con Git LFS): entierra código traducido
+  de la ROM en la historia de git, donde borrarlo exige reescribirla.
+- **No publicar binarios** y dejar solo el camino de compilar desde cero:
+  más limpio legalmente, pero ese camino pide Ghidra y una corrida de
+  análisis de horas. El usuario pidió los binarios sabiendo el riesgo.
+- **Publicar el build de Debug** (el que el usuario venía jugando, ya
+  verificado en su máquina): se descartó a favor de compilar Release y
+  **validarlo**, no asumirlo (ver abajo). Pesa menos de la mitad (10,9 MB
+  contra 24,6 MB).
+
+### Hallazgo: `-O2` destapó una corrupción de pila en un test
+
+Compilar en Release no era trámite: optimizar 280.000 líneas de C generado por
+una máquina es justo donde aparece el comportamiento indefinido que en Debug
+pasa desapercibido. Por eso el binario de Release se pasó por los 148 tests
+antes de publicarlo — y **uno se cayó con SIGSEGV**.
+
+No era el código traducido: era el **modelo de referencia del propio test**.
+En `test_func_0801155c.c`, `compute_expected()` escribe hasta `max_entries`
+entradas, y el caso de overflow real (`param=-600`, `bound1=67`) pasa
+`cap=72`... en un `int32_t expect_table[64]`. Escribía 67 en 64 y pisaba la
+pila del test. En Debug caía en relleno y el test pasaba **de casualidad**;
+con `-O2` el armado de la pila cambia y el proceso se muere.
+
+Arreglado con un tope (`EXPECT_TABLE_MAX`) y, más importante, un chequeo de
+`cap` contra ese tope que convierte el caso en un **fallo visible** en vez de
+en corrupción silenciosa. 148/148 en Debug y en Release.
+
+**Lección**: un test que pasa en una sola configuración no está verificado,
+está sin contradecir. Una suite entera que nunca se corrió con optimizaciones
+puede tener comportamiento indefinido escondido en los tests mismos, y ahí el
+síntoma aparece lejos de la causa (acá, en un binario que se iba a publicar).

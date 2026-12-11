@@ -108,6 +108,16 @@ static int compute_expected(int32_t param, int16_t arrayA0_before, int16_t *S_ou
     return bound1; /* overflow: se escribieron bound1 (>31) bytes */
 }
 
+/* Tope de entradas que puede tener la tabla esperada.
+ *
+ * Tiene que ser >= el `cap` mas grande que use cualquier caso (32 mas el
+ * margen de overflow). Con 64 a secas el caso de param=-600 (cap=72)
+ * escribia 67 entradas en un arreglo de 64 y pisaba la pila del test: en
+ * Debug caia en relleno y pasaba de casualidad, con -O2 el proceso se
+ * moria. El chequeo de abajo lo convierte en un fallo visible en vez de
+ * en corrupcion silenciosa. */
+#define EXPECT_TABLE_MAX 128
+
 static void run_case(const char *label, int32_t param, int16_t arrayA0_before, int overflow_margin) {
     CpuState cpu;
     memset(&cpu, 0, sizeof(cpu));
@@ -115,13 +125,19 @@ static void run_case(const char *label, int32_t param, int16_t arrayA0_before, i
     cpu.lr = 0x08011700u | 1u;
 
     const int cap = 32 + overflow_margin;
+    if (cap > EXPECT_TABLE_MAX) {
+        printf("FAIL: %s: cap=%d no entra en EXPECT_TABLE_MAX=%d\n",
+               label, cap, EXPECT_TABLE_MAX);
+        g_failures++;
+        return;
+    }
     for (int i = 0; i < cap; i++) {
         mem_write8(TABLE_BASE + (uint32_t)i, 0xCCu);
     }
     mem_write16(ARRAY_A, (uint16_t)arrayA0_before);
 
     int16_t expect_S = arrayA0_before;
-    int32_t expect_table[64];
+    int32_t expect_table[EXPECT_TABLE_MAX];
     int n = compute_expected(param, arrayA0_before, &expect_S, expect_table, cap);
     if (n < 0) n = 0; /* skip total: la tabla entera queda intacta */
 

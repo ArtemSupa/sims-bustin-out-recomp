@@ -2,6 +2,40 @@
 
 Estado actual del proyecto y próximos pasos. Leer esto al empezar cada sesión.
 
+## (2026-12-10, cont.) — Listo para publicar en GitHub
+
+Auditoria del repo para que pueda ser **publico**, mas `README.md` y
+`LICENSE`. Detalle completo en `docs/DECISIONS.md`.
+
+**El repo ya estaba limpio y se verifico, no se supuso.** Se reviso la
+historia completa (`git log --all --diff-filter=A`), no solo el arbol de
+hoy: lo unico que existio alguna vez de `rom/` y `generated/` son sus dos
+`.gitkeep`. Cero binarios en la historia, cero tiras de bytes de ROM en
+archivos de texto, 7 lineas de desensamblado en todo `docs/` (una sola
+explicacion), y cero datos personales o rutas absolutas de la maquina.
+
+**Los binarios NO van al repo: van adjuntos a un Release.** El `.exe` y el
+`libmain.so` del APK son las ~280.000 lineas de C traducido de la ROM ya
+compiladas -- el principio 5 de `CLAUDE.md` en forma binaria. Un Release se
+puede borrar sin reescribir la historia de git, que es justo la propiedad
+que conviene tener. Se armaron en `dist/` (gitignoreado) con
+`SHA256SUMS.txt`.
+
+**`-O2` destapo una corrupcion de pila en un test.** El binario de Release
+se paso por los 148 tests antes de publicarlo y **uno se cayo con
+SIGSEGV**. No era el codigo traducido: en `test_func_0801155c.c` el modelo
+de referencia del test escribia 67 entradas en un `int32_t[64]` (el caso de
+overflow real pasa `cap=72`). En Debug caia en relleno y pasaba de
+casualidad. Arreglado con un tope y un chequeo que lo vuelve un fallo
+visible. **148/148 en Debug y en Release.**
+
+Verificado que el binario de Release arranca de verdad: 8 segundos en
+pantalla, config/cheats/mods/partida cargados y audio abierto (WASAPI, 65 ms).
+Pesa 10,9 MB contra los 24,6 del Debug.
+
+**Pendiente**: el usuario crea el repo y pasa la URL para el push y el
+Release.
+
 ## (2026-12-10, cont.) — Dos bugs del toque, visibles solo en Android
 
 Probando el menu de pausa en el telefono salieron dos defectos reales,

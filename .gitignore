@@ -71,3 +71,10 @@ android/build/
 android/*.apk
 android/*.apk.idsig
 android/*.keystore
+
+# Binarios listos para publicar (GitHub Releases, NO el repo). El .exe y
+# el .so del APK son 280.000 lineas de C traducido de la ROM ya
+# compiladas: CLAUDE.md principio 5. Van adjuntos a un Release, que se
+# puede bajar sin ensuciar la historia de git ni pasar los limites de
+# tamanio de archivo de GitHub.
+dist/
