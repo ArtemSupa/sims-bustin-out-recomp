@@ -79,9 +79,12 @@ que instalar nada al lado.
 | Plataforma | Archivo |
 |---|---|
 | Windows 10/11 (64 bits) | `sims_play.exe` |
-| Android 7+ (arm64 / x86_64) | `sims.apk` |
+| Android 7+ (arm64-v8a) | `sims.apk` |
 
-Ninguno de los dos trae la ROM: hay que poner la tuya.
+Ninguno de los dos trae la ROM: hay que poner la tuya. El APK es solo
+`arm64-v8a`, que es lo que tiene cualquier telefono real; para un emulador
+de Android hace falta `x86_64`, que se compila con
+`python tools/android/build_apk.py --abi x86_64`.
 
 ---
 
@@ -198,7 +201,9 @@ Para Android (sin Gradle, a propósito — el motivo está en `docs/DECISIONS.md
 
 ```sh
 python tools/android/preparar.py     # baja SDL2 y chequea el NDK
-python tools/android/build_apk.py    # compila las dos arquitecturas y firma el APK
+python tools/android/build_apk.py --abi arm64-v8a   # telefono real
+python tools/android/build_apk.py --abi x86_64      # emulador
+python tools/android/build_apk.py --abi todos       # las dos en un APK
 ```
 
 ### Tests
